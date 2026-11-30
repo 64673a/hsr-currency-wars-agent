@@ -37,8 +37,11 @@ def _describe(kind: str, d: dict, stats: str = "") -> str:
         notes = " ".join(d.get("remarks") or [])
         return f"{d['type']}羁绊。{d.get('desc', '')} {layers} {notes}".strip()
     if kind == "equipment":
+        # 基础属性的数值只在 properties 里:原来没发,简易装备只剩「简易装备。」,进阶装备只说「大幅度提高前台强度」
+        stats = "、".join(f"{p['name']}+{p['value']}" for p in d.get("properties") or [] if p.get("name"))
         recipe = "、".join(f"{r['a_name']}+{r['b_name']}" for r in d.get("recipes", []))
-        return f"{d['category']}。{d.get('desc', '')}" + (f"(配方:{recipe})" if recipe else "")
+        return (f"{d['category']}。" + (f"基础属性:{stats}。" if stats else "") + d.get("desc", "")
+                + (f"(配方:{recipe})" if recipe else ""))
     if kind == "augments":
         return f"{d['quality_name']}投资策略。{d['desc']}"
     if kind == "companions":

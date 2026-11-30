@@ -262,3 +262,14 @@ def test_trait_remarks_reach_the_description_with_game_values():
     combo = next(e.data for e in k.entries["traits"] if e.name == "连击")
     assert combo["remarks"] == ["【连击地格】:进入战斗时,此地格上的角色获得15%普攻/战技伤害增幅。"]
     assert _describe("traits", combo).endswith(combo["remarks"][0])
+
+
+def test_equipment_description_carries_base_stats():
+    """装备的基础属性只在 properties 里,条目说明要带上:简易装备原来只剩「简易装备。」。"""
+    from cwagent.knowledge.index import _describe
+
+    k = build(config(), [lineup()])
+    boots = next(e.data for e in k.entries["equipment"] if e.name == "反重力皮靴")
+    assert _describe("equipment", boots).startswith("进阶装备。基础属性:速度增幅+25%。速度提高。")
+    coin = next(e.data for e in k.entries["equipment"] if e.name == "翻飞之币")
+    assert _describe("equipment", coin) == "固有装备。币。"
