@@ -54,6 +54,10 @@ def companions_file() -> Path:
     return root() / "knowledge" / "companions.yaml"
 
 
+def trait_notes_file() -> Path:
+    return root() / "knowledge" / "traits.yaml"
+
+
 def web_dist() -> Path:
     return root() / "web" / "dist"
 

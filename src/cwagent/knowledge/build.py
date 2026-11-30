@@ -35,10 +35,6 @@ EFFECT_RULES: list[tuple[str, str]] = [
     ("主角光环", r"主角光环"),
     ("风险", r"敌人难度|受到的伤害|小队生命值"),
 ]
-# 官方接口文字和游戏内显示不一致的地方,按游戏内改(维护者在游戏里核对过,出处见 docs/RULES_EVIDENCE.md)
-REMARK_FIXES = {
-    "此地格上的角色获得0%普攻/战技伤害增幅": "此地格上的角色获得15%普攻/战技伤害增幅",   # 连击地格:接口写 0%,游戏内 15%
-}
 # 会改变流程或让既定计划失效的标签:拿到时应重新规划
 FLOW_EFFECTS = {"改变节点", "商店概率", "人口上限", "随机变化"}
 
@@ -83,9 +79,29 @@ def _int(v: Any, default: int = 0) -> int:
         return default
 
 
+_TERM = re.compile(r"^【[^】]+】")
+
+
+def _merge_remarks(official: list[str], extra: list[Any]) -> list[str]:
+    """羁绊补充里的术语说明:和官方某条以同一个【术语】开头的替换它,其余加在后面。"""
+    out = list(official)
+    for item in extra:
+        text = str(item).strip()
+        term = _TERM.match(text)
+        i = next((i for i, r in enumerate(out) if term and r.startswith(term.group(0))), None)
+        if i is None:
+            out.append(text)
+        else:
+            out[i] = text
+    return out
+
+
 def build(config: dict[str, Any], lineups: list[dict[str, Any]],
           companions: list[dict[str, Any]] | None = None,
-          affixes: list[dict[str, Any]] | None = None) -> Knowledge:
+          affixes: list[dict[str, Any]] | None = None,
+          trait_notes: dict[str, dict[str, Any]] | None = None) -> Knowledge:
+    """trait_notes 是羁绊补充(knowledge/traits.yaml):羁绊名 → desc(整段替换)、layers(人数 → 该档效果,
+    只替换官方已有的档位)、remarks(术语说明,见 _merge_remarks)。官方阵容接口给的是简述版,数值常被省掉。"""
     props = {p["property_type"]: p["name"] for p in config.get("role_property_list", []) if p.get("name")}
 
     def c(text: str | None) -> str:
@@ -151,18 +167,26 @@ def build(config: dict[str, Any], lineups: list[dict[str, Any]],
                                                                  c(layer.get("trait_desc"))))
                 for rm in t.get("remarks") or []:
                     text = c(rm.get("remark"))
-                    for wrong, right in REMARK_FIXES.items():
-                        text = text.replace(wrong, right)
                     if text and text not in remarks.setdefault(tid, []):
                         remarks[tid].append(text)
 
     traits: list[Entry] = []
     trait_layers: list[tuple[str, int, int, str]] = []
+    notes = trait_notes or {}
+    for name in set(notes) - {t["trait_name"] for t in config["trait_info_list"]}:
+        warnings.append(f"羁绊补充里的「{name}」不在官方羁绊列表里,没有采用")
     for t in config["trait_info_list"]:
         tid, name = str(t["trait_id"]), t["trait_name"]
         type_code = _int(t.get("trait_type"), -1)
         members = sorted(trait_members.get(tid, []), key=lambda m: (m["cost"], m["name"]))
-        tl = [{"count": n, "quality": q, "desc": d} for n, (q, d) in sorted(layers.get(tid, {}).items())]
+        note = notes.get(name) or {}
+        own = layers.get(tid, {})
+        for count, text in (note.get("layers") or {}).items():
+            if _int(count) in own:
+                own[_int(count)] = (own[_int(count)][0], str(text).strip())
+            else:   # 档位阈值以官方为准,补充只改效果文字
+                warnings.append(f"羁绊补充「{name}」的 {count} 人档官方数据里没有,没有采用")
+        tl = [{"count": n, "quality": q, "desc": d} for n, (q, d) in sorted(own.items())]
         for layer in tl:
             trait_layers.append((tid, layer["count"], layer["quality"], layer["desc"]))
         unused = not members  # 当前赛季没有任何角色拥有该羁绊
@@ -171,8 +195,9 @@ def build(config: dict[str, Any], lineups: list[dict[str, Any]],
         info = trait_info_from_roles.get(tid, {})
         icon = t.get("trait_icon") or info.get("icon", "")
         data = {"id": tid, "name": name, "type": TRAIT_TYPES.get(type_code, str(type_code)),
-                "desc": info.get("desc", ""), "members": members, "layers": tl,
-                "remarks": remarks.get(tid, []), "unused": unused, "icon": icon}
+                "desc": str(note.get("desc") or "").strip() or info.get("desc", ""), "members": members,
+                "layers": tl, "remarks": _merge_remarks(remarks.get(tid, []), note.get("remarks") or []),
+                "unused": unused, "icon": icon}
         traits.append(Entry(tid, name, data,
                             summary={"type": data["type"], "members": len(members),
                                      "thresholds": [x["count"] for x in tl], "unused": unused},

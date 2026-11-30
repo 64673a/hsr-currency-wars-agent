@@ -229,6 +229,7 @@ S1 的「专家顾问」交互:S2 接口中所有角色 `is_expert` 均为 false
 
 ### 3.2 其他来源
 
+- **米游社观测枢 wiki(`bbs.mihoyo.com/sr/wiki/channel/map/209`)**:2026-11-30 查看,羁绊页有游戏内的详细说明,官方阵容接口省掉的数值(星槎、深红荆棘、KO、多重韧性条等)和幻月游戏三种规则的档位都在上面。**暂不接接口**(维护者定):有用的数值手动整理进 `knowledge/traits.yaml`(羁绊补充),整理知识库时合进官方数据,档位阈值和成员仍以官方为准;出处和冲突项见 `docs/RULES_EVIDENCE.md`。员工、装备、主角光环、奇遇伙伴、词缀频道当时是空的。
 - **B 站 wiki(wiki.biligame.com/sr)**:2026-11-14 查看,S2 的专题页、羁绊页、角色页都只有标题没有内容;装备和投资策略列表未按赛季区分。**不作为数据源**。
 - **March7thAssistant**(`tasks/weekly/currency_wars.py`):界面流程和操作方式的参考,事实清单见附录 B。它的固定阵容和费用表是 S1 的,不能用。
 - **米游社论坛攻略**:后期可选的补充(蒸馏运营心得),不在前四个里程碑内。
@@ -285,6 +286,7 @@ role_skills     : 角色 × 站位(Front/Back) × 星级 → 描述
 traits          : 来自 trait_info_list + 从 roles 反推的成员列表
 trait_layers    : 羁绊 × 档位人数 → 品质、效果描述(来自阵容接口合并)
 trait_remarks   : 羁绊术语解释
+                  (介绍、档位效果、术语缺的数值由 knowledge/traits.yaml 羁绊补充覆盖:介绍整段替换,档位只换已有档的文字,术语按【名称】替换或追加)
 equipment       : 来自 equipment_list(含原料里出现的简易装备等)
 recipes         : 合成配方边表(产物、原料 A、原料 B)
 augments        : 投资策略

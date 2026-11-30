@@ -53,6 +53,14 @@ def load_affixes() -> list[dict]:
     return AffixBook().list()
 
 
+def load_trait_notes() -> dict[str, dict]:
+    """羁绊补充(knowledge/traits.yaml):官方接口的羁绊说明是简述版,缺的数值和说明在这里补。"""
+    path = paths.trait_notes_file()
+    if not path.exists():
+        return {}
+    return yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+
+
 def refresh_local(db_path: Path | None = None) -> None:
     """把本机档案里的奇遇伙伴、敌人词条刷进知识库(不联网、不动别的表):对局中读到新的就调用,网页知识库马上能看到。
     原来只在 knowledge sync / rebuild 时才并进去(维护者 2026-11-17:对局里读到的伙伴和词条在知识库里看不到)。"""
@@ -151,7 +159,7 @@ def download_avatars(out_dir: Path, *, progress: Progress | None = None,
 
 def rebuild(*, db_path: Path | None = None, export_dir: Path | None = None) -> SyncResult:
     """不联网,用库里存的上次接口原始响应(raw_snapshots)重新整理一遍知识库。改了整理逻辑(如攻略卡片多存了字段)
-    之后用,不必再请求官方接口;奇遇伙伴、敌人词条照常从 YAML 读最新的。"""
+    之后用,不必再请求官方接口;奇遇伙伴、敌人词条、羁绊补充照常从 YAML 读最新的。"""
     path = db_path or paths.knowledge_db()
     if not path.exists():
         raise FileNotFoundError(f"没有知识库:{path},先运行 cwagent knowledge sync")
@@ -162,7 +170,7 @@ def rebuild(*, db_path: Path | None = None, export_dir: Path | None = None) -> S
         con.close()
     if "config" not in raw or "lineups" not in raw:
         raise FileNotFoundError("知识库里没有上次同步的原始响应,先运行 cwagent knowledge sync")
-    knowledge = build(raw["config"], raw["lineups"], load_companions(), load_affixes())
+    knowledge = build(raw["config"], raw["lineups"], load_companions(), load_affixes(), load_trait_notes())
     db.write(path, knowledge, {"config": raw["config"], "lineups": raw["lineups"]})
     export_yaml(knowledge, export_dir or paths.export_dir())
     return SyncResult(counts=knowledge.counts(), meta=knowledge.meta, warnings=knowledge.warnings,
@@ -186,7 +194,7 @@ def sync(*, max_lineups: int = 300, interval: float = 1.0, templates: bool = Tru
             api.close()
 
     report("build", "整理数据")
-    knowledge = build(config, lineups, load_companions(), load_affixes())
+    knowledge = build(config, lineups, load_companions(), load_affixes(), load_trait_notes())
     report("write", "写入知识库")
     db.write(db_path or paths.knowledge_db(), knowledge, {"config": config, "lineups": lineups})
     export_yaml(knowledge, export_dir or paths.export_dir())

@@ -245,23 +245,43 @@ def test_prompt_texts_carry_no_source_notes():
     texts = {"系统提示词": prompt, "茶歇": TEA_BREAK_HINT, "主角光环": SPOTLIGHT_LAYOUT, **OVERLAY_HINTS}
     for comp in yaml.safe_load((root / "knowledge" / "companions.yaml").read_text(encoding="utf-8")):
         texts[comp["name"]] = "\n".join(comp.get("flow_effects") or [])
+    for name, note in yaml.safe_load((root / "knowledge" / "traits.yaml").read_text(encoding="utf-8")).items():
+        texts["羁绊补充 " + name] = "\n".join([note.get("desc") or "", *map(str, (note.get("layers") or {}).values()),
+                                             *note.get("remarks", [])])
     for name, text in texts.items():
         assert not re.search(SOURCE_NOTE, text), (name, re.search(SOURCE_NOTE, text).group())
 
 
 def test_trait_remarks_reach_the_description_with_game_values():
-    """羁绊备注解释【连击地格】等专有名词,要随条目说明发给模型;接口里和游戏内不一致的数值按游戏内改。"""
+    """羁绊备注解释【连击地格】等专有名词,要随条目说明发给模型;接口里省掉或写错的数值按羁绊补充
+    (knowledge/traits.yaml)改:连击地格接口写 0%,游戏内 15%。"""
     from cwagent.knowledge.index import _describe
+    from cwagent.knowledge.sync import load_trait_notes
 
     tile = "【连击地格】:进入战斗时,此地格上的角色获得0%普攻/战技伤害增幅。"   # 真实数据清洗后的样子
     one = lineup()
     for stage in one["tourn_detail"]["role_stages"]:
         for t in stage.get("traits") or []:
             t["remarks"] = [{"remark": tile}]
-    k = build(config(), [one])
+    k = build(config(), [one], trait_notes=load_trait_notes())
     combo = next(e.data for e in k.entries["traits"] if e.name == "连击")
-    assert combo["remarks"] == ["【连击地格】:进入战斗时,此地格上的角色获得15%普攻/战技伤害增幅。"]
-    assert _describe("traits", combo).endswith(combo["remarks"][0])
+    assert len(combo["remarks"]) == 2 and "获得15%普攻/战技伤害增幅" in combo["remarks"][0]
+    assert "0%普攻" not in _describe("traits", combo) and _describe("traits", combo).endswith(combo["remarks"][1])
+
+
+def test_trait_notes_fill_text_but_keep_official_thresholds():
+    """羁绊补充只改文字:介绍整段替换;档位只替换官方已有的(阈值以官方为准);术语按【名称】替换,新的加在后面。"""
+    notes = {"连击": {"desc": "新介绍。", "layers": {2: "15%幸运一击率。10%连击率。", 3: "不存在的档位。"},
+                      "remarks": ["【连击率】:每1%有1%概率获得额外回合。", "【连击地格】:15%增幅。"]},
+             "不存在的羁绊": {"desc": "x"}}
+    k = build(config(), [lineup()], trait_notes=notes)
+    combo = next(e.data for e in k.entries["traits"] if e.name == "连击")
+    assert combo["desc"] == "新介绍。"
+    assert [(x["count"], x["desc"]) for x in combo["layers"]] == [(2, "15%幸运一击率。10%连击率。"), (4, "30%。")]
+    assert combo["remarks"] == ["【连击率】:每1%有1%概率获得额外回合。", "【连击地格】:15%增幅。"]
+    assert any("3 人档" in w for w in k.warnings) and any("不存在的羁绊" in w for w in k.warnings)
+    plain = next(e.data for e in build(config(), [lineup()]).entries["traits"] if e.name == "连击")
+    assert plain["remarks"] == ["【连击率】:额外回合。"] and plain["layers"][0]["desc"] == "15%幸运一击率。"
 
 
 def test_equipment_description_carries_base_stats():
