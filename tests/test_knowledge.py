@@ -24,7 +24,12 @@ PROPS = {"ExtraLuckChance": "幸运一击率", "ExtraComboRate": "连击率", "E
     ("获得0%<property type=ExtraAllDamageTypeAddedRatio1 display=icon>普攻/战技伤害增幅。", "获得0%普攻/战技伤害增幅。"),
     ("队员的<property type=ExtraFrontPowerAddedRatio1 display=icon><property type=ExtraBackPowerAddedRatio1 "
      "display=icon>前/后台强度提高", "队员的前/后台强度提高"),
+    # 两个图标后面没写名字:原来第一个被当成「后面跟着标记」省掉,只剩「后台强度」
+    ("60%<property type=ExtraFrontPowerAddedRatio1 display=icon><property type=ExtraBackPowerAddedRatio1 "
+     "display=icon>。每<color=#f29e38ff>3</color>点", "60%前/后台强度。每3点"),
+    ("提供<property type=ExtraAllDamageTypeAddedRatio1 display=icon><color=#f29e38ff>伤害增幅</color>", "提供伤害增幅"),
     ("根据<variableproperty name=ExtraSummonPower display=icon>【召唤力】增强", "根据【召唤力】增强"),
+    ("【召唤力】<variableproperty name=ExtraSummonPower  display=icon>:每点", "【召唤力】:每点"),
     ("<textswitch cond=traitlayer param=1,4>(4)大饭店:翻倍。</textswitch>", "(4)大饭店:翻倍。"),
     ("星级:<variable name=X format=i>", "星级:(局内实时值)"),
     ('当前装备数:\xa0<variable name="">\xa0<value>/<threshold>\xa0</variable>', "当前装备数: (局内实时值)"),
