@@ -485,6 +485,39 @@ def test_combo_tiles_named_with_who_stands_there():
         board=board, hud=hud, shop=[], two_star=set(), facts=facts)
 
 
+def test_emblems_count_toward_traits(tmp_path):
+    """程序装上的星徽算进羁绊和地格(CurrencyWarsKit 的羁绊推算算上了星徽,我们原来不计)。"""
+    import json
+    import sqlite3
+    db = tmp_path / "k.sqlite"
+    con = sqlite3.connect(db)
+    for t in ("roles", "traits", "equipment"):
+        con.execute(f"CREATE TABLE {t} (id TEXT, name TEXT, summary TEXT NOT NULL DEFAULT '{{}}', data TEXT)")
+    con.executemany("INSERT INTO roles (id, name, summary, data) VALUES (?, ?, ?, '{}')",
+                    [("1", "那刻夏", json.dumps({"traits": ["连击", "奇兽花园"]})),
+                     ("2", "昔涟", json.dumps({"traits": ["黄金大饭店", "召唤"]}))])
+    con.execute("INSERT INTO traits (id, name, data) VALUES ('t', '连击', ?)",
+                (json.dumps({"layers": [{"count": 2}, {"count": 4}]}),))
+    con.executemany("INSERT INTO equipment (id, name, data) VALUES (?, ?, ?)",
+                    [("e1", "连击星徽", json.dumps({"category": "星徽", "desc": "装备者加入【连击】羁绊,获得20%基础【连击率】。"})),
+                     ("e2", "折叠小刀", json.dumps({"category": "简易装备", "desc": "攻击力提高。"}))])
+    con.commit()
+    con.close()
+    facts = situation.RoleFacts.load(db)
+    assert facts.emblems == {"连击星徽": "连击"}
+
+    s = lambda zone, i, name: Slot(zone, i, 0.5, 0.5, name=name, score=0.9, stars=1)  # noqa: E731
+    board = [s("front", 0, "昔涟"), s("front", 1, "那刻夏"), s("bench", 0, "刻律德菈")]
+    assert situation.traits(board, facts)[0] == "再上 1 人就激活:连击"      # 不给穿戴记录时和原来一样
+    worn = {"昔涟": ["连击星徽", "折叠小刀"], "那刻夏": ["连击星徽·特权"], "刻律德菈": ["连击星徽"]}
+    # 昔涟靠星徽加入;那刻夏自带连击,星徽不重复算;备战席上的不算
+    assert situation.traits(board, facts, worn)[0] == "连击 2 人(含星徽:昔涟)(档位 2*,4),下一档差 2 人"
+    assert situation.tiles(board, facts, worn) == ["前台 1 号(最左)是【连击地格】,站着 昔涟"]
+    hud = Hud(node="2-1", hp=80, gold=10, level=5, exp="4/20", deployed="2/5")
+    text = situation.render(board=board, hud=hud, shop=[], two_star=set(), facts=facts, equipped=worn)
+    assert "- 羁绊(按场上角色和程序装上的星徽算):连击 2 人(含星徽:昔涟)" in text
+
+
 def test_aha_banner_is_waited_out(tmp_path):
     """「阿哈帮大忙了」一两秒后自己消失(维护者 2026-11-16),程序直接等,不叫模型。"""
     pages = {"aha": [("阿哈帮大忙了", 0.5, 0.4), ("「贪饕」侵蚀 污染等级3", 0.5, 0.5)]}

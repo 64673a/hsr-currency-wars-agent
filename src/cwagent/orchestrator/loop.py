@@ -807,7 +807,7 @@ class Runner:
             two = {slot for slot, name, price in cards if name and two_star(name, price, costs)}
             facts = situation.render(board=self._board, hud=hud, shop=cards, two_star=two, facts=self._role_facts(),
                                      front_slots=(self.prepare.counts or {}).get("front", 4),
-                                     trial=self._trial)
+                                     trial=self._trial, equipped=self.ledger.equipped)
             if facts:
                 lines.append(facts)
         except Exception as e:  # noqa: BLE001 - 局面要点算错不影响模型照常决策
