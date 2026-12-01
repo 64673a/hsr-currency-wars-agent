@@ -17,6 +17,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from ..llm.base import ImageInput
 from .equipment import cell_center, privilege_confirm, privilege_options
+from .files import imread
 from .items import SHOP_VISIBLE_SLOTS
 from .ocr import TextBox
 
@@ -74,7 +75,7 @@ def crosses(image: Image.Image) -> list[tuple[float, float]]:
     for path in sorted((Path(__file__).resolve().parents[1] / "assets").rglob("*.png")):
         if path.stem not in ("close", "close-x", "close_corner"):
             continue
-        template = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+        template = imread(str(path), cv2.IMREAD_GRAYSCALE)
         if template is None or float(template.std()) < 1:
             continue
         x0, y1 = int(image.width * 0.8), int(image.height * 0.18)

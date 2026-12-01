@@ -11,6 +11,7 @@ import numpy as np
 from PIL import Image
 
 from ..brain.screen_agent import Action
+from ..vision.files import imread
 from ..vision.ocr import TextBox, find
 
 ASSETS = Path(__file__).resolve().parents[1] / "assets" / "m7a" / "entry"
@@ -22,7 +23,7 @@ MAX_PAGE_ACTIONS = 4
 
 @lru_cache(maxsize=1)
 def templates() -> dict[str, np.ndarray]:
-    return {p.stem: cv2.imread(str(p)) for p in ASSETS.glob("*.png")}
+    return {p.stem: imread(str(p)) for p in ASSETS.glob("*.png")}
 
 
 def targets(image: Image.Image) -> dict[str, tuple[float, float]]:

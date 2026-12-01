@@ -26,6 +26,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw
 
+from .files import imread
 from .ocr import TextBox, find
 
 COL_X = 1845          # 第一列格子中心(像素)
@@ -117,12 +118,12 @@ class EquipmentReader:
     def __init__(self, templates_dir: Path, names: dict[str, str], categories: dict[str, str] | None = None):
         self.names = names
         self.categories = categories or {}
-        self.script_badge = cv2.imread(str(SCRIPT_BADGE), cv2.IMREAD_GRAYSCALE)
-        self.aha_badge = cv2.imread(str(AHA_BADGE), cv2.IMREAD_GRAYSCALE)
-        self.hack_badge = cv2.imread(str(HACK_BADGE), cv2.IMREAD_GRAYSCALE)
+        self.script_badge = imread(str(SCRIPT_BADGE), cv2.IMREAD_GRAYSCALE)
+        self.aha_badge = imread(str(AHA_BADGE), cv2.IMREAD_GRAYSCALE)
+        self.hack_badge = imread(str(HACK_BADGE), cv2.IMREAD_GRAYSCALE)
         self.templates: dict[str, list[np.ndarray]] = {}
         for p in sorted(Path(templates_dir).glob("*.png")):
-            t = cv2.imread(str(p), cv2.IMREAD_UNCHANGED)
+            t = imread(str(p), cv2.IMREAD_UNCHANGED)
             if t is None or p.stem not in names:
                 continue
             if t.ndim == 3 and t.shape[2] == 4:   # 透明背景铺到深色底上,和游戏里的格子接近
@@ -273,7 +274,7 @@ CONFIRM_AREA = (1200, 100, 1920, 1040)   # 找 ✓ 的范围(像素):右侧一�
 
 def find_compose_confirm(image: Image.Image) -> tuple[float, float] | None:
     """合成确认框里的 ✓ 按钮(归一化坐标);没有确认框时返回 None。"""
-    t = cv2.imread(str(CONFIRM))
+    t = imread(str(CONFIRM))
     if t is None:
         return None
     img = _bgr(image)

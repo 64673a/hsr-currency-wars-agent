@@ -19,6 +19,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from .files import imread
 from .ocr import TextBox
 
 # 每组的文字中心 x(比卡片中心偏左约 0.015)。五张:M7A SUPPLY_CENTERS (250, 605, 960, 1315, 1670);
@@ -70,7 +71,7 @@ def _basic_templates() -> dict[str, np.ndarray]:
         con.close()
     out = {}
     for eid, name in rows:
-        t = cv2.imread(str(folder / f"{eid}.png"), cv2.IMREAD_UNCHANGED)
+        t = imread(str(folder / f"{eid}.png"), cv2.IMREAD_UNCHANGED)
         if t is None:
             continue
         if t.ndim == 3 and t.shape[2] == 4:      # 透明底铺到深色底上(和 vision/equipment.py 一样)

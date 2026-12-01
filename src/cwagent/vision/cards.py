@@ -17,6 +17,8 @@ from functools import lru_cache
 import cv2
 import numpy as np
 
+from .files import imread
+
 ASSETS = Path(__file__).resolve().parents[1] / "assets" / "m7a"
 PALETTE = np.array(((128, 131, 148), (44, 130, 121), (89, 112, 226), (143, 109, 248), (209, 170, 79)),
                    np.int16)[:, ::-1]   # M7A 的 RGB 调色板,转成 BGR
@@ -84,7 +86,7 @@ _templates: dict[str, np.ndarray] = {}
 
 def template(name: str) -> np.ndarray | None:
     if name not in _templates:
-        t = cv2.imread(str(ASSETS / f"{name}.png"))
+        t = imread(str(ASSETS / f"{name}.png"))
         if t is None:
             return None
         _templates[name] = t
@@ -108,7 +110,7 @@ FIXED_UNITS = frozenset((PEPPY, "杨叔"))
 @lru_cache(maxsize=1)
 def _fixed_templates() -> dict[str, np.ndarray]:
     folder = ASSETS.parent / "fixed_units"
-    return {"杨叔": cv2.imread(str(folder / "yang_shu.png"))}
+    return {"杨叔": imread(str(folder / "yang_shu.png"))}
 
 
 def fixed_companion(card: np.ndarray) -> tuple[str | None, float]:
