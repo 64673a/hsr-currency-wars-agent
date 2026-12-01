@@ -301,6 +301,7 @@ class Decision:
     # 这一轮所有请求的总用时和次数:查资料、输出无效重问的几次都算(response.latency_s 只是最后一次)
     model_s: float = 0.0
     requests: int = 0
+    withdrawn: list[dict[str, Any]] = field(default_factory=list)   # 撤回的无效回复(只记进对局记录,方便排查)
 
 
 PIN_FREE = "可以把一篇攻略挂上:act 的 guide 字段填攻略编号,这篇的全文会一直显示在当前状态里,之后不用再查;换一篇填新的编号,填「无」取消。"
@@ -517,6 +518,7 @@ class ScreenAgent:
 
         on_delta 收模型边想边写的片段(流式,网页上实时显示);输出不合法重问时会再从 reset 开始。
         接口调用失败时这一轮作废,回合的对话恢复原样,下次重新问。
+        输出不合法时撤回那次回复、换成一句错误说明再问;最后写对了连说明也删掉,两次都不对就留着说明。
         """
         snapshot = (list(episode.messages), list(episode.pending), episode.turns)
         if episode.pending:
@@ -534,11 +536,13 @@ class ScreenAgent:
         base = dict(prompt=text, recalled=recalled or [], episode=episode.id, turn=episode.turns, role=episode.role)
         resp: LLMResponse | None = None
         last_error = ""
+        note: Message | None = None    # 撤回无效回复后留下的错误说明(重问时给模型看)
+        withdrawn: list[dict[str, Any]] = []
         tries, looks, requests = 0, 0, 0
         started = time.monotonic()
 
         def done(d: Decision) -> Decision:
-            d.model_s, d.requests = round(time.monotonic() - started, 3), requests
+            d.model_s, d.requests, d.withdrawn = round(time.monotonic() - started, 3), requests, withdrawn
             return d
 
         while tries < 2:  # 输出不合法时带着错误重问一次;查资料的几轮不算
@@ -585,6 +589,7 @@ class ScreenAgent:
                     episode.analysis = data.analysis
                     if data.summary:
                         episode.summary = data.summary.strip()[:200]
+                    episode.messages = [m for m in episode.messages if m is not note]   # 写对了,错误说明也不再留
                     return done(Decision(data.analysis, data.actions, data.run_notes, data.notes, response=resp,
                                          guide=data.guide, summary=data.summary, perception_issues=data.perception_issues,
                                          alternatives=[a.strip() for a in data.alternatives if a.strip()], **base))
@@ -592,11 +597,14 @@ class ScreenAgent:
                     last_error = "; ".join(f"{'.'.join(map(str, er['loc']))}: {er['msg']}" for er in e.errors()[:5])
                 except ValueError as e:
                     last_error = str(e)
-            retry = f"输出无效:{last_error}。请重新调用 act。"
-            if ids:
-                episode.messages += [Message(role="tool", tool_call_id=i, content=retry) for i in ids]
-            else:
-                episode.messages.append(Message(role="user", content=retry))
+            # 撤回这次无效的回复,只留一句错误说明:错的回复留在对话里,模型会照着同一种写法接着错
+            # (2026-11-30 DeepSeek 把 actions 写进了 analysis,之后的回复都照抄这种写法,1-3 备战连着 3 轮没执行)
+            episode.messages.pop()
+            withdrawn.append({"error": last_error, "text": resp.text, "reasoning": resp.reasoning,
+                              "tool_calls": [c.model_dump(exclude_none=True) for c in resp.tool_calls]})
+            episode.messages = [m for m in episode.messages if m is not note]
+            note = Message(role="user", content=f"上一次回复无效,已撤回:{last_error}。请重新调用 act。")
+            episode.messages.append(note)
         return done(Decision("", [], None, [], response=resp, error=last_error, **base))
 
 
@@ -668,4 +676,5 @@ def to_jsonable(d: Decision) -> dict[str, Any]:
             "latency_s": r.latency_s if r else None, "model_s": d.model_s, "requests": d.requests,
             "model": r.model if r else "",
             "episode": d.episode, "turn": d.turn, "role": d.role, "prompt": d.prompt, "guide": d.guide,
-            "summary": d.summary, "perception_issues": d.perception_issues}
+            "summary": d.summary, "perception_issues": d.perception_issues,
+            **({"withdrawn": d.withdrawn} if d.withdrawn else {})}

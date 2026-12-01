@@ -69,13 +69,42 @@ def test_episode_multiturn_and_retry(monkeypatch):
                  max_turns=4)
     d1 = a.decide(ep, "开场")
     assert d1.error == "" and d1.actions[0].text == "其一" and ep.pending == ["c1"] and d1.turn == 1
-    assert sent == [["user"], ["user", "assistant", "user"]]
+    assert sent == [["user"], ["user", "user"]]                               # 无效回复撤回,换成错误说明
     d2 = a.decide(ep, "执行结果 + 新界面")
     assert d2.actions[0].text == "确认" and d2.turn == 2
     roles = [m.role for m in ep.messages]
-    assert roles == ["user", "assistant", "user", "assistant", "tool", "assistant"]
-    assert ep.messages[4].tool_call_id == "c1" and ep.messages[4].content == "执行结果 + 新界面"
-    assert ep.messages[3].raw["reasoning_content"] == "想"                     # 原样保留,下一轮传回
+    assert roles == ["user", "assistant", "tool", "assistant"]                # 写对以后错误说明也删掉
+    assert ep.messages[2].tool_call_id == "c1" and ep.messages[2].content == "执行结果 + 新界面"
+    assert ep.messages[1].raw["reasoning_content"] == "想"                     # 原样保留,下一轮传回
+
+
+def test_invalid_replies_are_withdrawn(monkeypatch):
+    """2026-11-30:DeepSeek 把 actions 写进 analysis,错的回复留在对话里,之后每次都照抄同一种写法。
+    无效回复要撤回,对话里只留最后一次的错误说明;下一轮的提问照常接在后面。"""
+    bad = {"analysis": "买那刻夏</analysis>\n<parameter name=\"actions\">[]"}
+    sent = []
+    answers = [reply(bad), reply(bad, call_id="c2"),
+               reply({"analysis": "买", "actions": [{"type": "buy", "slot": 5}]}, call_id="c3")]
+
+    def fake_complete(ep, system, messages, tools, **kw):
+        sent.append(list(messages))
+        return answers.pop(0)
+
+    monkeypatch.setattr(screen_agent, "complete", fake_complete)
+    a = agent()
+    ep = Episode(id=1, key=("prepare", "1-3"), screen="prepare", node="1-3", role="tactical", max_turns=4)
+    d = a.decide(ep, "开场")
+    assert "actions: Field required" in d.error and ep.pending == []
+    assert [m.role for m in ep.messages] == ["user", "user"]
+    assert ep.messages[1].content.startswith("上一次回复无效,已撤回:actions: Field required")
+    assert not any(m.role == "assistant" for m in sent[1])                     # 重问时看不到错的回复
+    assert len(d.withdrawn) == 2 and "</analysis>" in d.withdrawn[0]["tool_calls"][0]["arguments"]["analysis"]
+    assert screen_agent.to_jsonable(d)["withdrawn"] == d.withdrawn               # 对局记录里留着,方便排查
+    d = a.decide(ep, "执行结果 + 新界面")
+    assert d.error == "" and [m.role for m in ep.messages] == ["user", "user", "user", "assistant"]
+    body = openai_format.build_request(endpoint(), "系统", sent[2], None)[2]
+    assert [m["role"] for m in body["messages"]] == ["system", "user"]       # 相邻的 user 合成一条
+    assert body["messages"][1]["content"].endswith("\n\n执行结果 + 新界面")
 
 
 def test_summary_and_cache_cut(monkeypatch):

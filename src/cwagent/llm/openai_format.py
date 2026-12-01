@@ -30,6 +30,10 @@ def _message(m: Message) -> dict[str, Any]:
     return out
 
 
+def _parts(content: str | list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return content if isinstance(content, list) else [{"type": "text", "text": content}] if content else []
+
+
 def build_request(profile: ModelEndpoint, system: str, messages: list[Message],
                   tools: list[ToolSpec] | None) -> tuple[str, dict[str, str], dict[str, Any]]:
     url = profile.base_url.rstrip("/") + "/chat/completions"
@@ -37,17 +41,28 @@ def build_request(profile: ModelEndpoint, system: str, messages: list[Message],
     if profile.api_key:
         headers["Authorization"] = f"Bearer {profile.api_key}"
     headers.update(profile.extra_headers)
-    converted = []
+    converted: list[dict[str, Any]] = []
     pending_images = []
+
+    def add(msg: dict[str, Any]) -> None:
+        # 相邻的 user 消息合成一条(同 Anthropic 格式):撤回无效回复后错误说明紧跟在提问后面
+        prev = converted[-1] if converted else None
+        if not (prev and msg["role"] == prev["role"] == "user"):
+            converted.append(msg)
+        elif isinstance(prev["content"], str) and isinstance(msg["content"], str):
+            prev["content"] = f"{prev['content']}\n\n{msg['content']}"
+        else:
+            prev["content"] = _parts(prev["content"]) + _parts(msg["content"])
+
     for m in messages:
         if m.role != "tool" and pending_images:
-            converted.append(_message(Message(role="user", content="操作后的截图", images=pending_images)))
+            add(_message(Message(role="user", content="操作后的截图", images=pending_images)))
             pending_images = []
-        converted.append(_message(m))
+        add(_message(m))
         if m.role == "tool" and m.images:
             pending_images += m.images
     if pending_images:
-        converted.append(_message(Message(role="user", content="操作后的截图", images=pending_images)))
+        add(_message(Message(role="user", content="操作后的截图", images=pending_images)))
     body: dict[str, Any] = {
         "model": profile.model,
         "messages": [{"role": "system", "content": system}, *converted],
