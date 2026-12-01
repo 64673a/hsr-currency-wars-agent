@@ -52,7 +52,11 @@ INSTRUCTIONS = """本服务让你自主游玩《崩坏:星穹铁道》的「货�
 4. wait 和 act 会一直等到下一个需要判断的局面(战斗可能要几分钟)。返回「还在等待」时直接再调用 wait,不要停下来问用户;
    调用被客户端转到后台时,不要再调用本服务的工具,结束这一轮,结果会自己送回来。
 5. 一直下到返回「对局结束」为止。新回合只追加新增事实和经历;压缩上下文或接手时调用 snapshot 恢复完整档案。
-6. 图片就是当前观察。按截图标号操作,act 的 turn 填本次局面的轮次,避免重复提交旧操作。"""
+6. 图片就是当前观察。按截图标号操作,act 的 turn 填本次局面的轮次,避免重复提交旧操作。
+7. 每次返回只有上次之后新增或变化的内容,之前给过的不再重复:每一段都要完整阅读,不要截取、过滤或只看其中一部分。
+   rules 的最后一行是「{RULES_END}」,没看到这一行说明内容被截断了,要重新完整读取。"""
+RULES_END = "(规则全文到此结束)"
+INSTRUCTIONS = INSTRUCTIONS.replace("{RULES_END}", RULES_END)
 
 KEEP_PLAYING = "货币战争对局还在进行,不要停下:调用 wait 取下一个局面,一直下到返回「对局结束」。用户要求停下时先调用 stop_run。"
 
@@ -220,7 +224,9 @@ class Tools:
             self.waiting -= 1
 
     async def rules(self, args: dict[str, Any], wait: float) -> str:
-        return _rules_text()
+        # 结束标记:agent 工具会截断过长的工具返回(2026-11-30 Codex 的那两局删掉了规则中间的经验目录和经济规则),
+        # 模型看不到这一行就知道没读全
+        return _rules_text().rstrip() + "\n\n" + RULES_END
 
     async def start_run(self, args: dict[str, Any], wait: float) -> str:
         if BRIDGE.status()["active"]:

@@ -117,6 +117,9 @@ def test_mcp_tools(server):
             assert {"rules", "start_run", "wait", "act", "lookup", "status", "stop_run"} <= names
             rules = (await client.call_tool("rules")).content[0].text
             assert "货币战争" in rules and "{guides}" not in rules and "{memories}" not in rules
+            # 最后一行是结束标记,服务说明里告诉模型看不到它就是被截断了
+            from cwagent.server.mcp import INSTRUCTIONS, RULES_END
+            assert rules.splitlines()[-1] == RULES_END and RULES_END in INSTRUCTIONS and "{RULES_END}" not in INSTRUCTIONS
             idle = await client.call_tool("lookup", {"what": "guides", "query": "刃"})   # 没有对局时查不了
             assert idle.is_error and "没有在进行的对局" in idle.content[0].text
             # 没有进行中的对局(前面的测试可能留下了「对局结束」)
