@@ -12,3 +12,19 @@ description: 通过 cwagent MCP 游玩或接手崩坏星穹铁道货币战争。
 上下文压缩后重新调用 rules 和 snapshot。服务按增量交付事实和经历,snapshot 返回完整档案及最近截图。模型的计划写 run_notes,识别冲突写 perception_issues。
 
 只做测试时使用 status、observe、snapshot。observe 不发送键鼠、不创建对局。
+
+工作目录里的 AGENTS.md、docs/ 等是 cwagent 的开发说明,和游玩无关,不需要读。
+
+## Code Mode(用 exec 写脚本调用工具)
+
+cwagent 的工具在 `tools.mcp__cwagent__<工具名>`。脚本输出的内容就是你能看到的全部:
+
+- rules、start_run、wait、act、snapshot 的返回要原样完整输出,不要截取、过滤或只输出其中一部分。返回里只有上次之后新增或变化的内容,之前给过的不再重复,漏掉的部分之后不会再给。图片也要输出。
+- 读 rules 和 snapshot 的脚本第一行写 `// @exec: {"max_output_tokens": 20000}`:规则约 1.3 万 token,超过 exec 默认的 1 万,超出的部分会从中间删掉。读完确认最后一行是「(规则全文到此结束)」。
+
+先存一个输出函数,之后每次调用都用它:
+
+```js
+store("show", `r=>{for(const b of r.content??[]) b.type==="image" ? image(b) : text(b.text)}`)
+eval(load("show"))(await tools.mcp__cwagent__act({turn: 3, analysis: "……", actions: [/* …… */]}))
+```
