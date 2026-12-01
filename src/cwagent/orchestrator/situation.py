@@ -33,6 +33,11 @@ class RoleFacts:
     exact: set[str] = field(default_factory=set)              # 人数恰好等于某档才激活(少女乐队:恰好 1 或 4 人)
     emblems: dict[str, str] = field(default_factory=dict)     # 星徽 → 装上后加入的羁绊(条目说明「装备者加入【连击】羁绊」)
 
+    def tiers(self, trait: str, names) -> set[int]:
+        """这些角色(同名只算一个)让某个羁绊凑到的各档;星徽加入的人、星级要求都不计。"""
+        count = len({_key(n) for n in names if n and trait in self.traits_of.get(_key(n), [])})
+        return {c for c in self.layers.get(trait, []) if count >= c}
+
     @classmethod
     def load(cls, db: Path) -> "RoleFacts":
         out = cls()

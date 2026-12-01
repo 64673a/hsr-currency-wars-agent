@@ -79,6 +79,11 @@ POPUPS = {"dance", "hack", "garden", "ranger", "clara_mod", "mentor", "rail_shop
 POPUP_NAMES = {"tap_continue": "点击空白处继续(奇遇伙伴横幅等)", "tap_close": "点击空白处关闭的面板",
                "reward_limit": "助燃券到上限的提示", "empty_front": "前台无角色的提示", "quit_dialog": "是否中断挑战"}
 POPUP_TRIES = 4      # 上场、下场后看几眼有没有弹窗(弹窗有出场动画,一眼约 0.3 秒)
+# 奇兽花园首次凑到 3/5/7/10 档时免费招聘一次:第三个人上场后头顶先冒橙色标记,约 2.1 秒后弹窗才开始淡入、
+# 2.6 秒左右文字才读得出(2026-11-30 那局 1-1 的录像,10 帧/秒)。看 4 眼(约 1.4 秒)等不到,程序就把还没弹窗的
+# 备战界面交给了模型,模型以为「招聘要到下个节点才结算」,白问了一轮
+GARDEN_POPUP_TRIES = 12
+GARDEN = "奇兽花园"
 POPUP_STOP = "画面上弹出了「{name}」,后面的操作先不做:先处理这个界面,回到备战后按新局面再发"
 # 拖人以外的操作:弹窗挡住时不会自己报错(装备、合成报错的原因不对,点击、出战直接点在弹窗上)
 NOT_DRAG = {"move", "sell", "wait"}
@@ -157,6 +162,18 @@ class PrepareExecutor:
         # 模型给编号时看到的装备栏(Runner 每轮识别时给);程序自己合成、装备后跟着改。拿武装箱、卖掉带装备的角色、
         # 用拆装扳手都会把装备拿进或放回装备栏、整栏重排,模型的编号就不对了(2026-11-21 那局 1-9 把轮滑鞋误装给了花火)
         self.bag_seen: list[str | None] | None = None
+        # 场上的角色名 → 奇兽花园已经凑到的各档(Runner 按知识库给);这局已经凑到过的档不会再弹免费招聘
+        self.garden_tiers: Callable[[list[str]], set[int]] | None = None
+        self.garden_seen: set[int] = set()
+
+    def _garden_new(self, occupied: dict[tuple[str, int], str] | None) -> bool:
+        """按场上的人算奇兽花园凑到的档;有这局第一次凑到的档(会弹免费招聘)返回 True。星徽加入的人不算。"""
+        if occupied is None or self.garden_tiers is None:
+            return False
+        tiers = self.garden_tiers([name for (zone, _), name in occupied.items() if zone != "bench"])
+        new = tiers - self.garden_seen
+        self.garden_seen |= tiers
+        return bool(new)
 
     def _look(self) -> list[TextBox]:
         """等画面静止后整屏识别:结果说不准的操作(模型按坐标点的、等待)之后用。"""
@@ -584,6 +601,8 @@ class PrepareExecutor:
         given = boxes             # 模型决策时的那一帧;执行中还拿着它的话,说明画面已经旧了
         pending = [a.model_copy() for a in actions]
         watch = False             # 上一步上场 / 下场 / 卖了场上角色 / 装了星徽:可能弹出羁绊的选择框
+        garden = False            # 上一步让奇兽花园第一次凑到某档:免费招聘的弹窗要等得久一些
+        self._garden_new(occupied)   # 开局时场上已经凑到的档:弹窗在之前就处理过了
         popped: str | None = None  # 已经报告过的弹窗
         last: str | None = None    # 最后执行(或停下)的是哪类操作
         while pending:
@@ -593,7 +612,8 @@ class PrepareExecutor:
             if watch and a.type not in NOT_DRAG:
                 # 拖人没拖上会自己报错,别的操作不会:执行前先看几眼有没有弹窗
                 watch = False
-                seen, popped = self._popup()
+                seen, popped = self._popup(tries=GARDEN_POPUP_TRIES if garden else POPUP_TRIES)
+                garden = False
                 if popped:
                     boxes = seen
                     out.results.append(POPUP_STOP.format(name=popup_name(popped)))
@@ -700,6 +720,7 @@ class PrepareExecutor:
                                 occupied[src] = there
                         out.results.append(text)
                         watch = watch or up or down
+                        garden = self._garden_new(occupied) or garden
                     else:
                         p = layout[src]
                         shop = self.shop_now(boxes)
@@ -734,6 +755,7 @@ class PrepareExecutor:
                             self.deployed = shift(self.deployed, -1)
                         out.results.append(text)
                         watch = watch or a.zone != "bench"
+                        garden = self._garden_new(occupied) or garden
                 elif a.type == "refresh":
                     # 先确认商店开着:2026-11-18 那局梦境交织的弹窗把商店收了,程序还当开着,点的不是刷新
                     boxes = self.set_shop(out, boxes if boxes is not None else self._glance(), True)
@@ -840,10 +862,17 @@ class PrepareExecutor:
                 break
             finally:
                 out.timings.append([a.type, round(time.monotonic() - started, 2)])
+        if watch and garden and popped is None and not out.ready:
+            # 最后一步让奇兽花园第一次凑到某档:免费招聘约 2.6 秒后才弹出来,这里不等的话,
+            # 主循环紧接着截的图里还没有弹窗,模型拿到的是旧界面。别的上场、下场照旧不等(移动只看像素确认,要快)
+            _, popped = self._popup(tries=GARDEN_POPUP_TRIES)
+            if popped:
+                out.results.append(f"最后一步之后画面上弹出了「{popup_name(popped)}」:先处理这个界面,回到备战后按新局面再发")
+                out.observe = True
         stopped = out.observe and last not in (None, "refresh", "roll", "open_crystals")   # 正常停下来看新商店的不算
         if popped is None and not out.ready and (failed or stopped):
             # 有操作没成功(弹窗挡住时,装备、合成、出售报的原因不对):看一眼画面上是不是盖着弹窗。
-            # 最后一步上场后才弹出来的不用在这里等:下一步主循环截图时会认出这个界面
+            # 最后一步上场后才弹出来的:奇兽花园的免费招聘在上面已经等过,别的弹窗下一步主循环截图时会认出来
             _, popped = self._popup(tries=1)
             if popped:
                 name = popup_name(popped)

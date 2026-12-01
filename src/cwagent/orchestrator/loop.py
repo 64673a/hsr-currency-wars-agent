@@ -61,9 +61,11 @@ from ..vision.equipment import (
     privilege_options,
     privilege_panel,
 )
+from ..vision import garden as chimeras
 from . import situation
 from .pending import PendingDecision
 from .prepare import (
+    GARDEN,
     REST,
     READY_DEFERRED,
     UNDERSTAFFED_CANCEL,
@@ -131,6 +133,8 @@ CHOICE_SCREENS = {"supply", "strategy_choice", "environment_choice", "encounter_
                   "spotlight_info", "ranger", "dance", "garden", "hack", "tea_break", "clara_mod", "mentor",
                   "equipment_reward", "privilege_choice"}
 CRYSTAL_TRIES = 2          # 同一节点开晶矿连续几次没开成就放过这个节点
+# 待选择的弹窗(奇兽花园等)点「收起」后,备战界面左上出现的「展开」(M7A 的 PREP_EXPAND:1920 宽下 460~670, 38~126)
+COLLAPSED_POPUP = (0.23, 0.03, 0.13, 0.095)
 CENTER = (0.25, 0.12, 0.5, 0.55)                       # 棋盘中间:弹窗、奇遇伙伴动画出现的地方
 # 棋盘上本来就有的文字,以及一直挂着、不挡操作的提示
 # 「打开商店」「有商品可购买」是棋盘左上角羁绊专属商店(开拓银轨的开拓商店等)的入口,一直挂着(2026-11-15 实机:
@@ -295,6 +299,8 @@ class Runner:
                                        open_crystals=self._open_crystals_on_request,
                                        on_shop_closed=self._on_shop_closed)
         self.prepare.roster = self._role_costs
+        self.prepare.garden_tiers = lambda names: self._role_facts().tiers(GARDEN, names)
+        self._chimeras: dict[str, tuple[str, str]] = {}        # 这局读过详情的奇美拉:名字 →(效果, 连携效果)
         self.guides = guides
         self._guide: Guide | None = None                       # 模型挂上的攻略(guide 字段)
         self._assigned = guide                                 # 用户开局指定的攻略:一直挂着,模型换不了
@@ -780,6 +786,11 @@ class Runner:
                 lines.append("当前后台固定单位按头像识别为「杨叔」;笔记中把它称作佩佩的判断与当前识别不一致,请核对并修正笔记。")
             self._roles = names
         self._recheck = False
+        power = chimeras.energy(boxes)
+        if power is not None:
+            state["garden"] = {"energy": list(power)}
+            lines.append(f"奇兽花园面板(左上):奇美能量 {power[0]}/{power[1]}"
+                         + (",还没有奇美拉" if find(boxes, chimeras.NO_CHIMERA) else ""))
         try:
             self._items = self._read_items(image, shop_open=shop)
         except Exception as e:  # noqa: BLE001 - 道具栏认不出就不给
@@ -1025,6 +1036,49 @@ class Runner:
                 self.log(f"[{n}] 备战席{index}号 {seen[0]}:{'、'.join(seen[1])}")
         self.ledger.items.update(result.seen)
         if not touched:
+            return None
+        frame = self.device.grab()
+        return frame, self.ocr(frame.image)
+
+    def _read_chimeras(self, n: int, boxes: list[TextBox]) -> tuple | None:
+        """奇兽花园弹窗:没读过的角色专属奇美拉,逐个点「详情」读效果和连携效果,再关掉面板,交给模型时一起列出。
+        原来模型要自己一张张点详情(2026-11-30 那局 1-1 为此问了 4 轮,还点错一次标号)。
+        面板没打开、关不掉或界面变了就停下,读到多少给多少。动过画面返回最新的(画面, 文字),没动返回 None。"""
+        if find(boxes, chimeras.LINK) is not None:
+            return None            # 模型自己打开了详情面板:不去动它
+        todo = [c for c in chimeras.read_options(boxes) if c.detail and c.name and c.name not in self._chimeras]
+        if not todo:
+            return None
+
+        def glance() -> tuple:
+            frame = self.device.grab()
+            return frame, self.ocr(frame.image)
+
+        def wait(done, tries: int = 10) -> tuple:
+            for _ in range(tries):
+                time.sleep(0.2)
+                frame, seen = glance()
+                if done(seen):
+                    return frame, seen, True
+            return frame, seen, False
+
+        frame = None
+        for c in todo:
+            self.device.click(*c.detail)
+            frame, seen, opened = wait(lambda b: find(b, chimeras.LINK) is not None)
+            if not opened:
+                self.log(f"[{n}] 奇美拉「{c.name}」的详情没打开")
+                break
+            detail = chimeras.read_detail(seen)
+            if detail is not None:
+                self._chimeras[c.name] = detail
+                self.log(f"[{n}] 奇美拉「{c.name}」:{detail[0]} 连携效果:{detail[1]}")
+            self.device.click(*chimeras.DETAIL_CLOSE)
+            frame, seen, closed = wait(lambda b: find(b, chimeras.LINK) is None)
+            if not closed or classify(seen) != "garden":
+                self.log(f"[{n}] 奇美拉详情面板关闭后界面不对,停止读详情")
+                break
+        if frame is None:
             return None
         frame = self.device.grab()
         return frame, self.ocr(frame.image)
@@ -1519,6 +1573,10 @@ class Runner:
                           "要选时 click_text「选择主角」进入(会先收起商店)。")
             if find(boxes, "前置流程未结束"):
                 hints += "\n- 界面提示「前置流程未结束」:可能还有没做完的流程(例如幕后茶歇里的选择),先回去做完。"
+            unfold = find(boxes, "^展开$", region=COLLAPSED_POPUP)
+            if unfold is not None:
+                hints += (f"\n- 左上有「展开」({unfold.x:.3f},{unfold.y:.3f}):有收起的待选择弹窗(如奇兽花园选择奇美拉),"
+                          "点它重新打开。")
             shop_entry = trait_shop(boxes)
             if shop_entry:
                 hints += f"\n- {shop_entry}。"
@@ -1542,6 +1600,11 @@ class Runner:
             hints = TEA_BREAK_HINT
         elif screen in OVERLAY_HINTS:
             hints = OVERLAY_HINTS[screen]
+        if screen == "garden":
+            listed = chimeras.describe(chimeras.read_options(boxes), self._chimeras,
+                                       refresh=chimeras.refresh_button(boxes))
+            if listed:
+                hints = (hints + "\n\n" + listed).strip()
         if screen == "supply":
             try:
                 packs = read_supply(frame.image, boxes)
@@ -1665,6 +1728,16 @@ class Runner:
                 self.log(f"[{n}] 节点 {self._node} 已经开了 {opens} 个备战回合还没推进,暂停")
                 return self.finish(record, screen, [Action(type="pause", reason=f"节点 {self._node} 反复卡住")],
                                    boxes, sig)
+        if screen == "garden":
+            fresh = self._read_chimeras(n, boxes)
+            if fresh is not None:
+                frame, boxes = fresh
+                record["shot"] = self.trace.shot(n, frame.image)
+                record["texts"] = [str(b) for b in boxes]
+                if self.screen_of(frame.image, boxes) != "garden":
+                    self._last_sig = sig
+                    self.trace.write(record)
+                    return self.screen_of(frame.image, boxes)
         hints, names = self._hints(screen, frame, boxes, record, opening)
         if opens >= STUCK_WARN:
             hints += (f"\n\n(程序观察:这是节点 {self._node} 第 {opens} 次进入备战回合,前面的回合没有进入战斗;"
