@@ -152,6 +152,12 @@ def test_extract_cwagent_tool():
     )
     assert (
         hook_mod.extract_cwagent_tool(
+            {"name": "call_mcp_tool", "args": {"ServerName": "cwagent_cwagent", "ToolName": "wait"}}
+        )
+        == "wait"
+    )
+    assert (
+        hook_mod.extract_cwagent_tool(
             {"name": "mcp_tool", "args": {"serverName": "plugin:cwagent", "toolName": "observe"}}
         )
         == "observe"
