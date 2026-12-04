@@ -383,6 +383,12 @@ stats: {injected: 0, helped: 0, hurt: 0}
 - `knowledge/memories.yaml`:随仓库发布的公共记忆,人工整理、经过核对,任何用户都能直接受益;
 - `data/memory.sqlite`:本机在对局中学到的记忆(不入库)。同一个 id 两处都有时以本机为准。验证有效的本机记忆可以用 `cwagent memory export` 导出到公共文件,再提交到仓库。
 
+**分发(2026-12-04,维护者要求)**:
+
+- **维护者上传**:`cwagent memory export --all` 把本机改过的公共记忆(草稿除外)和已采纳的新记忆写进公共文件;`--from http://<机器>:8770` 从另一台机器上运行的 `cwagent serve` 读它的本机记忆(维护者在 Windows 上打、在 Mac 上提交)。导出只替换文件里对应的那一条、新的接在末尾,其他条目的注释和写法不动;导出后本机副本删掉。
+- **本机副本会盖住公共记忆**:同 id 时本机优先,所以导出并拉取以后,和公共文件内容一样的本机副本(不算时间戳和计数)在 `cwagent serve` 启动时删掉,否则公共文件以后再改,这台机器也看不到。
+- **用户同步**:便携包里的公共记忆停在打包那天。知识库「记忆」页的「同步公共记忆」(`cwagent memory sync`)下载 GitHub 主分支上的 `knowledge/memories.yaml`(先 raw.githubusercontent.com,连不上再试 jsDelivr)替换本机的公共文件,显示新增、更新、删除了哪几条;本机改过的照旧优先。下载的文件先按当前程序的格式整份校验,有一条读不了就整份不换(说明要先更新程序)。git 克隆的不显示这个按钮:公共记忆随 `git pull` 更新,改了受版本管理的文件会让以后的 `git pull` 失败。
+
 **2026-11-18 改:经验由模型自己查(维护者定)**。程序不再按局面自动挑经验附进提示词:系统提示词里放经验目录
 (已采纳的经验,编号 M1、M2……加标题,整局不变、可缓存),模型用 `lookup` 工具(`what: memory`,`query` 填编号或关键词)
 取原文,标题里对上的排前面,最多 3 条;一轮决策里最多查 8 次(见 5.5)。下面「想起来」一段是原来的做法。
@@ -1099,6 +1105,7 @@ FastAPI。默认监听 `127.0.0.1`;配置 `server.host: 0.0.0.0` 后局域网可
 | `GET /api/knowledge/{kind}` `GET /api/knowledge/{kind}/{id}` | 知识库浏览(roles / traits / equipment / augments / portals / spotlights / companions / guides) |
 | `POST /api/knowledge/sync` | 触发知识同步 |
 | `GET /api/memories` `POST` `PUT /api/memories/{id}` `DELETE` | 记忆查看、添加、修改、审核 |
+| `POST /api/memories/sync` | 用 GitHub 上的公共记忆替换本机的(5.4),返回新增、更新、删除的标题;git 克隆返回 409 |
 | `POST /api/memories/preview` | 给定一组线索(名字、节点、界面、决策层),返回会被想起的记忆,用于调试检索 |
 | `GET /api/providers` `POST` `PUT /api/providers/{name}` `DELETE` | 厂商管理(key 掩码) |
 | `/mcp` | 外部 agent 接入的 MCP 端点(11.9) |

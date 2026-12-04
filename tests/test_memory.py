@@ -104,3 +104,105 @@ def test_reward_alone_does_not_recall_specific_builds(tmp_path):
     assert any(r.memory.id == "m-20261114-reward-rules" for r in hits)
     assert not any(r.memory.id in {"m-20261114-piggy-bank", "m-20261116-piggy-chase", "m-20261114-feiying-stack"}
                    for r in hits)
+
+
+PUBLIC = """# 公共记忆
+# 第二行
+
+- id: m-a
+  kind: 机制
+  title: 甲
+  content: |-
+    甲的说明
+    第二行
+  triggers:
+    entities: [绯英]   # 行内注释
+  status: approved
+
+- id: m-b
+  kind: 打法
+  title: 乙
+  content: 乙的说明
+  status: approved
+"""
+
+
+def test_write_public_replaces_only_that_entry(tmp_path):
+    """导出只换文件里对应的那一条,其他条目的注释和写法原样不动;新的接在末尾。"""
+    public = tmp_path / "memories.yaml"
+    public.write_text(PUBLIC, encoding="utf-8")
+    store = MemoryStore(public, tmp_path / "memory.sqlite")
+    changed = store.get("m-a").model_copy(update={"status": "archived", "content": "新说明\n第二行"})
+    store.write_public([changed, mem("丙", entities=["花火", "星期日"], id="m-c")])
+    text = public.read_text(encoding="utf-8")
+    assert text.startswith("# 公共记忆\n# 第二行\n\n- id: m-a\n")
+    assert "  content: |-\n    新说明\n    第二行\n" in text and "status: archived" in text
+    assert "- id: m-b\n  kind: 打法\n  title: 乙\n  content: 乙的说明\n  status: approved\n\n- id: m-c\n" in text
+    assert "entities: [花火, 星期日]" in text and "created" not in text and "stats" not in text
+    assert [m.id for m in store.public()] == ["m-a", "m-b", "m-c"]
+    assert store.get("m-a").status == "archived"
+
+    # 改最后一条:文件末尾不多出空行
+    store.write_public([store.get("m-c").model_copy(update={"title": "丙二"})])
+    assert public.read_text(encoding="utf-8").endswith("  title: 丙二\n  content: 丙的说明\n  triggers:\n"
+                                                       "    entities: [花火, 星期日]\n  status: approved\n  confidence: medium\n")
+
+
+def test_export_and_prune_local_copies(tmp_path):
+    """导出后本机副本删掉;和公共文件一样的本机副本会盖住公共文件以后的修改,启动时清掉。"""
+    public = tmp_path / "memories.yaml"
+    public.write_text(PUBLIC, encoding="utf-8")
+    store = MemoryStore(public, tmp_path / "memory.sqlite")
+    store.set_status("m-a", "archived")          # 本机改了公共记忆
+    store.add(mem("本机新的", id="m-new"))
+    store.export("m-a")
+    assert [m.id for m in store.local()] == ["m-new"] and store.get("m-a").status == "archived"
+
+    store.save(store.get("m-b"))                  # 内容和公共一样的副本(时间戳不同)
+    store.save(store.get("m-new").model_copy(update={"title": "改过"}))
+    assert store.prune_local() == ["m-b"]
+    assert {m.id for m in store.local()} == {"m-new"}
+
+
+def test_replace_public_diff_and_validation(tmp_path):
+    public = tmp_path / "memories.yaml"
+    public.write_text(PUBLIC, encoding="utf-8")
+    store = MemoryStore(public, tmp_path / "memory.sqlite")
+    remote = PUBLIC.replace("乙的说明", "乙的新说明").replace("- id: m-a", "- id: m-z").replace("title: 甲", "title: 甲二")
+    assert store.replace_public(remote) == {"added": ["甲二"], "updated": ["乙"], "removed": ["甲"]}
+    assert public.read_text(encoding="utf-8") == remote
+
+    with pytest.raises(MemoryError, match="先更新程序"):    # 远端多了当前程序不认识的字段:整份不换
+        store.replace_public(remote + "  weight: 3\n")
+    assert public.read_text(encoding="utf-8") == remote
+
+
+def test_sync_from_github(tmp_path, monkeypatch):
+    import httpx
+
+    from cwagent import paths
+    from cwagent.memory.sync import SyncUnavailable, sync
+
+    public = tmp_path / "memories.yaml"
+    public.write_text(PUBLIC, encoding="utf-8")
+    store = MemoryStore(public, tmp_path / "memory.sqlite")
+    store.save(store.get("m-b").model_copy(update={"content": "乙的新说明"}))   # 本机改过,和远端改成一样
+    store.set_status("m-a", "archived")                                         # 本机改过,远端没改:留着
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.host)
+        if request.url.host == "raw.githubusercontent.com":
+            raise httpx.ConnectError("被墙了")
+        assert request.url.path.endswith("/knowledge/memories.yaml")
+        return httpx.Response(200, text=PUBLIC.replace("乙的说明", "乙的新说明"))
+
+    monkeypatch.setattr(paths, "is_git_checkout", lambda: False)
+    r = sync(store, transport=httpx.MockTransport(handler))
+    assert seen == ["raw.githubusercontent.com", "cdn.jsdelivr.net"] and "jsdelivr" in r["source"]
+    assert r["updated"] == ["乙"] and r["pruned"] == ["m-b"]
+    assert [m.id for m in store.local()] == ["m-a"]
+
+    monkeypatch.setattr(paths, "is_git_checkout", lambda: True)
+    with pytest.raises(SyncUnavailable):
+        sync(store, transport=httpx.MockTransport(handler))

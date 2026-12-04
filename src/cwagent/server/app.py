@@ -130,6 +130,10 @@ def create_app(*, config_store: ConfigStore | None = None, knowledge_path: Path 
     store = config_store or ConfigStore()
     kdb = KnowledgeDB(knowledge_path or paths.knowledge_db())
     memories = memory_store or MemoryStore()
+    try:   # 和公共文件一样的本机副本会盖住公共记忆以后的修改(拉取了导出的记忆之后就是这种)
+        memories.prune_local()
+    except Exception:  # noqa: BLE001 - 本机库读不了不影响启动,用到记忆时再报
+        pass
     tpl_dir = templates_dir or paths.templates_dir()
     dist = web_dist or paths.web_dist()
     sync_job = Job("knowledge-sync")
@@ -526,6 +530,19 @@ def create_app(*, config_store: ConfigStore | None = None, knowledge_path: Path 
             return memory_out(memories.set_status(memory_id, body.status), "本机")
         except MemoryError as e:
             raise _bad(e, 404) from None
+
+    @app.post("/api/memories/sync")
+    def memory_sync() -> dict[str, Any]:
+        from ..memory.sync import SyncUnavailable, sync
+
+        try:
+            return sync(memories, transport=github_transport)
+        except SyncUnavailable as e:
+            raise HTTPException(409, str(e)) from None
+        except MemoryError as e:
+            raise HTTPException(422, str(e)) from None
+        except RuntimeError as e:
+            raise HTTPException(502, str(e)) from None
 
     @app.post("/api/memories/preview")
     def memory_preview(body: PreviewIn) -> dict[str, Any]:

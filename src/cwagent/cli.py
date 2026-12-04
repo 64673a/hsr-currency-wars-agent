@@ -450,15 +450,70 @@ def memory_archive(memory_id: str) -> None:
 
 
 @memory_app.command("export")
-def memory_export(memory_id: str) -> None:
-    """把一条记忆写进公共文件 knowledge/memories.yaml,之后可以提交到仓库。"""
-    from .memory import MemoryError, MemoryStore
+def memory_export(
+    memory_id: Annotated[str | None, typer.Argument(help="记忆 id;用 --all 时不填")] = None,
+    all_: Annotated[bool, typer.Option("--all", help="导出全部本机记忆:改过的公共记忆(草稿除外)和已采纳的新记忆")] = False,
+    source: Annotated[str | None, typer.Option("--from", help="从另一台机器上运行的 cwagent serve 取本机记忆,如 http://192.168.0.200:8770")] = None,
+) -> None:
+    """把本机记忆写进公共文件 knowledge/memories.yaml,之后提交到仓库;导出的本机副本随后删掉。"""
+    from .memory import Memory, MemoryError, MemoryStore
+
+    store = MemoryStore()
+    if source:
+        import httpx
+
+        try:
+            rows = httpx.get(source.rstrip("/") + "/api/memories", timeout=15).raise_for_status().json()
+        except httpx.HTTPError as e:
+            _fail(f"读不到 {source} 的记忆:{e}")
+        local = [Memory.model_validate({k: v for k, v in r.items() if k != "origin"}) for r in rows if r.get("origin") == "本机"]
+    else:
+        local = store.local()
+    if memory_id:
+        picked = [m for m in local if m.id == memory_id]
+        if not picked and not source:
+            try:
+                store.export(memory_id)   # 公共记忆原样重写一遍,也能用来统一格式
+            except MemoryError as e:
+                _fail(str(e))
+            typer.echo(f"已写入 {store.public_path}")
+            return
+        if not picked:
+            _fail(f"{source} 上没有本机记忆 {memory_id}")
+    elif all_:
+        public = {m.id for m in store.public()}
+        picked = [m for m in local if m.status != "draft" and (m.id in public or m.status == "approved")]
+    else:
+        _fail("给出记忆 id,或者用 --all")
+    if not picked:
+        typer.echo("没有要导出的本机记忆")
+        return
+    public = {m.id for m in store.public()}
+    store.write_public(picked)
+    for m in picked:
+        typer.echo(f"{'更新' if m.id in public else '新增'}  {m.id}  {m.title}")
+    if not source:
+        store.prune_local()
+    typer.echo(f"已写入 {store.public_path},共 {len(picked)} 条"
+               + (";那台机器拉取提交后,重启 serve 时会删掉和公共文件一样的本机副本" if source else ""))
+
+
+@memory_app.command("sync")
+def memory_sync() -> None:
+    """用 GitHub 上最新的公共记忆替换本机的公共记忆文件(便携版用;git 克隆的用 git pull)。"""
+    from .memory import MemoryError
+    from .memory.sync import SyncUnavailable, sync
 
     try:
-        path = MemoryStore().export(memory_id)
-    except MemoryError as e:
+        r = sync()
+    except (SyncUnavailable, MemoryError, RuntimeError) as e:
         _fail(str(e))
-    typer.echo(f"已写入 {path}")
+    typer.echo(f"来源 {r['source']}")
+    for key, name in (("added", "新增"), ("updated", "更新"), ("removed", "删除")):
+        for title in r[key]:
+            typer.echo(f"{name}  {title}")
+    if not (r["added"] or r["updated"] or r["removed"]):
+        typer.echo("公共记忆已是最新")
 
 
 @memory_app.command("preview")

@@ -100,27 +100,100 @@ class MemoryStore:
             return con.execute("DELETE FROM memories WHERE id = ?", (memory_id,)).rowcount > 0
 
     def export(self, memory_id: str) -> Path:
-        """把一条记忆写进公共文件(同 id 则替换),之后可以提交到仓库。注入次数和投票不导出。"""
-        memory = self._require(memory_id).model_copy(update={"stats": {"injected": 0, "helped": 0, "hurt": 0}})
-        with self._lock:
-            items = [m for m in self.public() if m.id != memory_id] + [memory]
-            data = [m.model_dump(mode="json", exclude_defaults=True, exclude={"stats"}) for m in items]
-            header = self._public_header()
-            tmp = self.public_path.with_suffix(".yaml.tmp")
-            tmp.write_text(header + yaml.safe_dump(data, allow_unicode=True, sort_keys=False, width=100),
-                           encoding="utf-8")
-            os.replace(tmp, self.public_path)
+        """把一条记忆写进公共文件(同 id 则替换),之后可以提交到仓库;本机这份随后删掉(内容已经在公共文件里)。"""
+        self.write_public([self._require(memory_id)])
+        self.delete_local(memory_id)
         return self.public_path
 
-    def _public_header(self) -> str:
-        if not self.public_path.exists():
-            return ""
-        lines = []
-        for line in self.public_path.read_text(encoding="utf-8").splitlines():
-            if not line.startswith("#"):
-                break
-            lines.append(line)
-        return "\n".join(lines) + ("\n\n" if lines else "")
+    def write_public(self, memories: list[Memory]) -> Path:
+        """把这些记忆写进公共文件:同 id 的条目原地替换,新的接在末尾;其他条目连同注释、格式原样不动。
+        注入次数、投票和时间戳不写进公共文件。"""
+        with self._lock:
+            text = self.public_path.read_text(encoding="utf-8") if self.public_path.exists() else ""
+            for memory in memories:
+                text = _splice(text, memory.id, dump_entry(memory))
+            self._write_public_text(text)
+        return self.public_path
+
+    def replace_public(self, text: str) -> dict[str, list[str]]:
+        """用另一份公共记忆文件(GitHub 上的)整体替换本机的公共文件。先全部校验,有一条不认识就整份不换。
+        返回新增、更新、删除的条目标题。"""
+        try:
+            raw = yaml.safe_load(text) or []
+            if not isinstance(raw, list):
+                raise ValueError("应是记忆条目的列表")
+            new = [Memory.model_validate(item) for item in raw]
+        except ValueError as e:
+            raise MemoryError(f"公共记忆的格式当前程序读不了,可能要先更新程序:{str(e)[:300]}") from None
+        old = {m.id: m for m in self.public()}
+        diff: dict[str, list[str]] = {"added": [], "updated": [], "removed": []}
+        for m in new:
+            if m.id not in old:
+                diff["added"].append(m.title)
+            elif _content(m) != _content(old[m.id]):
+                diff["updated"].append(m.title)
+        ids = {m.id for m in new}
+        diff["removed"] = [m.title for m in old.values() if m.id not in ids]
+        with self._lock:
+            self._write_public_text(text)
+        return diff
+
+    def prune_local(self) -> list[str]:
+        """删掉本机库里和公共文件内容一样的副本,返回删掉的 id。
+        本机副本会盖住同 id 的公共记忆:导出并提交、或同步过 GitHub 之后它们就是多余的,留着的话公共文件以后再改也看不到。"""
+        public = {m.id: _content(m) for m in self.public()}
+        dup = [m.id for m in self.local() if public.get(m.id) == _content(m)]
+        for memory_id in dup:
+            self.delete_local(memory_id)
+        return dup
+
+    def _write_public_text(self, text: str) -> None:
+        self.public_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.public_path.with_suffix(".yaml.tmp")
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, self.public_path)
+
+
+def _content(memory: Memory) -> dict:
+    """比较两份记忆用的内容:不算时间戳和注入、投票的计数。"""
+    return memory.model_dump(mode="json", exclude={"created", "updated", "stats"})
+
+
+class _EntryDumper(yaml.SafeDumper):
+    """按公共文件手写的样子输出:多行文字用 |-,短列表写成一行。"""
+
+
+def _str(dumper: yaml.SafeDumper, value: str) -> yaml.Node:
+    return dumper.represent_scalar("tag:yaml.org,2002:str", value, style="|" if "\n" in value else None)
+
+
+def _seq(dumper: yaml.SafeDumper, value: list) -> yaml.Node:
+    flow = all(isinstance(x, str) and "\n" not in x for x in value) and sum(len(x) for x in value) <= 60
+    return dumper.represent_sequence("tag:yaml.org,2002:seq", value, flow_style=flow)
+
+
+_EntryDumper.add_representer(str, _str)
+_EntryDumper.add_representer(list, _seq)
+
+
+def dump_entry(memory: Memory) -> str:
+    """一条记忆在公共文件里的写法(以「- id:」开头,末尾换行)。"""
+    data = memory.model_dump(mode="json", exclude_defaults=True, exclude={"stats", "created", "updated"})
+    data = {"id": memory.id, **{k: v for k, v in data.items() if k != "id"}}
+    return yaml.dump([data], Dumper=_EntryDumper, allow_unicode=True, sort_keys=False, width=10**9)
+
+
+def _splice(text: str, memory_id: str, entry: str) -> str:
+    """在公共文件的文本里把 id 为 memory_id 的条目换成 entry;没有就接在末尾。条目以行首的「- id:」分隔。"""
+    lines = text.splitlines(keepends=True)
+    starts = [i for i, line in enumerate(lines) if line.startswith("- id:")]
+    for n, i in enumerate(starts):
+        if lines[i][len("- id:"):].strip().strip("'\"") == memory_id:
+            end = starts[n + 1] if n + 1 < len(starts) else len(lines)
+            tail = "\n" if n + 1 < len(starts) else ""
+            return "".join(lines[:i]) + entry + tail + "".join(lines[end:])
+    body = text.rstrip("\n")
+    return (body + "\n\n" if body else "") + entry
 
 
 def dumps(memory: Memory) -> str:

@@ -162,6 +162,14 @@ export interface VersionCheck {
   size: number | null;
 }
 
+export interface MemorySyncResult {
+  added: string[];
+  updated: string[];
+  removed: string[];
+  pruned: string[];
+  source: string;
+}
+
 export interface SyncState {
   running: boolean;
   stage: string;

@@ -30,6 +30,7 @@
 /* 记忆:列表和检索预览是两个区块 */
 .memory { display: grid; gap: 40px; }
 .memoryBar { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.memoryActions { display: flex; align-items: center; gap: 8px; }
 .previewGrid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr); gap: 16px; align-items: start; }
 .previewBar { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .switchLine { display: inline-flex; align-items: center; gap: 10px; font-size: var(--text-sm); color: var(--foreground); }
