@@ -22,6 +22,11 @@ def root() -> Path:
     return Path.cwd().resolve()
 
 
+def is_git_checkout() -> bool:
+    """项目目录是 git 克隆(开发者、维护者)而不是便携包:代码和 knowledge/ 用 git pull 更新。"""
+    return (root() / ".git").exists()
+
+
 def config_file() -> Path:
     return root() / "config.yaml"
 

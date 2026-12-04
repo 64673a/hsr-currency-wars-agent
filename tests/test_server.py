@@ -269,3 +269,49 @@ def test_ocr_settings_and_speed_test(env, monkeypatch):
                                                           {"name": "独显", "memory_mb": 16000}], "auto": "独显"}
     test = client.post("/api/ocr/test", json={"device": "cpu"}).json()
     assert test["backend"] == "CPU" and test["ms"] > 0
+
+
+def _github_app(tmp_path, handler):
+    import httpx
+
+    store = MemoryStore(tmp_path / "memories.yaml", tmp_path / "memory.sqlite")
+    app = create_app(config_store=ConfigStore(tmp_path / "config.yaml"), knowledge_path=tmp_path / "k.sqlite",
+                     templates_dir=tmp_path / "tpl", web_dist=tmp_path / "dist", memory_store=store,
+                     github_transport=httpx.MockTransport(handler))
+    return TestClient(app)
+
+
+def test_version_check(tmp_path):
+    import httpx
+
+    from cwagent import __version__
+
+    release = {"tag_name": "v99.0.0", "published_at": "2026-12-05T00:00:00Z", "body": "说明",
+               "html_url": "https://github.com/x/y/releases/tag/v99.0.0",
+               "assets": [{"name": "pkg.zip", "size": 270_000_000, "browser_download_url": "https://x/pkg.zip"},
+                          {"name": "pkg.zip.sha256", "size": 103, "browser_download_url": "https://x/pkg.zip.sha256"}]}
+    client = _github_app(tmp_path, lambda request: httpx.Response(200, json=release))
+    s = client.get("/api/status").json()
+    assert s["version"] == __version__ and s["install"] in ("git", "package")
+
+    r = client.get("/api/version/latest").json()
+    assert r["state"] == "newer" and r["latest"] == "99.0.0" and r["size"] == 270_000_000
+    release["tag_name"] = f"v{__version__}"
+    assert client.get("/api/version/latest").json()["state"] == "latest"
+
+
+def test_update_check_states():
+    import httpx
+
+    from cwagent import update
+    from cwagent.github import parse_version
+
+    assert parse_version("v0.3.10") == (0, 3, 10) > parse_version("0.3.9") and parse_version("web-latest") is None
+
+    def transport(tag, status=200):
+        return httpx.MockTransport(lambda r: httpx.Response(status, json={"tag_name": tag}))
+
+    assert update.check("0.3.1", transport=transport("v0.3.1"))["state"] == "latest"
+    assert update.check("0.4.0", transport=transport("v0.3.1"))["state"] == "ahead"
+    with pytest.raises(RuntimeError, match="60 次"):
+        update.check("0.3.1", transport=transport("", 403))

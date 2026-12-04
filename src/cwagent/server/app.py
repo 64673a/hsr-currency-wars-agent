@@ -11,13 +11,14 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
+import httpx
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.routing import Route
 
-from .. import __version__, paths
+from .. import __version__, paths, update
 from ..config import (
     AgentSettings,
     ConfigError,
@@ -125,7 +126,7 @@ def create_app(*, config_store: ConfigStore | None = None, knowledge_path: Path 
                web_dist: Path | None = None, sync_fn: Callable[..., Any] | None = None,
                runs_dir: Path | None = None, device_factory: Callable[[], Any] | None | str = "default",
                live: LiveStream | None = None, agents_file: Path | None = None,
-               prefs_file: Path | None = None) -> FastAPI:
+               prefs_file: Path | None = None, github_transport: httpx.BaseTransport | None = None) -> FastAPI:
     store = config_store or ConfigStore()
     kdb = KnowledgeDB(knowledge_path or paths.knowledge_db())
     memories = memory_store or MemoryStore()
@@ -168,8 +169,15 @@ def create_app(*, config_store: ConfigStore | None = None, knowledge_path: Path 
     @app.get("/api/status")
     def status() -> dict[str, Any]:
         cfg = load_config()
-        return {"version": __version__, "knowledge": kdb.meta(), "sync": {"running": sync_job.status()["running"]},
+        return {**update.info(), "knowledge": kdb.meta(), "sync": {"running": sync_job.status()["running"]},
                 "providers": len(cfg.providers), "models": len(cfg.models), "run": player.status()}
+
+    @app.get("/api/version/latest")
+    def version_latest() -> dict[str, Any]:
+        try:
+            return update.check(transport=github_transport)
+        except RuntimeError as e:
+            raise HTTPException(502, str(e)) from None
 
     # ------------------------------------------------------------ 对局
 

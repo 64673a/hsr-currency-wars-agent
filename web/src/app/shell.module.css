@@ -11,6 +11,8 @@
 .status { display: grid; gap: 4px; padding: 14px 12px 0; border-top: 1px solid var(--border-subtle); font-size: var(--text-xs); color: var(--text-muted); }
 .statusLine { display: flex; justify-content: space-between; gap: 8px; }
 .statusValue { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.statusLink { color: var(--text-secondary); font-variant-numeric: tabular-nums; text-decoration: none; }
+.statusLink:hover { color: var(--accent-strong); }
 .main { min-width: 0; }
 @media (max-width: 860px) {
   .shell { grid-template-columns: minmax(0, 1fr); }

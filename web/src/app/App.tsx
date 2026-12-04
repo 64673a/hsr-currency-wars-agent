@@ -2,7 +2,7 @@ import { BookOpen, History, MonitorPlay, Settings2 } from 'lucide-react';
 import { useEffect, useState, type ComponentType } from 'react';
 
 import SegmentedControl from '@/components/arc/segmented-control/segmented-control';
-import { api, type KnowledgeMeta } from '@/lib/api';
+import { api, type AppStatus } from '@/lib/api';
 import { ToastHost } from '@/lib/toast';
 import KnowledgePage from '@/pages/knowledge/KnowledgePage';
 import PlayPage from '@/pages/play/PlayPage';
@@ -45,7 +45,7 @@ function readPath() {
 
 export default function App() {
   const [path, setPath] = useState('#/play');
-  const [status, setStatus] = useState<{ knowledge: KnowledgeMeta; models: number } | null>(null);
+  const [status, setStatus] = useState<AppStatus | null>(null);
   const [theme, setTheme] = useTheme();
 
   useEffect(() => {
@@ -56,7 +56,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    api<{ knowledge: KnowledgeMeta; models: number }>('/api/status').then(setStatus).catch(() => setStatus(null));
+    api<AppStatus>('/api/status').then(setStatus).catch(() => setStatus(null));
   }, [path]);
 
   return (
@@ -85,6 +85,12 @@ export default function App() {
             <div className={styles.statusLine}>
               <span>模型档案</span>
               <span className={styles.statusValue}>{status ? status.models : '–'}</span>
+            </div>
+            <div className={styles.statusLine}>
+              <span>版本</span>
+              <a href="#/settings?version" className={styles.statusLink}>
+                {status ? `v${status.version}` : '–'}
+              </a>
             </div>
           </div>
         </aside>

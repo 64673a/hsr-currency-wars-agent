@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 
 import { Alert } from '@/components/arc/alert/alert';
 import { Badge } from '@/components/arc/badge/badge';
@@ -23,7 +23,9 @@ import {
   type Provider,
   type RoleKey,
   type Settings,
+  type AppStatus,
   type TestResult,
+  type VersionCheck,
 } from '@/lib/api';
 import page from '@/lib/page.module.css';
 
@@ -159,6 +161,8 @@ export default function SettingsPage() {
       </section>
 
       {settings && <ConfigForm settings={settings} models={models} onSaved={setSettings} />}
+
+      <VersionSection />
 
       {editProvider && (
         <ProviderDialog
@@ -484,6 +488,87 @@ function OcrFields({ value, onChange }: { value: OcrSettings; onChange: (v: OcrS
         </span>
       )}
       {testError && <Alert tone="danger" title="测速失败">{testError}</Alert>}
+    </section>
+  );
+}
+
+function VersionSection() {
+  const ref = useRef<HTMLElement>(null);
+  const [status, setStatus] = useState<AppStatus | null>(null);
+  const [result, setResult] = useState<VersionCheck | null>(null);
+  const [error, setError] = useState('');
+  const [checking, setChecking] = useState(false);
+
+  useEffect(() => {
+    api<AppStatus>('/api/status').then(setStatus).catch(() => {});
+    // 侧栏的版本号链到这里
+    const reveal = () => {
+      if (window.location.hash.endsWith('?version')) ref.current?.scrollIntoView({ block: 'start' });
+    };
+    reveal();
+    window.addEventListener('hashchange', reveal);
+    return () => window.removeEventListener('hashchange', reveal);
+  }, []);
+
+  async function check() {
+    setChecking(true);
+    setError('');
+    try {
+      setResult(await api<VersionCheck>('/api/version/latest'));
+    } catch (e) {
+      setResult(null);
+      setError(errorText(e));
+    } finally {
+      setChecking(false);
+    }
+  }
+
+  const date = result?.published_at.slice(0, 10);
+  const size = result?.size ? `${Math.round(result.size / 1024 / 1024)} MB` : '';
+  return (
+    <section ref={ref} className={page.section} aria-labelledby="version">
+      <div className={page.sectionHead}>
+        <h2 id="version" className={page.heading}>版本</h2>
+        <Button size="sm" variant="secondary" loading={checking} onClick={check}>
+          检查更新
+        </Button>
+      </div>
+      <div className={page.group}>
+        <div className={page.row}>
+          <div className={page.rowText}>
+            <span className={page.rowTitle}>
+              {status ? `v${status.version}` : '–'}
+              {status?.commit && <span className={page.mono}>{status.commit}</span>}
+              {result?.state === 'newer' && (
+                <Badge size="sm" tone="info">
+                  有新版本
+                </Badge>
+              )}
+            </span>
+            {result && (
+              <p className={page.rowHint}>
+                {result.state === 'newer'
+                  ? `最新 v${result.latest} · ${date} 发布${size ? ` · ${size}` : ''}`
+                  : result.state === 'latest'
+                    ? '已是最新版本'
+                    : `比最新发布的 v${result.latest} 更新`}
+              </p>
+            )}
+          </div>
+          {result?.state === 'newer' && (
+            <div className={page.rowActions}>
+              <Button size="sm" variant="secondary" onClick={() => window.open(result.url, '_blank', 'noopener')}>
+                前往下载
+              </Button>
+            </div>
+          )}
+        </div>
+      </div>
+      {error && (
+        <Alert tone="danger" title="检查失败">
+          {error}
+        </Alert>
+      )}
     </section>
   );
 }

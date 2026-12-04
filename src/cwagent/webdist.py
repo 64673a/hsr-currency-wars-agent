@@ -10,7 +10,6 @@ from __future__ import annotations
 import hashlib
 import io
 import json
-import os
 import shutil
 import subprocess
 import zipfile
@@ -20,8 +19,8 @@ from pathlib import Path
 import httpx
 
 from . import paths
+from .github import REPO
 
-REPO = os.environ.get("CWAGENT_REPO", "64673a/hsr-currency-wars-agent")
 URL = f"https://github.com/{REPO}/releases/download/web-latest/web-dist.zip"
 
 

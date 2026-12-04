@@ -1086,7 +1086,8 @@ FastAPI。默认监听 `127.0.0.1`;配置 `server.host: 0.0.0.0` 后局域网可
 
 | 方法与路径 | 作用 |
 |---|---|
-| `GET /api/status` | 当前是否有对局、状态、所用档案 |
+| `GET /api/status` | 当前是否有对局、状态、所用档案;程序版本、git 克隆时的提交、安装方式(`git` / `package` 便携包) |
+| `GET /api/version/latest` | 和 GitHub 最新的正式发布比版本号(`newer` / `latest` / `ahead`),附发布页地址、时间和便携包大小;连不上 GitHub 返回 502 |
 | `POST /api/run/start` `…/pause` `…/resume` `…/stop` | 对局控制 |
 | `POST /api/run/approve` | `--approve` 模式下确认或拒绝当前动作列表 |
 | `GET /api/events` | SSE 事件流 |
@@ -1234,6 +1235,8 @@ hsr-currency-wars-agent/
 
 **Windows 便携包**(`scripts/build_portable.py`,`.github/workflows/release.yml`):打 `v*` 标签时在 GitHub Actions 的 Windows 机器上跑测试、构建网页、组装并发布 `hsr-cw-agent-windows-x64-v<版本>.zip`(附 SHA256);手动运行工作流只产出构建文件。包里是 uv 用的独立 CPython(和 `.python-version` 同一版本,去掉「外部管理」标记)加按 `uv.lock` 装好的依赖和程序本体,另有 `knowledge/`、`config/`、`web/dist`、`data/tools`(ffmpeg、MediaMTX)、预先下载的 OCR 模型、`start.bat`(申请管理员权限、首次同步官方数据、启动服务并打开浏览器)、`uninstall.bat`(`cwagent uninstall --all` 后删除整个文件夹)、`使用说明.txt`、`THIRD_PARTY_NOTICES.txt`(列出全部内置组件和许可,ffmpeg 附源码地址)。`python -m cwagent` 是包里的启动方式,`CWAGENT_HOME` 指向包目录。
 
+
+**版本和检查更新**(2026-12-04,`update.py`、`github.py`):网页侧栏底部显示版本号,「设置 → 版本」的「检查更新」查 GitHub 的 `releases/latest`(只算正式发布,网页预构建包 `web-latest` 是预发布,不算),有新版本时给出发布页链接,不自动下载、不自动替换。git 克隆的同时显示当前提交;它们的主分支通常比最新发布新,显示「比最新发布更新」。未认证的 GitHub 接口每小时 60 次,只在点按钮时查。
 **外部组件的安装与卸载**(`components.py`):cwagent 装到系统里的东西默认自动安装,记在 `data/installed.json`,卸载只撤销自己装的。
 
 | 组件 | 安装 | `cwagent uninstall` |

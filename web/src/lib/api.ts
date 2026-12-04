@@ -143,6 +143,25 @@ export interface KnowledgeMeta {
   warnings?: string[];
 }
 
+export interface AppStatus {
+  version: string;
+  commit: string | null;
+  install: 'git' | 'package';
+  repo: string;
+  knowledge: KnowledgeMeta;
+  models: number;
+}
+
+export interface VersionCheck {
+  state: 'newer' | 'latest' | 'ahead';
+  current: string;
+  latest: string;
+  url: string;
+  published_at: string;
+  notes: string;
+  size: number | null;
+}
+
 export interface SyncState {
   running: boolean;
   stage: string;
