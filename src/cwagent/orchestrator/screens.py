@@ -377,26 +377,31 @@ def invest_refresh(boxes: list[TextBox], screen: str) -> dict:
 
 def investment_hint(boxes: list[TextBox], screen: str, env_left: int = ENV_REFRESHES) -> str:
     """把刷新次数讲清楚交给模型:投资策略的次数由程序读,投资环境的由程序记(env_left),
-    规则由这里说明,免得模型以为不能刷新或者刷错对象。"""
+    规则由这里说明,免得模型以为不能刷新或者刷错对象。
+
+    两种刷新都只看次数、不花金币(花金币的是主角光环的刷新,维护者 2026-12-04)。模型常把两者搞混:
+    以为投资策略刷新要花金币而留着不用,或在投资策略界面套用投资环境「一刷三张全换、刷了可能更差」的顾虑
+    (2026-11-19~11-30 的对局),所以两边都写明不花金币、刷新会不会换掉其它卡。"""
     if screen == "environment_choice":
         if env_left <= 0:
             return "刷新:这一屏的刷新已经用过了,只能在三张里选一张确认。"
         # 原来写「整局的次数有限」,模型理解成要给以后留着,三张一般也不刷(2026-11-16 维护者指出):
         # 投资环境整局只选这一次,剩余次数过了这个界面就作废
-        return (f"刷新:还能刷新 {env_left} 次。点一次会把三张**全部**换掉(不是只换一张)。"
-                "投资环境整局只在这里选一次,刷新次数不会带到后续界面。")
+        return (f"刷新:还能刷新 {env_left} 次,不花金币。点一次会把三张**全部**换掉(不是只换一张),"
+                "现在中意的那张也会被换走。投资环境整局只在这里选一次,刷新次数不会带到后续界面。")
     info = invest_refresh(boxes, screen)
     if "groups" in info:
         counts = [f"{'左侧' if i == 0 else '右侧'}刷新剩余 {g['remaining']} 次" if g["remaining"] is not None
                   else f"{'左侧' if i == 0 else '右侧'}刷新次数没读出" for i, g in enumerate(info["groups"])]
         return ("投资策略是组合布局:左边「选择一个」选 1 张;右边「两个都带走」两张一起拿。"
-                "右侧两张共用刷新,刷新右侧会一起更换这两张,左侧不变;左侧刷新只换左侧一张。"
+                "刷新不花金币。右侧两张共用刷新,刷新右侧会一起更换这两张,左侧不变;左侧刷新只换左侧一张,右侧不变。"
                 + "、".join(counts) + "。")
     if screen == "strategy_choice":
         left = [f"第{i + 1}张还剩 {n} 次" for i, n in enumerate(info["cards"]) if n]
         if not left:
             return ""
-        return ("刷新:每张卡各自独立," + "、".join(left) + ";刷新**只换这一张**,其它两张不动。"
+        return ("刷新:每张卡各自独立," + "、".join(left) + ";刷新不花金币,**只换被刷新的这一张**,"
+                "其它两张(包括想选的那张)原样留着(和开局投资环境一刷三张全换不同)。"
                 "每次进入选投资策略界面时次数重新计算,不会留到下一次。")
     return ""
 

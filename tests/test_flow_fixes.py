@@ -237,11 +237,11 @@ def test_invest_refresh_reads_numbers_from_ui():
     env = [_b("刷刷刷", 0.229, 0.363), _b("召唤邀请", 0.5, 0.363), _b("黄金时代", 0.771, 0.363),
            _b("剩余次数：", 0.396, 0.911)]
     hint = investment_hint(env, "environment_choice")
-    assert "全部" in hint and "1 次" in hint
+    assert "全部" in hint and "1 次" in hint and "不花金币" in hint
     assert "用过" in investment_hint(env, "environment_choice", 0)
 
     strat = [_b("好运令牌·金", 0.24, 0.454), _b("伙伴总动员", 0.5, 0.453), _b("奇美成长记", 0.76, 0.454),
              _b("刷新次数1", 0.248, 0.791), _b("刷新次数2", 0.508, 0.791), _b("刷新次数1", 0.768, 0.791)]
     assert invest_refresh(strat, "strategy_choice")["cards"] == [1, 2, 1]
     hint = investment_hint(strat, "strategy_choice")
-    assert "只换这一张" in hint and "第2张还剩 2 次" in hint
+    assert "只换被刷新的这一张" in hint and "第2张还剩 2 次" in hint and "不花金币" in hint
