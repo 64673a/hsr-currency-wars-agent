@@ -13,6 +13,7 @@
 .statusValue { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 .statusLink { color: var(--text-secondary); font-variant-numeric: tabular-nums; text-decoration: none; }
 .statusLink:hover { color: var(--accent-strong); }
+.updateDot { margin-right: 6px; color: var(--accent-strong); }
 .main { min-width: 0; }
 @media (max-width: 860px) {
   .shell { grid-template-columns: minmax(0, 1fr); }

@@ -89,6 +89,7 @@ export default function App() {
             <div className={styles.statusLine}>
               <span>版本</span>
               <a href="#/settings?version" className={styles.statusLink}>
+                {status?.update?.state === 'newer' && <span className={styles.updateDot}>有更新</span>}
                 {status ? `v${status.version}` : '–'}
               </a>
             </div>
