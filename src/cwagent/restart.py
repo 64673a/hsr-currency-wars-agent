@@ -52,6 +52,19 @@ def kill(pid: int) -> None:
             pass
 
 
+def open_output(path: str, timeout: float):
+    """追加打开服务原来的输出文件。计划任务里 serve.bat 的 cmd 用「>」重定向时独占着这个文件,
+    要等 cwagent.exe 和 cmd 都退出才放开(只比服务进程晚一点),这期间打不开就重试。"""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            return open(path, "ab")
+        except OSError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.5)
+
+
 def launch(plan: dict, say) -> int:
     argv, cwd = plan["argv"], plan["cwd"]
     kw: dict = {"cwd": cwd, "stdin": subprocess.DEVNULL}
@@ -62,9 +75,15 @@ def launch(plan: dict, say) -> int:
         info.wShowWindow = 7   # SW_SHOWMINNOACTIVE:最小化、不抢焦点,不挡游戏窗口
         return subprocess.Popen(argv, creationflags=subprocess.CREATE_NEW_CONSOLE, startupinfo=info, **kw).pid
     out = plan["stdout"] if plan["output"] == "file" and plan.get("stdout") else plan["fallback_log"]
+    try:
+        f = open_output(out, plan.get("output_wait", 60))
+    except OSError as e:
+        say(f"打不开 {out}({e}),改写到 {plan['fallback_log']}")
+        out = plan["fallback_log"]
+        os.makedirs(os.path.dirname(out), exist_ok=True)
+        f = open(out, "ab")
     say(f"服务的输出写到 {out}")
-    os.makedirs(os.path.dirname(out), exist_ok=True)
-    with open(out, "ab") as f:
+    with f:
         if win:   # 有隐藏的控制台,服务再起的 ffmpeg、MediaMTX 也不会弹窗口
             flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
             return subprocess.Popen(argv, stdout=f, stderr=subprocess.STDOUT, creationflags=flags, **kw).pid

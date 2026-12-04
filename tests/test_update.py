@@ -119,6 +119,17 @@ def test_restart_helper_relaunches(tmp_path):
     assert out.read_text(encoding="utf-8").startswith("旧的输出\n") and "新的服务" in out.read_text(encoding="utf-8")
     assert "服务已启动" in (tmp_path / "update" / "restart.log").read_text(encoding="utf-8")
 
+    # 原来的输出文件一直打不开(Windows 上被 cmd 的重定向占着):改写到 data/serve.log,照样启动
+    plan.update(stdout=str(tmp_path), output_wait=0.5, argv=[sys.executable, "-c", "print('改写的服务')"])
+    plan_file.write_text(json.dumps(plan), encoding="utf-8")
+    subprocess.run([sys.executable, "-I", str(script), str(plan_file)], check=True, timeout=30)
+    fallback = tmp_path / "fallback.log"
+    for _ in range(50):
+        if fallback.exists() and "改写的服务" in fallback.read_text(encoding="utf-8"):
+            break
+        time.sleep(0.1)
+    assert "改写的服务" in fallback.read_text(encoding="utf-8")
+
 
 def test_update_endpoint_runs_job(tmp_path, monkeypatch):
     from cwagent.config import ConfigStore
