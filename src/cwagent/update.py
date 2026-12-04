@@ -117,7 +117,7 @@ def find_uv() -> str | None:
     return None
 
 
-def _web_fresh(built: str | None) -> bool:
+def web_fresh(built: str | None) -> bool:
     """下载到的网页包是不是已经包含本地最后一次改网页的提交。"""
     last = git("log", "-1", "--format=%H", "--", "web/")
     if not built or not last or built == last:
@@ -134,7 +134,7 @@ def update_web(progress: Progress, *, download: Callable[..., dict] | None = Non
     deadline = time.monotonic() + wait
     while True:
         built = download(progress=lambda _m: None).get("commit")
-        if _web_fresh(built):
+        if web_fresh(built):
             return True
         if time.monotonic() >= deadline:
             return False

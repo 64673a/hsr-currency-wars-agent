@@ -687,8 +687,16 @@ def _ensure_web() -> None:
                         "可以稍后运行 cwagent web download,或自己构建:cd web && npm install && npm run build", fg="yellow")
         return
     info, local = webdist.build_info(), webdist.local_commit()
-    if info and local and info.get("commit") != local:
-        typer.secho(f"提示:网页界面是提交 {str(info.get('commit'))[:7]} 构建的,本地代码是 {local[:7]};"
+    if not (info and local) or info.get("commit") == local:
+        return
+    from .update import web_fresh
+
+    try:   # 只比网页:之后的提交没改 web/ 时网页包照样是最新的(一键更新后常见)
+        fresh = web_fresh(info.get("commit"))
+    except RuntimeError:
+        fresh = False
+    if not fresh:
+        typer.secho(f"提示:网页界面是提交 {str(info.get('commit'))[:7]} 构建的,本地代码是 {local[:7]},之间网页改过;"
                     "界面不正常时运行 cwagent web download 更新", fg="yellow")
 
 
