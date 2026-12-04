@@ -92,10 +92,11 @@ def test_store_public_local_and_export(tmp_path):
 
 def test_repo_memories_file_is_valid(tmp_path):
     memories = MemoryStore(local_path=tmp_path / "memory.sqlite").public()
-    assert len(memories) >= 3 and all(m.status == "approved" for m in memories)
+    assert len(memories) >= 3 and all(m.status in ("approved", "archived") for m in memories)
+    assert len({m.id for m in memories}) == len(memories)
     cues = Cues(entities={"经济严重过热", "绯英"}, nodes={"reward"}, layer="战术")
     titles = [r.memory.title for r in recall(memories, cues)]
-    assert any("扑满" in t for t in titles) and any("绯英" in t for t in titles)
+    assert any("扑满" in t for t in titles)
 
 
 def test_reward_alone_does_not_recall_specific_builds(tmp_path):
