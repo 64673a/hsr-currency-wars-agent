@@ -1248,6 +1248,7 @@ hsr-currency-wars-agent/
 
 - **便携版跟着正式发布走**:查 GitHub 的 `releases/latest`(只算正式发布,网页预构建包 `web-latest` 是预发布,不算),有新版本时给出发布页链接和更新步骤(关掉程序、删 `python` 文件夹、复制新包内容替换),不自动下载。未认证的 GitHub 接口每小时 60 次。
 - **源码版跟着主分支走**(多数用户是让 AI 助手照 README 从源码装的):`git fetch` 后和当前分支跟踪的远端分支比,列出新提交;点「更新」弹窗确认(会重启服务、中断对局)后在后台:结束对局 → `git pull --ff-only` → 改过 `web/` 就下载 CI 构建的网页包(要包含本地最后一次改网页的提交,CI 还没构建完就等,最多 150 秒)→ 起 `restart.py` → 服务正常退出(uvicorn 的 `should_exit`,实时画面的 MediaMTX 随之关掉)。`restart.py` 用基础解释器加 `-I` 单独运行、只用标准库:等旧服务退出,`pyproject.toml`、`uv.lock`、`.python-version` 变了就 `uv sync`(服务运行时 `.venv` 里的 `cwagent.exe` 被占用,Windows 上 `uv sync` 会失败),再用原来的命令行参数启动服务。输出接着写到原来的位置:原来重定向到文件的追加到那个文件(不弹窗口),在终端里的开一个最小化的新终端,其他(如 AI 助手的管道)写到 `data/serve.log`;过程记在 `data/update/restart.log`。网页等服务带着新提交回来后自动刷新。本地有没推送的提交或和远端分叉时不提供更新。
+  **已实测**(2026-12-04,Windows,计划任务 CWServe 跑的 `cwagent.exe serve --host 0.0.0.0 > local\serve.log`,用接口触发、没走弹窗):c9ba42c→2376fa2(含等网页包、换网页)、2376fa2→bf36134、bf36134→278f188,服务都在旧进程退出后约 1 秒带着新代码回来,输出接着追加到 `local\serve.log`,MediaMTX 和实时画面正常。第一次没起来:cmd 的 `>` 重定向独占着 `serve.log`,要等 `cwagent.exe` 和 cmd 都退出才放开,现在打不开就重试、最后改写到 `data/serve.log`。重启后的服务不再挂在计划任务下(任务显示「准备就绪」)。**待核实**:依赖有变化时的 `uv sync` 路径、网页上的确认弹窗和自动刷新。
 **外部组件的安装与卸载**(`components.py`):cwagent 装到系统里的东西默认自动安装,记在 `data/installed.json`,卸载只撤销自己装的。
 
 | 组件 | 安装 | `cwagent uninstall` |
