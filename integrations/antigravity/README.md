@@ -43,5 +43,5 @@ Antigravity 插件:通过 Streamable HTTP MCP 连上装游戏那台电脑上的 
 ## 验证状态
 
 - 已在非 Windows 平台验证:`install.py` 安装与地址规范化、`scripts/hook.py` 对 Eager / Lazy(`cwagent` 与 `cwagent_cwagent`)MCP 调用的识别、与真实 `/mcp` 端点的 `hook` 通信、跨会话隔离、取消放行与连续续行上限。
-- 已在 Windows 实机验证(2026-12):Antigravity 加载插件后通过 Lazy `call_mcp_tool(ServerName="cwagent_cwagent", ...)` 调用各工具、图片返回自动转存 `media_0.jpg` 并经 `read_file` 正常读图、长文本转存 `output.txt` 完整读取、`PostToolUse` 会话标记写入,以及默认 50 秒等待下标准博弈 1-1 至 3-7 完整通关结算。
+- 已在 Windows 实机验证(2026-12-04):Antigravity 加载插件后通过 Lazy `call_mcp_tool(ServerName="cwagent_cwagent", ...)` 调用各工具、图片返回自动转存 `media_0.jpg` 并经 `read_file` 正常读图、长文本转存 `output.txt` 完整读取、`PostToolUse` 会话标记写入,以及默认 50 秒等待下标准博弈 1-1 至 3-7 完整通关结算。
 - 待实测:Antigravity 客户端的 MCP 工具调用超时上限(调大 `--wait` 时的客户端硬上限)。

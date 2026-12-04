@@ -981,7 +981,7 @@ JSON 模式与 OpenAI 格式相同。连通性测试改成发一张写着随机�
 
 ### 11.9 外部 agent 接入(MCP)
 
-2026-11-14 与用户确认方向,先适配 DSH(DeepSeek Harness,开源、可定制);2026-11-16 加上 Claude Code(插件)与 Codex(只读验收通过,完整游玩待实测);2026-11-20 加上 Antigravity(插件,已在 Windows 实机验证完整对局)。
+2026-11-14 与用户确认方向,先适配 DSH(DeepSeek Harness,开源、可定制);2026-11-16 加上 Claude Code(插件)与 Codex(只读验收通过,完整游玩待实测);2026-11-20 加上 Antigravity(插件,2026-12-04 在 Windows 实机打完整局)。
 
 **目的**:让用户用自己的 agent 工具下棋,用的是这些工具自己的模型和额度(订阅、账号)。由用户自己打开 agent 工具并连上本服务;本服务不启动它们、不读取或转发它们的登录凭据。
 
@@ -1024,17 +1024,17 @@ JSON 模式与 OpenAI 格式相同。连通性测试改成发一张写着随机�
 
 **Antigravity 接入**(`integrations/antigravity/`):做成 Antigravity 原生插件(`plugin.json` + `mcp_config.json` + `hooks.json` + `skills/cwagent-play/SKILL.md`),通过 `install.py` 安装到 `~/.gemini/config/plugins/cwagent/`(支持 Antigravity App / IDE / CLI,重启后可在插件页一键开关)。
 
-- MCP:`mcp_config.json` 用 Streamable HTTP 连 `/mcp`。Antigravity 文档未列出自定义 MCP 工具超时字段,默认不带 `?wait=1800`,沿用服务端默认 50 秒等待(已在 Windows 实机完整对局验证;可用 `install.py --wait` 覆盖)。MCP 返回的图片由 Antigravity 自动转存为本地 `media_0.jpg` 供 `read_file` 读取。【待实测:Antigravity 客户端的 MCP 调用超时上限】
+- MCP:`mcp_config.json` 用 Streamable HTTP 连 `/mcp`。Antigravity 文档未列出自定义 MCP 工具超时字段,默认不带 `?wait=1800`,沿用服务端默认 50 秒等待(2026-12-04 Windows 实机完整对局验证;可用 `install.py --wait` 覆盖)。返回较长或附带图片时,Antigravity 会把文字和图片存成本地的 `output.txt`、`media_0.jpg`,让模型用 `read_file` 读。【待实测:Antigravity 客户端的 MCP 调用超时上限】
 - Skill:`skills/cwagent-play/SKILL.md` 兼容 Antigravity 的 Eager 直接工具和 Lazy `call_mcp_tool` 两种调用方式(插件安装时服务名按 `<插件名>_<服务名>` 注册为 `cwagent_cwagent`,手动合并 `mcp_config.json` 时为 `cwagent`),并要求用 `read_file` 完整读取转存的 `output.txt` 与 `media_0.jpg`(仅截断无转存文件时改调 `snapshot`)、不读工作目录里的开发文档。
-- 续行:插件根 `hooks.json` 注册 `PostToolUse` 和 `Stop` 的 `command` hook(`scripts/hook.py`,纯 Python 标准库,安装时写入当前 Python 解释器路径)。`PostToolUse` 只对 `cwagent` 的对局工具写本机临时会话标记并调无状态 `/mcp` 的 `hook(event="tool", session=conversationId)`;未调用过 `cwagent` 的普通会话在 `Stop` 时看到无标记直接返回 `{}`、不碰网络。命中本会话且 `terminationReason == "NO_TOOL_CALL"` 且 `fullyIdle != false` 时调 `hook(event="stop")`,把服务端的 `additionalContext` 转成 Antigravity 的 `{"decision": "continue", "reason": ...}`,并带 8 次连续续行上限兜底(Windows 实机已验证 Lazy 模式下 `call_mcp_tool` + `ServerName="cwagent_cwagent"` 的会话标记写入与完整游玩)。未装 hook 时可用 Antigravity 的 `/goal` 命令续行。
+- 续行:插件根 `hooks.json` 注册 `PostToolUse` 和 `Stop` 的 `command` hook(`scripts/hook.py`,纯 Python 标准库,安装时写入当前 Python 解释器路径)。`PostToolUse` 只对 `cwagent` 的对局工具写本机临时会话标记并调无状态 `/mcp` 的 `hook(event="tool", session=conversationId)`;未调用过 `cwagent` 的普通会话在 `Stop` 时看到无标记直接返回 `{}`、不碰网络。命中本会话且 `terminationReason == "NO_TOOL_CALL"` 且 `fullyIdle != false` 时调 `hook(event="stop")`,把服务端的 `additionalContext` 转成 Antigravity 的 `{"decision": "continue", "reason": ...}`,并带 8 次连续续行上限兜底(2026-12-04 Windows 实机已验证 Lazy 模式下 `call_mcp_tool` + `ServerName="cwagent_cwagent"` 的会话标记写入与完整游玩)。未装 hook 时可用 Antigravity 的 `/goal` 命令续行。
 
 **单次返回被截断**(2026-12-01,复查 2026-11-30 另一台机器上 Codex 桌面版 0.171 + GPT-6.2 Astra 两局的会话记录):
 
-- agent 工具对每次工具返回都有上限,超出时从中间删掉、只留一个标记。Codex 不开 Code Mode 时按模型的上限(常见 1 万字节或 1 万 token);开了 Code Mode 时,模型看到的是自己脚本输出的内容,单次默认 1 万 token,脚本第一行可以调大。Claude Code 默认 2.5 万 token,纯文字超过 5 万字符存成文件让模型自己读。Antigravity 在返回较长或附带图片时存成 `output.txt` 与 `media_0.jpg` 让模型用 `read_file` 读。
+- agent 工具对每次工具返回都有上限,超出时从中间删掉、只留一个标记。Codex 不开 Code Mode 时按模型的上限(常见 1 万字节或 1 万 token);开了 Code Mode 时,模型看到的是自己脚本输出的内容,单次默认 1 万 token,脚本第一行可以调大。Claude Code 默认 2.5 万 token,纯文字超过 5 万字符存成文件让模型自己读。
 - 这两局的每轮局面最大约 5.5k token,只有规则(约 1.3 万 token)超限:规则只完整读过一次,中间的经验目录、回合小结与笔记、经济规则和大部分备战操作被删。之后模型重读规则只看开头 900 / 1800 字。
 - 丢得更多的是模型自己:它写的输出函数每轮只输出开头约 400 字和「当前界面」以后的部分,完整返回存在变量里但很少再看。适用经验两局只看到 40% / 8%,条目说明只看到 23% / 14%。
 - Codex 在仓库目录里启动,把开发用的 `AGENTS.md` 当成指令,开局前先读了设计文档。
-- 没有压缩上下文(最多用到约 38.5 万 token,上限 48.6 万),不需要改交付方式(分段续取、每回合全量档案等都没做,维护者定)。改成按接入给指引:服务说明(`INSTRUCTIONS`)加一条「每次返回只有新增或变化的内容,要完整阅读,不要截取」;`rules` 末尾加结束标记「(规则全文到此结束)」,看不到就是被截了。Codex 的 skill 写明 Code Mode 下完整输出的写法、读 `rules` / `snapshot` 时调大单次上限、不读工作目录里的开发文档;Codex 接入说明要求在单独目录启动、使用 Code Mode。Antigravity 的 skill 写明读取转存的 `output.txt` 与 `media_0.jpg`、无转存文件被截断时改调 `snapshot`、不读工作目录里的开发文档。Claude Code 不用改。【待实测:下一局 Codex 是否照做】
+- 没有压缩上下文(最多用到约 38.5 万 token,上限 48.6 万),不需要改交付方式(分段续取、每回合全量档案等都没做,维护者定)。改成按接入给指引:服务说明(`INSTRUCTIONS`)加一条「每次返回只有新增或变化的内容,要完整阅读,不要截取」;`rules` 末尾加结束标记「(规则全文到此结束)」,看不到就是被截了。Codex 的 skill 写明 Code Mode 下完整输出的写法、读 `rules` / `snapshot` 时调大单次上限、不读工作目录里的开发文档;Codex 接入说明要求在单独目录启动、使用 Code Mode。Claude Code 不用改。【待实测:下一局 Codex 是否照做】
 
 ---
 
