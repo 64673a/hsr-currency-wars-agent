@@ -554,6 +554,13 @@ function VersionSection() {
                     : `比最新发布的 v${result.latest} 更新`}
               </p>
             )}
+            {result?.state === 'newer' && (
+              <p className={page.rowHint}>
+                {status?.install === 'git'
+                  ? 'git pull 后重启服务'
+                  : '下载后关掉程序窗口,删除 python 文件夹,把新包里的文件复制到当前文件夹替换;配置和对局记录会保留'}
+              </p>
+            )}
           </div>
           {result?.state === 'newer' && (
             <div className={page.rowActions}>
