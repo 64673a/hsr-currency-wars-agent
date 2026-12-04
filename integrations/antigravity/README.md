@@ -25,7 +25,7 @@ Antigravity 插件:通过 Streamable HTTP MCP 连上装游戏那台电脑上的 
 
 ## 开始
 
-重启后,可以先让 Antigravity 调用 `cwagent` 的 `status` 和 `observe` 验证连通性和读图(它们不会开始对局、不发键鼠)。
+重启后,插件注册的 MCP 服务在 Antigravity 里按 `<插件名>_<服务名>` 命名为 `cwagent_cwagent`(手动合并 `mcp_config.json` 时为 `cwagent`)。可以先让 Antigravity 调用 `status` 和 `observe` 验证连通性和读图(它们不会开始对局、不发键鼠)。
 
 确认正常后直接发:
 
@@ -42,5 +42,6 @@ Antigravity 插件:通过 Streamable HTTP MCP 连上装游戏那台电脑上的 
 
 ## 验证状态
 
-- 非 Windows 平台单元测试已验证:`install.py` 安装与地址规范化、`scripts/hook.py` 对 Eager / Lazy MCP 调用的识别、与真实 `/mcp` 端点的 `hook` 通信、跨会话隔离、取消放行与连续续行上限。
-- 待实测:Antigravity 客户端实际加载本插件后的 MCP 工具调用超时上限、`PostToolUse` 实际传入的 MCP 工具名格式、Windows 实机 `observe` 读图与完整对局。
+- 已在非 Windows 平台验证:`install.py` 安装与地址规范化、`scripts/hook.py` 对 Eager / Lazy(`cwagent` 与 `cwagent_cwagent`)MCP 调用的识别、与真实 `/mcp` 端点的 `hook` 通信、跨会话隔离、取消放行与连续续行上限。
+- 已在 Windows 实机验证(2026-12):Antigravity 加载插件后通过 Lazy `call_mcp_tool(ServerName="cwagent_cwagent", ...)` 调用各工具、图片返回自动转存 `media_0.jpg` 并经 `read_file` 正常读图、长文本转存 `output.txt` 完整读取、`PostToolUse` 会话标记写入,以及默认 50 秒等待下标准博弈 1-1 至 3-7 完整通关结算。
+- 待实测:Antigravity 客户端的 MCP 工具调用超时上限(调大 `--wait` 时的客户端硬上限)。
