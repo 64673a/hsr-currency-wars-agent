@@ -25,6 +25,7 @@ import {
   type Settings,
   type AppStatus,
   type TestResult,
+  type UpdateJob,
   type VersionCheck,
 } from '@/lib/api';
 import page from '@/lib/page.module.css';
@@ -498,6 +499,9 @@ function VersionSection() {
   const [result, setResult] = useState<VersionCheck | null>(null);
   const [error, setError] = useState('');
   const [checking, setChecking] = useState(false);
+  const [confirm, setConfirm] = useState(false);
+  const [job, setJob] = useState<UpdateJob | null>(null);
+  const [phase, setPhase] = useState<'idle' | 'updating' | 'restarting' | 'stuck'>('idle');
 
   useEffect(() => {
     api<AppStatus>('/api/status').then(setStatus).catch(() => {});
@@ -509,6 +513,43 @@ function VersionSection() {
     window.addEventListener('hashchange', reveal);
     return () => window.removeEventListener('hashchange', reveal);
   }, []);
+
+  // 更新在后台跑:拉代码、换网页,然后服务退出
+  useEffect(() => {
+    if (phase !== 'updating') return;
+    const timer = window.setInterval(async () => {
+      try {
+        const j = await api<UpdateJob>('/api/update');
+        setJob(j);
+        if (!j.running) {
+          if (j.error) {
+            setPhase('idle');
+            setError(j.error);
+          } else setPhase('restarting');
+        }
+      } catch {
+        setPhase('restarting'); // 服务已经退出
+      }
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [phase]);
+
+  // 等服务换成新代码重新起来,再刷新页面
+  useEffect(() => {
+    if (phase !== 'restarting') return;
+    const started = Date.now();
+    const target = job?.result?.to;
+    const timer = window.setInterval(async () => {
+      try {
+        const s = await api<AppStatus>('/api/status');
+        if (!target || s.commit === target) window.location.reload();
+      } catch {
+        // 还在重启
+      }
+      if (Date.now() - started > 180_000) setPhase('stuck');
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [phase, job]);
 
   async function check() {
     setChecking(true);
@@ -523,13 +564,37 @@ function VersionSection() {
     }
   }
 
-  const date = result?.published_at.slice(0, 10);
-  const size = result?.size ? `${Math.round(result.size / 1024 / 1024)} MB` : '';
+  async function startUpdate() {
+    setConfirm(false);
+    setError('');
+    try {
+      setJob(await api<UpdateJob>('/api/update', { method: 'POST' }));
+      setPhase('updating');
+    } catch (e) {
+      setError(errorText(e));
+    }
+  }
+
+  const git = result?.install === 'git';
+  const busy = phase === 'updating' || phase === 'restarting';
+  let hint = '';
+  if (phase === 'updating') hint = `正在更新:${job?.message || '开始'}`;
+  else if (phase === 'restarting') hint = '正在重启服务';
+  else if (result?.state === 'newer' && git)
+    hint = `远端有 ${result.behind} 个新提交${result.latest !== result.current ? ` · 最新 v${result.latest}` : ''}`;
+  else if (result?.state === 'newer') {
+    const size = result.size ? ` · ${Math.round(result.size / 1024 / 1024)} MB` : '';
+    hint = `最新 v${result.latest} · ${result.published_at?.slice(0, 10)} 发布${size}`;
+  } else if (result?.state === 'latest') hint = '已是最新版本';
+  else if (result?.state === 'ahead') hint = git ? '本地有还没推送的提交' : `比最新发布的 v${result.latest} 更新`;
+  else if (result?.state === 'diverged') hint = '本地和远端各有新提交,需要手动合并';
+
+  const commits = phase === 'idle' && git && result?.state === 'newer' ? (result.commits ?? []) : [];
   return (
     <section ref={ref} className={page.section} aria-labelledby="version">
       <div className={page.sectionHead}>
         <h2 id="version" className={page.heading}>版本</h2>
-        <Button size="sm" variant="secondary" loading={checking} onClick={check}>
+        <Button size="sm" variant="secondary" loading={checking} disabled={busy} onClick={check}>
           检查更新
         </Button>
       </div>
@@ -539,43 +604,54 @@ function VersionSection() {
             <span className={page.rowTitle}>
               {status ? `v${status.version}` : '–'}
               {status?.commit && <span className={page.mono}>{status.commit}</span>}
-              {result?.state === 'newer' && (
+              {result?.state === 'newer' && phase === 'idle' && (
                 <Badge size="sm" tone="info">
                   有新版本
                 </Badge>
               )}
             </span>
-            {result && (
-              <p className={page.rowHint}>
-                {result.state === 'newer'
-                  ? `最新 v${result.latest} · ${date} 发布${size ? ` · ${size}` : ''}`
-                  : result.state === 'latest'
-                    ? '已是最新版本'
-                    : `比最新发布的 v${result.latest} 更新`}
+            {hint && <p className={page.rowHint}>{hint}</p>}
+            {commits.slice(0, 5).map((c) => (
+              <p key={c.hash} className={page.rowHint}>
+                <span className={page.mono}>{c.hash}</span> {c.subject}
               </p>
-            )}
-            {result?.state === 'newer' && (
-              <p className={page.rowHint}>
-                {status?.install === 'git'
-                  ? 'git pull 后重启服务'
-                  : '下载后关掉程序窗口,删除 python 文件夹,把新包里的文件复制到当前文件夹替换;配置和对局记录会保留'}
-              </p>
+            ))}
+            {commits.length > 5 && <p className={page.rowHint}>等 {commits.length} 个提交</p>}
+            {result?.state === 'newer' && !git && (
+              <p className={page.rowHint}>下载后关掉程序窗口,删除 python 文件夹,把新包里的文件复制到当前文件夹替换;配置和对局记录会保留</p>
             )}
           </div>
-          {result?.state === 'newer' && (
+          {result?.state === 'newer' && phase === 'idle' && (
             <div className={page.rowActions}>
-              <Button size="sm" variant="secondary" onClick={() => window.open(result.url, '_blank', 'noopener')}>
-                前往下载
-              </Button>
+              {git ? (
+                <Button size="sm" variant="secondary" onClick={() => setConfirm(true)}>
+                  更新
+                </Button>
+              ) : (
+                <Button size="sm" variant="secondary" onClick={() => window.open(result.url, '_blank', 'noopener')}>
+                  前往下载
+                </Button>
+              )}
             </div>
           )}
         </div>
       </div>
+      {phase === 'stuck' && <Alert tone="danger" title="服务没有自动重新启动,请手动启动" />}
       {error && (
-        <Alert tone="danger" title="检查失败">
+        <Alert tone="danger" title="更新失败">
           {error}
         </Alert>
       )}
+      <Dialog open={confirm} onOpenChange={setConfirm}>
+        <DialogContent title="现在更新?" description="更新需要重启服务,正在进行的对局会中断。">
+          <div className={page.actions}>
+            <Button variant="ghost" onClick={() => setConfirm(false)}>
+              取消
+            </Button>
+            <Button onClick={startUpdate}>更新</Button>
+          </div>
+        </DialogContent>
+      </Dialog>
     </section>
   );
 }

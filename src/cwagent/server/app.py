@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import threading
 import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -126,7 +127,10 @@ def create_app(*, config_store: ConfigStore | None = None, knowledge_path: Path 
                web_dist: Path | None = None, sync_fn: Callable[..., Any] | None = None,
                runs_dir: Path | None = None, device_factory: Callable[[], Any] | None | str = "default",
                live: LiveStream | None = None, agents_file: Path | None = None,
-               prefs_file: Path | None = None, github_transport: httpx.BaseTransport | None = None) -> FastAPI:
+               prefs_file: Path | None = None, github_transport: httpx.BaseTransport | None = None,
+               updater: Callable[..., dict] | None = None, auto_check: bool = False) -> FastAPI:
+    """updater:源码版一键更新(默认 update.apply_git);auto_check:启动后在后台检查一次更新(cwagent serve 打开)。
+    服务退出的方法由 cwagent serve 放在 app.state.shutdown。"""
     store = config_store or ConfigStore()
     kdb = KnowledgeDB(knowledge_path or paths.knowledge_db())
     memories = memory_store or MemoryStore()
@@ -174,14 +178,61 @@ def create_app(*, config_store: ConfigStore | None = None, knowledge_path: Path 
     def status() -> dict[str, Any]:
         cfg = load_config()
         return {**update.info(), "knowledge": kdb.meta(), "sync": {"running": sync_job.status()["running"]},
-                "providers": len(cfg.providers), "models": len(cfg.models), "run": player.status()}
+                "providers": len(cfg.providers), "models": len(cfg.models), "run": player.status(),
+                "update": dict(last_check) or None}
+
+    # ------------------------------------------------------------ 版本和更新
+
+    last_check: dict[str, Any] = {}   # 最近一次检查更新的结论,侧栏据此提示
+    update_job = Job("update")
+
+    def check_update() -> dict[str, Any]:
+        result = update.check(transport=github_transport)
+        last_check.clear()
+        last_check.update({k: result.get(k) for k in ("state", "latest", "behind")})
+        return result
+
+    if auto_check:
+        def first_check() -> None:
+            time.sleep(20)   # 不和启动时的网页下载、驱动安装抢
+            try:
+                check_update()
+            except Exception:  # noqa: BLE001 - 连不上就等用户手动检查
+                pass
+
+        threading.Thread(target=first_check, name="update-check", daemon=True).start()
 
     @app.get("/api/version/latest")
     def version_latest() -> dict[str, Any]:
         try:
-            return update.check(transport=github_transport)
+            return check_update()
         except RuntimeError as e:
             raise HTTPException(502, str(e)) from None
+
+    def stop_play() -> None:
+        if player.status().get("running"):
+            player.stop()
+            deadline = time.monotonic() + 20
+            while player.status().get("running") and time.monotonic() < deadline:
+                time.sleep(0.5)
+
+    def shutdown() -> None:
+        fn = getattr(app.state, "shutdown", None)
+        if fn is not None:
+            fn()
+
+    @app.get("/api/update")
+    def update_status() -> dict[str, Any]:
+        return update_job.status()
+
+    @app.post("/api/update", status_code=202)
+    def update_start() -> dict[str, Any]:
+        if not paths.is_git_checkout():
+            raise HTTPException(409, "便携版请到发布页下载新版本")
+        apply = updater or update.apply_git
+        if not update_job.start(lambda progress: apply(progress, stop_play=stop_play, shutdown=shutdown)):
+            raise HTTPException(409, "正在更新")
+        return update_job.status()
 
     # ------------------------------------------------------------ 对局
 

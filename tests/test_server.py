@@ -281,10 +281,12 @@ def _github_app(tmp_path, handler):
     return TestClient(app)
 
 
-def test_version_check(tmp_path):
+def test_version_check(tmp_path, monkeypatch):
     import httpx
 
-    from cwagent import __version__
+    from cwagent import __version__, paths
+
+    monkeypatch.setattr(paths, "is_git_checkout", lambda: False)   # 便携版:和正式发布比
 
     release = {"tag_name": "v99.0.0", "published_at": "2026-12-05T00:00:00Z", "body": "说明",
                "html_url": "https://github.com/x/y/releases/tag/v99.0.0",
@@ -296,6 +298,8 @@ def test_version_check(tmp_path):
 
     r = client.get("/api/version/latest").json()
     assert r["state"] == "newer" and r["latest"] == "99.0.0" and r["size"] == 270_000_000
+    assert client.get("/api/status").json()["update"] == {"state": "newer", "latest": "99.0.0", "behind": None}
+    assert client.post("/api/update").status_code == 409   # 便携版没有一键更新
     release["tag_name"] = f"v{__version__}"
     assert client.get("/api/version/latest").json()["state"] == "latest"
 
@@ -324,7 +328,7 @@ def test_update_check_states():
     def transport(tag, status=200):
         return httpx.MockTransport(lambda r: httpx.Response(status, json={"tag_name": tag}))
 
-    assert update.check("0.3.1", transport=transport("v0.3.1"))["state"] == "latest"
-    assert update.check("0.4.0", transport=transport("v0.3.1"))["state"] == "ahead"
+    assert update.check_release("0.3.1", transport=transport("v0.3.1"))["state"] == "latest"
+    assert update.check_release("0.4.0", transport=transport("v0.3.1"))["state"] == "ahead"
     with pytest.raises(RuntimeError, match="60 次"):
-        update.check("0.3.1", transport=transport("", 403))
+        update.check_release("0.3.1", transport=transport("", 403))

@@ -150,16 +150,28 @@ export interface AppStatus {
   repo: string;
   knowledge: KnowledgeMeta;
   models: number;
+  update: { state: VersionCheck['state']; latest: string; behind: number | null } | null;
 }
 
+// 便携版和正式发布比(url、size 等);源码版和远端分支比(behind、commits 等)
 export interface VersionCheck {
-  state: 'newer' | 'latest' | 'ahead';
+  install: 'git' | 'package';
+  state: 'newer' | 'latest' | 'ahead' | 'diverged';
   current: string;
   latest: string;
-  url: string;
-  published_at: string;
-  notes: string;
-  size: number | null;
+  url?: string;
+  published_at?: string;
+  size?: number | null;
+  behind?: number;
+  commits?: { hash: string; date: string; subject: string }[];
+}
+
+export interface UpdateJob {
+  running: boolean;
+  stage: string;
+  message: string;
+  result: { from: string; to: string; warnings: string[] } | null;
+  error: string | null;
 }
 
 export interface MemorySyncResult {

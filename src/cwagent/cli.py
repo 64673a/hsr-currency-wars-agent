@@ -642,8 +642,11 @@ def serve(
     reason = live.start()
     if reason:
         typer.secho(f"实时画面不可用:{reason}", fg="yellow")
+    app = create_app(live=live, auto_check=True)
+    server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="warning"))
+    app.state.shutdown = lambda: setattr(server, "should_exit", True)   # 一键更新后让服务正常退出,由 restart.py 重新拉起
     try:
-        uvicorn.run(create_app(live=live), host=host, port=port, log_level="warning")
+        server.run()
     finally:
         live.stop()
 
