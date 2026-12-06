@@ -70,7 +70,6 @@
     遇到这个词条时,优先选择不依赖普通能量开大的主 C(例如靠特殊能量、普攻、战技、追加攻击或持续伤害输出的角色),或者准备能量相关的装备与羁绊来弥补。
   triggers:
     entities: [能量逃逸]
-    planes: [1]
   scope: [战略, 战术, 选择]
   status: approved
   confidence: medium
@@ -329,7 +328,6 @@
     「忍无可忍」让敌人高频出手,反而大幅提升反击队(万敌、刃、云璃、反击白厄)的触发频率;「永久创伤」和「正当防卫」对「刃」是强正向词条,能高频触发他的掉血追击与幻造巨铠叠层。
   triggers:
     entities: [忍无可忍, 永久创伤, 正当防卫, 刃, 万敌]
-    planes: [1]
   scope: [战略, 战术, 选择]
   status: approved
   confidence: medium

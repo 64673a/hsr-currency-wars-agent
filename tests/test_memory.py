@@ -108,7 +108,8 @@ def test_reward_alone_does_not_recall_specific_builds(tmp_path):
 
 
 def test_plane_gating_stops_early_memories_in_late_planes(tmp_path):
-    """前期过渡、开局词条选体系等经验只在对应位面触发;开局尚未进位面(plane=None)照常触发。"""
+    """前期过渡等经验只在对应位面触发;开局尚未进位面(plane=None)照常触发。
+    怪物词条整局都在,按词条触发的经验不限位面(维护者 2026-12-06)。"""
     memories = MemoryStore(local_path=tmp_path / "memory.sqlite").public()
     p1 = {r.memory.id for r in recall(memories, Cues(entities={"正当防卫", "能量逃逸"}, screen="prepare", layer="战术", plane=1))}
     p3 = {r.memory.id for r in recall(memories, Cues(entities={"正当防卫", "能量逃逸"}, screen="prepare", layer="战术", plane=3))}
@@ -116,8 +117,7 @@ def test_plane_gating_stops_early_memories_in_late_planes(tmp_path):
     assert {"m-20261120-early-transition", "m-20261120-affix-counter-synergy", "m-20261114-energy-escape"} <= p1
     assert {"m-20261120-affix-counter-synergy", "m-20261114-energy-escape", "m-20261120-invest-econ-and-check"} <= intro
     assert "m-20261120-early-transition" not in p3
-    assert "m-20261120-affix-counter-synergy" not in p3
-    assert "m-20261114-energy-escape" not in p3
+    assert {"m-20261120-affix-counter-synergy", "m-20261114-energy-escape"} <= p3
     # 通用整局经验(如经济与搜牌节奏)在位面 3 照常触发(内置 API 无状态模式需要)
     assert "m-20261120-econ-roll-tempo" in p3
     # M7 提醒每次对同一张策略卡只点一次刷新
