@@ -560,7 +560,9 @@ def read_hp_detail(device, ocr: Ocr, log: Callable[[str], None], boxes: list[Tex
 # (头像一排,数字在柱子上方,「6910.6万」「0」)。右上角 X 关掉。坐标按 2026-12-06 实机 2-2 结算页(1920x1080):
 # 栏标题中心 x 0.609、放大镜 (0.718, 0.527);面板里头像卡 y 697~792 像素,底部彩色色条在 y 788~791,卡宽约 82 像素;
 # 数字在 y 0.30~0.62(柱子越高数字越靠上);X 在 (0.780, 0.252)。
-# 羁绊也会造成伤害,列表里有时出现羁绊图标(维护者 2026-12-06),还没有截图,见 docs/TODO.md「结算页伤害统计里的羁绊」。
+# 羁绊也会造成伤害(仙舟舰队的星槎等),列表里会出现羁绊格(2026-12-06 维护者,当天那局 1-5~1-7 实机):深灰方块里一个菱形图标,
+# 菱形按档位上色(见过古铜、银色),中间是白色的羁绊图案;底下没有色条。面板按伤害从高到低排,羁绊格可能在任何位置,
+# 1-7 那场仙舟舰队 3469.2万排第一。
 DAMAGE_BUTTON_DX = 0.109                      # 放大镜在「数据统计」标题框中心右边多少
 DAMAGE_BUTTON_DEFAULT = (0.718, 0.527)
 DAMAGE_PANEL_TITLE = (0.15, 0.20, 0.25, 0.10)  # 打开后面板左上角的标题「数据统计」
@@ -574,10 +576,70 @@ DAMAGE_AXIS = 681                             # 柱子最底下一行(像素行;
 DAMAGE_BAR_MIN = 3                            # 柱子有这么高(最高那根约 320 像素,3 像素约是它的 1%)才算有像样的伤害
 
 
+TRAIT_MIN = 0.75              # 羁绊图案匹配分到这么多才算认出(实机认对的 0.81~0.88;只比 DAMAGE_TRAITS 时第二名最高 0.50)
+TRAIT_SIZES = range(30, 52, 3)  # 羁绊图案在格子里约 30~50 像素见方
+TRAIT_WHITE_DROP = 60         # 图案:比格子里最亮的(第 99 百分位)暗不到这么多
+TRAIT_WHITE_FLOOR = 150
+
+
 @dataclass
 class Damage:
-    name: str | None          # 头像认出的角色名;认不出是 None
+    name: str | None          # 头像认出的角色名 / 羁绊名;认不出是 None
     value: float | None       # 伤害;数字没读出是 None
+    trait: bool = False       # 是羁绊打出的伤害
+
+
+# 会自己打伤害、会出现在伤害统计里的羁绊(维护者 2026-12-06:只认这几个)。
+# 仙舟舰队的星槎、持续伤害的深红荆棘、云上五骁的五骁连携(羁绊说明写着「攻击敌方全体」),开拓银轨的列车、
+# 双龙吟的合击、追击的斩杀(维护者);梦境交织的共舞、击破的额外击破伤害不单独成格(维护者)。
+DAMAGE_TRAITS = ("仙舟舰队", "持续伤害", "开拓银轨", "云上五骁", "双龙吟", "追击")
+
+_TRAIT_ICONS: list[tuple[str, np.ndarray]] | None = None
+
+
+def trait_icons() -> list[tuple[str, np.ndarray]]:
+    """知识库同步下来的、会打伤害的羁绊(DAMAGE_TRAITS)的图标(白色图案、透明底):(羁绊名, 图案的遮罩)。
+    没同步过是空表。"""
+    global _TRAIT_ICONS
+    if _TRAIT_ICONS is None:
+        import sqlite3
+
+        from .. import paths
+
+        names: dict[str, str] = {}
+        if paths.knowledge_db().exists():
+            con = sqlite3.connect(f"file:{paths.knowledge_db()}?mode=ro", uri=True)
+            try:
+                names = {str(k): v for k, v in con.execute("SELECT id, name FROM traits")}
+            finally:
+                con.close()
+        _TRAIT_ICONS = [(names[f.stem], trait_mask(Image.open(f)))
+                        for f in sorted((paths.templates_dir() / "traits").glob("*.png"))
+                        if names.get(f.stem) in DAMAGE_TRAITS]
+    return _TRAIT_ICONS
+
+
+def trait_mask(icon: Image.Image) -> np.ndarray:
+    return (np.asarray(icon.convert("RGBA"))[..., 3] > 128).astype(np.uint8) * 255
+
+
+def identify_trait(card: np.ndarray, icons: list[tuple[str, np.ndarray]]) -> tuple[str | None, float]:
+    """羁绊格(RGB)是 icons 里的哪个羁绊:取格子里最白的像素当图案(不看菱形的底色,档位颜色不同也一样认),
+    每个图标缩放成几种大小在格子里滑动找最像的。面板上飘的蓝色三角会挡住一部分,滑动匹配扛得住。
+    亮度阈值跟着格子里最亮的走:银色菱形本身就偏白(约 (127,137,173)),固定阈值会把菱形也算进图案。"""
+    hsv = cv2.cvtColor(card, cv2.COLOR_RGB2HSV)
+    bright = max(TRAIT_WHITE_FLOOR, float(np.percentile(hsv[..., 2], 99)) - TRAIT_WHITE_DROP)
+    white = ((hsv[..., 1] < 70) & (hsv[..., 2] > bright)).astype(np.uint8) * 255
+    best: tuple[str | None, float] = (None, -1.0)
+    for name, mask in icons:
+        for size in TRAIT_SIZES:
+            t = cv2.resize(mask, (size, size), interpolation=cv2.INTER_AREA)
+            if t.shape[0] > white.shape[0] or t.shape[1] > white.shape[1]:
+                continue
+            score = float(cv2.matchTemplate(white, t, cv2.TM_CCOEFF_NORMED).max())
+            if score > best[1]:
+                best = (name, score)
+    return best
 
 
 def damage_value(text: str) -> float | None:
@@ -645,19 +707,34 @@ def _column_number(image: Image.Image, cx: float, ocr: Ocr) -> str:
     return ocr.line(image.crop(box), min_score=0.5)
 
 
-def damage_stats(image: Image.Image, boxes: list[TextBox], ocr: Ocr, portraits=None) -> list[Damage] | None:
+def damage_stats(image: Image.Image, boxes: list[TextBox], ocr: Ocr, portraits=None,
+                 traits: list[tuple[str, np.ndarray]] | None = None) -> list[Damage] | None:
     """读开着的「数据统计」面板;没打开返回 None。数字按列配给头像,头像用阵容的头像库认。
 
     只认带「万」「亿」的数,其余按 0(维护者 2026-12-06,加快识别):单独的「0」「1」整屏检测常漏,不去补读;
     只有柱子看得出来(够 1% 的量)、整屏又没读到带「万」的数时,才在那一列里补读一次。
-    头像只给会点名的人认(占比到 1% 的,见 damage_text),认头像比识别文字慢。"""
+    头像只给会点名的人认(占比到 1% 的,见 damage_text),认头像比识别文字慢。
+    羁绊格底下没有色条,找不到卡:上方有带「万」的数、下方没有角色卡的列,先按羁绊图标认,认不出再按角色认
+    (2026-12-06 那局 1-5~1-7 三场都漏了仙舟舰队这一列,1-7 它是伤害第一)。traits 不给时用知识库的羁绊图标。"""
     if find(boxes, "^数据统计$", region=DAMAGE_PANEL_TITLE) is None:
         return None
     big = image.convert("RGB")
     if big.size != (1920, 1080):
         big = big.resize((1920, 1080))
+    rgb = np.asarray(big)
     numbers = [b for b in boxes if DAMAGE_NUMBERS[0] <= b.y <= DAMAGE_NUMBERS[1] and damage_value(b.text)]
     cards = damage_cards(big)
+    found: dict[tuple[int, int], str | None] = {}     # 羁绊格 → 认出的羁绊名
+    for b in numbers:
+        x = round(float(b.x) * 1920)
+        if all(abs(x - (x0 + x1) / 2) > 30 for x0, x1 in cards):
+            col = (x - 41, x + 41)
+            name, score = identify_trait(rgb[DAMAGE_CARD_TOP:DAMAGE_STRIP[1], col[0]:col[1]],
+                                         trait_icons() if traits is None else traits)
+            if score >= TRAIT_MIN:
+                found[col] = name
+            cards.append(col)
+    cards.sort()
     out = []
     for x0, x1 in cards:
         cx = (x0 + x1) / 2 / 1920
@@ -665,11 +742,13 @@ def damage_stats(image: Image.Image, boxes: list[TextBox], ocr: Ocr, portraits=N
         value = damage_value(min(near, key=lambda b: abs(b.x - cx)).text) if near else 0.0
         if not value and _bar_height(big, cx) >= DAMAGE_BAR_MIN:
             value = damage_value(_column_number(big, cx, ocr))
-        out.append(Damage(None, value))
+        out.append(Damage(found[(x0, x1)], value, trait=True) if (x0, x1) in found else Damage(None, value))
     total = sum(r.value or 0.0 for r in out)
     if portraits is not None and total > 0:
-        bgr = cv2.cvtColor(np.asarray(big), cv2.COLOR_RGB2BGR)
+        bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
         for (x0, x1), r in zip(cards, out, strict=True):
+            if r.trait:
+                continue
             if r.value is None or r.value / total >= NAMED_SHARE:
                 rid, _ = portraits.identify(bgr[DAMAGE_CARD_TOP:DAMAGE_STRIP[1], x0:x1])
                 r.name = portraits.names.get(rid) if rid else None
@@ -685,7 +764,8 @@ def damage_text(rows: list[Damage]) -> str:
     total = sum(r.value for r in known)
     if not known or total <= 0:
         return ""
-    shares = sorted(((r.name or "认不出的角色", r.value / total) for r in known), key=lambda t: -t[1])
+    shares = sorted((((f"{r.name}(羁绊)" if r.name else "认不出的羁绊") if r.trait else (r.name or "认不出的角色"),
+                      r.value / total) for r in known), key=lambda t: -t[1])
     named = [f"{n} {s:.0%}" for n, s in shares if s >= NAMED_SHARE]
     rest = len(shares) - len(named)
     text = "、".join(named) + (f",其余 {rest} 人不到 1%" if rest else "")

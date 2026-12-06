@@ -2056,7 +2056,7 @@ class Runner:
             rows = None
         self._damage = damage_text(rows) if rows else ""
         if rows:
-            record["damage"] = [{"name": r.name, "value": r.value} for r in rows]
+            record["damage"] = [{"name": r.name, "value": r.value, **({"trait": True} if r.trait else {})} for r in rows]
             record["damage_text"] = self._damage          # 网页结算那一步直接显示这句
             self.log(f"伤害占比:{self._damage}")
 

@@ -243,12 +243,39 @@ def test_damage_panel_with_one_cost_cards():
     assert damage_text(rows) == "忘归人 69%、波提欧 31%,其余 1 人不到 1%"
 
 
+def fixture_traits():
+    """测试用的羁绊图标:只放会打伤害的那几个(DAMAGE_TRAITS,和对局里一样;data/ 不入库,单独放一份)。"""
+    from cwagent.orchestrator.macros import DAMAGE_TRAITS, trait_mask
+
+    icons = [(f.stem, trait_mask(Image.open(f))) for f in sorted((FIXTURES / "traits").glob("*.png"))]
+    assert {n for n, _ in icons} == set(DAMAGE_TRAITS)
+    return icons
+
+
+def test_damage_panel_with_trait_columns():
+    """羁绊也会打伤害(维护者 2026-12-06):仙舟舰队的星槎在面板里是一个羁绊格(深灰方块里的菱形图标,菱形按档位上色,
+    1-6 古铜、1-7 银色),底下没有色条。原来整列漏掉:1-7 仙舟舰队 57% 是伤害第一,却写成「云璃 79%」。"""
+    from cwagent.orchestrator.macros import DAMAGE_OCR
+    from cwagent.vision.ocr import Ocr
+
+    ocr = Ocr()
+    image = Image.open(FIXTURES / "damage-trait-bronze.jpg")
+    rows = damage_stats(image, ocr(image, DAMAGE_OCR), ocr, OrderPortraits(["云璃", "桂乃芬"]), fixture_traits())
+    assert [(r.name, r.trait) for r in rows[:3]] == [("云璃", False), ("仙舟舰队", True), ("桂乃芬", False)]
+    assert damage_text(rows) == "云璃 79%、仙舟舰队(羁绊) 16%、桂乃芬 4%,其余 3 人不到 1%"
+    image = Image.open(FIXTURES / "damage-trait-silver.jpg")
+    rows = damage_stats(image, ocr(image, DAMAGE_OCR), ocr, OrderPortraits(["云璃", "飞霄", "桂乃芬"]), fixture_traits())
+    assert rows[0].trait and rows[0].name == "仙舟舰队" and rows[0].value == pytest.approx(34692000)
+    assert damage_text(rows) == "仙舟舰队(羁绊) 57%、云璃 34%、飞霄 5%、桂乃芬 4%,其余 3 人不到 1%"
+
+
 def test_damage_values_and_text():
     assert damage_value("6910.6万") == pytest.approx(69106000) and damage_value("1.2亿") == pytest.approx(1.2e8)
     assert damage_value("0") == 0 and damage_value("9999") == 0 and damage_value("试用") is None   # 不到 1 万按 0
     rows = [Damage(None, 300.0), Damage("花火", 100.0), Damage("藿藿", None)]
     assert damage_text(rows) == "认不出的角色 75%、花火 25%(1 人的数字没读出,不算在内)"
     assert damage_text([Damage("藿藿", 0.0)]) == ""
+    assert damage_text([Damage("云璃", 300.0), Damage(None, 100.0, trait=True)]) == "云璃 75%、认不出的羁绊 25%"
 
 
 def test_insurance_unknown_when_detail_missing_at_one_hp(tmp_path, monkeypatch):
