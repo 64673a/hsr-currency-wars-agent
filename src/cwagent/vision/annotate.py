@@ -34,7 +34,10 @@ class Mark:
 
 
 SENTENCE = re.compile(r"[，,；;！？【】（）]")   # 带这些标点的多半是说明文字,不是能点的东西
-PREP_BUTTONS = {"出战", "选择主角", "商店", "收起", "刷新", "免费刷新", "开启"}
+# 备战界面要标的按钮和排序:同一个按钮在商店开合时编号不变。原来按识别顺序排,商店展开时「刷新」排到「出战」前面,
+# 后面的编号整体错一位:2026-12-06 外部用户那局 3-7,模型按商店收起时的编号点 20 想开武装箱,点成了出战。
+# 两种状态都有的排前面,「商店」「收起」是同一个按钮,只在展开时有的「刷新」排最后
+PREP_BUTTONS = {"出战": 0, "选择主角": 0, "开启": 1, "商店": 2, "收起": 2, "刷新": 3, "免费刷新": 3}
 CELL = (35 / 1920, 35 / 1080)     # 装备栏、道具栏格子的半宽、半高(1920x1080 下 70x70)
 BOND_AREA = (0.0, 0.15, 0.14, 0.65)   # 左侧羁绊列表
 BOND_ICON_X, BOND_ICON_W = 0.04, 0.036   # 羁绊图标的中心 x 和宽;图标在名字和档位两行中间
@@ -96,9 +99,16 @@ def annotate(image: Image.Image, boxes: list[TextBox], *, screen: str, shop_open
              equipment: list | None = None,
              items: list | None = None) -> tuple[ImageInput, list[Mark]]:
     marks: list[Mark] = []
+    taken = 0      # 用掉的编号:被挡住的东西也占着号,商店开合时后面的编号不变
 
     def add(x, y, label, w=0.0, h=0.0, side="above"):
-        marks.append(Mark(len(marks) + 1, float(x), float(y), label, float(w), float(h), side))
+        nonlocal taken
+        taken += 1
+        marks.append(Mark(taken, float(x), float(y), label, float(w), float(h), side))
+
+    def skip():
+        nonlocal taken
+        taken += 1
 
     if screen == "prepare":
         # 格子和商店卡不标:buy、move 等语义操作按格子编号,看角色说明用 inspect 坐标(阵容里列着坐标)
@@ -107,7 +117,8 @@ def annotate(image: Image.Image, boxes: list[TextBox], *, screen: str, shop_open
             add(*cell_center(i), f"装备{i}", CELL[0] * 2, CELL[1] * 2, "corner")
         for it in items or []:   # 右上角道具栏(vision.items.Item)
             if shop_open and it.slot > SHOP_VISIBLE_SLOTS:
-                continue         # 商店展开时第 3 格起被商店面板遮住,不在商店卡面上打标号
+                skip()           # 商店展开时第 3 格起被商店面板遮住,不在商店卡面上打标号,编号留着
+                continue
             add(it.x, it.y, f"道具{it.slot} {it.name}", CELL[0] * 2, CELL[1] * 2, "corner")
         panel = aha_panel(image, shop_open)
         if panel is not None:
@@ -125,10 +136,10 @@ def annotate(image: Image.Image, boxes: list[TextBox], *, screen: str, shop_open
         confirm = privilege_confirm(boxes)
         boxes = [b for b in boxes if b is confirm or (b.text == "查看详情" and 0.19 <= b.x <= 0.87
                                                      and 0.34 <= b.y <= 0.40)]
+    if screen == "prepare":
+        boxes = sorted((b for b in boxes if b.text in PREP_BUTTONS), key=lambda b: (PREP_BUTTONS[b.text], b.x, b.y))
     for b in boxes:
         if not b.text.strip() or b.y > 0.95 or b.score < 0.55:
-            continue
-        if screen == "prepare" and b.text not in PREP_BUTTONS:
             continue
         if screen != "prepare" and not clickable(b.text):
             continue

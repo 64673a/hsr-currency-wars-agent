@@ -78,6 +78,35 @@ def test_merge_items_and_describe_and_annotate():
     assert merge_items([wrench, furnace], cached, shop_open=False) == [wrench, furnace]
 
 
+def test_prepare_marks_keep_numbers_when_shop_toggles():
+    """同一个按钮在商店开合时编号不变(2026-12-06 外部用户那局 3-7:商店展开时「刷新」排在「出战」前面,
+    后面整体错一位,模型按收起时的编号 20 想开武装箱,点成了出战)。坐标是那局的识别结果。"""
+    def tb(text, x, y):
+        return TextBox(text, x, y, 0.05, 0.03, 0.95)
+
+    items = [Consumable(1, 350101, "拆装扳手", 8, 0.961, 0.152, 0.86),
+             Consumable(2, 350103, "冶金炉", 3, 0.921, 0.152, 0.91),
+             Consumable(3, 350107, "好运令牌", 1, 0.881, 0.152, 0.88)]
+    common = [tb("出战", 0.947, 0.694), tb("开启", 0.489, 0.881), tb("开启", 0.618, 0.881)]
+    opened = [tb("刷新", 0.842, 0.451)] + common + [tb("收起", 0.845, 0.909)]     # 识别顺序:刷新在出战前面
+    closed = common + [tb("商店", 0.845, 0.909)]
+    im = Image.new("RGB", (960, 540))
+
+    def ids(marks):
+        return {(m.label, round(m.x, 3)): m.id for m in marks}
+
+    for held in (items[:2], items):       # 那局只有 2 个道具;3 个时第 3 格在商店展开时被挡住
+        _, marks_open = annotate(im, opened, screen="prepare", shop_open=True, items=held)
+        _, marks_closed = annotate(im, closed, screen="prepare", shop_open=False, items=held)
+        shared = {k: v for k, v in ids(marks_open).items() if k in ids(marks_closed)}
+        assert all(ids(marks_closed)[k] == v for k, v in shared.items())
+        assert ("出战", 0.947) in shared and ("开启", 0.489) in shared and ("道具2 冶金炉", 0.921) in shared
+        by_label = {m.label: m.id for m in marks_open}
+        assert by_label["收起"] == {m.label: m.id for m in marks_closed}["商店"]      # 同一个按钮同一个号
+        assert by_label["刷新"] == max(m.id for m in marks_open)                     # 只在展开时有的排最后
+        assert "道具3 好运令牌" not in by_label                                     # 被商店挡住的不标,号留着
+
+
 def test_move_closes_shop_and_uses_closed_coords():
     dev = ToggleShopDevice(shop_open=True)
     closed_calls = []
