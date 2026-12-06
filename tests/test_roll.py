@@ -1,10 +1,11 @@
 """roll(D 牌):程序自己反复买目标、刷新,到条件才停(维护者 2026-11-18 要求)。"""
 
+import pytest
 from PIL import Image
 
 from cwagent.brain.screen_agent import Action
 from cwagent.capture import Frame
-from cwagent.orchestrator.prepare import PrepareExecutor
+from cwagent.orchestrator.prepare import BUY_LAND_WAIT, POLL, STAR_UP_WAIT, PrepareExecutor, _triggers_star_up
 from cwagent.vision.board import SHOP_NAME_Y, SHOP_X, Slot
 from cwagent.vision.ocr import TextBox
 
@@ -148,3 +149,64 @@ def test_roll_reads_the_shop_state_from_a_fresh_frame():
     stale = Shop(rounds, gold=10).boxes()            # 展开态的旧画面
     out = executor(shop).run([Action(type="roll", targets=[{"name": "那刻夏"}])], stale, [])
     assert shop.open and "买到 那刻夏×1" in out.results[0] and "刷新 1 次" in out.results[0]
+
+
+def test_triggers_star_up_rules():
+    assert not _triggers_star_up(0, 1) and not _triggers_star_up(1, 1)
+    assert _triggers_star_up(2, 1) and _triggers_star_up(5, 1) and _triggers_star_up(8, 1)
+    assert not _triggers_star_up(3, 1) and not _triggers_star_up(4, 1)
+    # 商店直接刷出的二星卡(一次 +3)本身就是 2 星,只有凑够 9 张合三星时才触发合成动画
+    assert not _triggers_star_up(0, 3) and not _triggers_star_up(2, 3) and not _triggers_star_up(3, 3)
+    assert _triggers_star_up(6, 3) and _triggers_star_up(8, 3)
+
+
+def test_roll_waits_for_star_up_or_landing_animation():
+    """2026-12-06 那局 2-2、3-2、3-4 三次 roll 凑满 3 张立刻结束,截到升星金光逼出 recheck。"""
+    now = [0.0]
+    slept = []
+
+    def fake_sleep(s):
+        slept.append(s)
+        now[0] += s
+
+    # 1) 买第 3 张触发 2 星合成并立刻停下 → 补等 STAR_UP_WAIT
+    board = [Slot("front", 0, 0.4, 0.4, name="那刻夏", score=0.9, stars=1),
+             Slot("bench", 0, 0.2, 0.8, name="那刻夏", score=0.9, stars=1)]
+    shop = Shop([[("那刻夏", 1), None, None, None, None]], gold=20)
+    ex = executor(shop)
+    ex.sleep, ex.clock = fake_sleep, lambda: now[0]
+    ex.run([Action(type="roll", targets=[{"name": "那刻夏", "stars": 2}])], shop.boxes(), board)
+    assert slept[-1] == pytest.approx(STAR_UP_WAIT)
+
+    # 2) 只买 1 张 1 星并立刻停下 → 只等落位 BUY_LAND_WAIT
+    slept.clear()
+    shop = Shop([[("那刻夏", 1), None, None, None, None]], gold=20)
+    ex = executor(shop)
+    ex.sleep, ex.clock = fake_sleep, lambda: now[0]
+    ex.run([Action(type="roll", targets=[{"name": "那刻夏"}])], shop.boxes(), [])
+    assert slept[-1] == pytest.approx(BUY_LAND_WAIT)
+
+    # 3) 一直没买到(到刷新上限) → 不多等
+    slept.clear()
+    shop = Shop([[("火花", 1), None, None, None, None]] * 4, gold=20)
+    ex = executor(shop)
+    ex.sleep, ex.clock = fake_sleep, lambda: now[0]
+    ex.run([Action(type="roll", targets=[{"name": "黄泉"}], max_refresh=2)], shop.boxes(), [])
+    assert all(s == POLL for s in slept)
+
+    # 4) 第 1 轮触发升星后,后面又继续刷新耗时超过 STAR_UP_WAIT → 收尾不再重复睡
+    slept.clear()
+
+    class SlowRefreshShop(Shop):
+        def click(self, x, y, button="left"):
+            before = self.i
+            super().click(x, y, button)
+            if self.i != before:
+                now[0] += STAR_UP_WAIT + 0.5
+
+    shop = SlowRefreshShop([[("那刻夏", 1), None, None, None, None], [("火花", 1), None, None, None, None]], gold=20)
+    ex = executor(shop)
+    ex.sleep, ex.clock = fake_sleep, lambda: now[0]
+    ex.run([Action(type="roll", targets=[{"name": "那刻夏", "stars": 2}, {"name": "黄泉"}],
+                   until="all", max_refresh=1)], shop.boxes(), board)
+    assert all(s == POLL for s in slept)

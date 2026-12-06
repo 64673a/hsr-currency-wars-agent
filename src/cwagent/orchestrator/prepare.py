@@ -74,6 +74,12 @@ READY_TRIES = 8
 # 点出战后最多等几秒离开备战界面:正常出战后备战画面还会残留 4~7 秒(2026-11-19 实机,见 loop 的 READY_SECONDS)
 READY_WAIT = 10.0
 READY_MAX_TRIES = 40      # 一眼约 0.3 秒,看满这么多眼也停(测试里不真睡)
+# 买卡回执只看商店这一格变空(卡还在往备战席飞),实测录像(2026-12-06 3-4,5 帧/秒):
+# 普通买卡落到备战席约 0.8 秒;凑满 3 张触发升星合成(备战席亮金光飞向目标、合成闪光散尽)约 2.4 秒。
+# 不等完就结束这一轮(或紧接着动棋盘),主循环 settle 的整屏帧差拦不住局部金光,会截到合成中途逼出 recheck
+# (2026-12-06 那局 2-2、3-2、3-4 三次 roll 升星全都撞上,2-4 单买 1 星也撞上落位动画报「星级待定」)
+BUY_LAND_WAIT = 0.8
+STAR_UP_WAIT = 2.4
 STILL = 3.0      # 两眼之间画面平均差低于这个算静止(和等画面静止的标准一样)
 PREP_BANNER = (0.0, 0.0, 0.45, 0.12)   # 左上角「备战阶段」
 # 拖完把指针停到客户区左上角(M7A v2026.11.20 的 POINTER_REST,1920x1080 下 12 像素处,离屏幕角很远,不会触发急停):
@@ -145,12 +151,20 @@ def raise_cap(deployed: str, delta: int) -> str:
     return f"{m.group(1)}/{int(m.group(2)) + delta}" if m else deployed
 
 
+def _triggers_star_up(before: int, added: int) -> bool:
+    """买进 added 张一星的量(普通卡 1、商店二星卡 3)后是否会触发升星合成动画。
+    普通卡跨过 3 的倍数(2→3、5→6、8→9)会合成;商店直接买到的二星卡本身就是 2 星,只有跨过 9 的倍数才合三星。"""
+    step = 9 if added >= 3 else 3
+    return before // step < (before + added) // step
+
+
 class PrepareExecutor:
     def __init__(self, device, ocr: Ocr, *, raw: Callable[[Action, list[TextBox]], str],
                  sleep: Callable[[float], None] | None = None, equipment: EquipmentReader | None = None,
                  before_ready: Callable[[], str | None] | None = None, capture: Callable | None = None,
                  open_crystals: Callable[[], str] | None = None,
-                 on_shop_closed: Callable[[object, list[TextBox]], None] | None = None):
+                 on_shop_closed: Callable[[object, list[TextBox]], None] | None = None,
+                 clock: Callable[[], float] | None = None):
         self.device = device
         self.ocr = ocr
         self.equipment = equipment
@@ -159,6 +173,7 @@ class PrepareExecutor:
         self.open_crystals = open_crystals
         self.on_shop_closed = on_shop_closed   # 商店收起、画面无遮挡时通知 Runner(缓存道具栏与 HUD)
         self.sleep = sleep or (lambda s: time.sleep(s))
+        self.clock = clock or time.monotonic
         self.capture = capture or (lambda: self.device.grab())
         self.shop = False         # 商店是否展开:看得出来时以画面为准,被遮住时沿用上次的判断
         self.frame = None         # 最近一次截图
@@ -472,8 +487,17 @@ class PrepareExecutor:
             cards = [(i, n, p if p is not None else (prices.get(i) if n else None)) for i, n, p in cards]
         return cards
 
+    def _wait_buy(self, until: float) -> float:
+        """如果刚买卡 / 升星的动画还没放完,补睡剩下的时间,返回归零后的截止时间。"""
+        if until > 0:
+            rem = until - self.clock()
+            if rem > 0:
+                self.sleep(rem)
+        return 0.0
+
     def _roll(self, out: PrepareResult, a: Action, boxes: list[TextBox],
-              board: list[Slot] | None) -> tuple[str, list[TextBox]]:
+              board: list[Slot] | None, *, copies: Counter | None = None,
+              wait_until: float = 0.0) -> tuple[str, list[TextBox]]:
         """D 牌(维护者 2026-11-18 要求:极端时要刷十几二十次,一次刷新一轮决策不合理):反复「买下商店里的目标 → 刷新」,
         目标达成、到刷新上限、再花钱就低于保底金币、买不进、刷新没生效都会停。场上 + 备战席已有的按一星的量算
         (二星 3 张、三星 9 张),商店里按价格判断出的二星卡算 3 张。"""
@@ -482,16 +506,19 @@ class PrepareExecutor:
         targets, notes = roll_targets(a.targets or [], costs)
         head = f"{text}:" + "".join(f"{n};" for n in notes)
         if not targets:
+            self._wait_buy(wait_until)
             return head + "没有可找的目标", boxes
         # 按眼前这一帧判断商店开没开:前面做过装备、合成或关过开拓商店,手里那一帧可能已经旧了
         # (2026-11-20 那局 1-7、1-9 两次以为商店开着就直接按 D,一次没刷就停在「商店被收起了」)
         boxes = self.set_shop(out, self._glance(), True)
         if not self.shop:
+            self._wait_buy(wait_until)
             return f"{head}商店没有打开", boxes
-        have: Counter = Counter()
-        for slot in board or []:
-            if slot.name:
-                have[slot.name] += 3 ** (max(slot.stars, 1) - 1)
+        have: Counter = Counter(copies) if copies is not None else Counter()
+        if copies is None:
+            for slot in board or []:
+                if slot.name:
+                    have[slot.name] += 3 ** (max(slot.stars, 1) - 1)
         bought: Counter = Counter()
 
         def done(name: str) -> bool:
@@ -520,8 +547,11 @@ class PrepareExecutor:
                 if why:
                     reason = f"{name}{why}"
                     break
+                added = 3 if two_star(name, price, costs) else 1
+                merged = _triggers_star_up(have[name], added)
                 bought[name] += 1
-                have[name] += 3 if two_star(name, price, costs) else 1
+                have[name] += added
+                wait_until = max(wait_until, self.clock() + (STAR_UP_WAIT if merged else BUY_LAND_WAIT))
                 spent += price or 0
                 now = self._gold()
                 gold = now if now is not None else (gold - (price or 0) if gold is not None else None)
@@ -558,6 +588,7 @@ class PrepareExecutor:
             refreshes += 1
             spent += cost
             gold = now if now is not None else (gold - cost if gold is not None else None)
+        self._wait_buy(wait_until)
         got = "、".join(f"{n}×{c}" for n, c in bought.items()) or "没买到目标"
         status = "、".join(f"{n} 买了 {bought[n]}/{t.count} 张" if t.count else f"{n} 现有一星的量 {have[n]} 张"
                           for n, t in targets.items())
@@ -613,8 +644,16 @@ class PrepareExecutor:
         failed = False
         # 各格子里有没有角色,随移动、买卖更新;认不出阵容时为 None,不做检查
         occupied: dict[tuple[str, int], str] | None = None
+        slot_copies: dict[tuple[str, int], int] = {}
+        copies: Counter = Counter()
         if board is not None:
             occupied = {(s.zone, s.index): (s.name or "认不出的角色") for s in board if not s.empty}
+            for s in board:
+                if not s.empty:
+                    n = 3 ** (max(s.stars, 1) - 1)
+                    slot_copies[(s.zone, s.index)] = n
+                    if s.name:
+                        copies[s.name] += n
         decision_shop = self.shop_now(boxes)
         given = boxes             # 模型决策时的那一帧;执行中还拿着它的话,说明画面已经旧了
         pending = [a.model_copy() for a in actions]
@@ -623,10 +662,13 @@ class PrepareExecutor:
         self._garden_new(occupied)   # 开局时场上已经凑到的档:弹窗在之前就处理过了
         popped: str | None = None  # 已经报告过的弹窗
         last: str | None = None    # 最后执行(或停下)的是哪类操作
+        star_up_until = 0.0        # 买卡触发升星合成后动画结束的时刻(供后续棋盘操作或回合收尾补等)
         while pending:
             a = pending.pop(0)
             last = a.type
             text = action_text(a)
+            if star_up_until > 0 and a.type in ("move", "sell", "equip", "drag"):
+                star_up_until = self._wait_buy(star_up_until)
             if watch and a.type not in NOT_DRAG:
                 # 拖人没拖上会自己报错,别的操作不会:执行前先看几眼有没有弹窗
                 watch = False
@@ -647,7 +689,7 @@ class PrepareExecutor:
                         out.results.append(f"{text}:商店没有打开")
                         out.observe = True
                         break
-                    name = read_shop(boxes)[a.slot - 1][1]
+                    _, name, price = read_shop(boxes)[a.slot - 1]
                     why, boxes = self._buy_slot(out, a.slot, boxes)
                     if why:
                         out.results.append(f"{text}" + (f"({name})" if name else "") + f":{why}")
@@ -657,10 +699,16 @@ class PrepareExecutor:
                         out.results.append(f"{text}:这一格没认出角色(可能已经买走了)")
                         failed = True
                         continue
+                    costs = self.roster() if self.roster else {}
+                    added = 3 if two_star(name, price, costs) else 1
+                    if _triggers_star_up(copies[name], added):
+                        star_up_until = max(star_up_until, self.clock() + STAR_UP_WAIT)
+                    copies[name] += added
                     if occupied is not None:
                         free = [i for i in range(9) if ("bench", i) not in occupied]
                         if free:
                             occupied[("bench", free[0])] = name or "新买的角色"
+                            slot_copies[("bench", free[0])] = added
                     out.results.append(f"{text}" + (f"({name})" if name else ""))
                 elif a.type in ("move", "sell", "open", "take"):
                     src = (a.zone, a.index - 1)
@@ -736,6 +784,10 @@ class PrepareExecutor:
                             occupied[dst] = moving
                             if there:
                                 occupied[src] = there
+                            mc, tc = slot_copies.pop(src, 1), slot_copies.pop(dst, None)
+                            slot_copies[dst] = mc
+                            if tc is not None:
+                                slot_copies[src] = tc
                         out.results.append(text)
                         watch = watch or up or down
                         garden = self._garden_new(occupied) or garden
@@ -767,8 +819,11 @@ class PrepareExecutor:
                             boxes, _ = self._until(lambda b: find(b, "^确认$") is None, tries=SELL_TRIES)
                         if occupied is not None:
                             gone = occupied.pop(src, None)
+                            sold_n = slot_copies.pop(src, 1)
                             if gone:
                                 out.sold.append(gone)
+                                if copies[gone]:
+                                    copies[gone] = max(0, copies[gone] - sold_n)
                         if a.zone != "bench" and self.deployed:
                             self.deployed = shift(self.deployed, -1)
                         out.results.append(text)
@@ -785,7 +840,9 @@ class PrepareExecutor:
                     out.observe = True
                     break
                 elif a.type == "roll":
-                    result, boxes = self._roll(out, a, boxes if boxes is not None else self._glance(), board)
+                    result, boxes = self._roll(out, a, boxes if boxes is not None else self._glance(), board,
+                                               copies=copies, wait_until=star_up_until)
+                    star_up_until = 0.0
                     out.results.append(result)
                     out.observe = True      # 买进来的牌和新商店交给模型看,这一轮后面的操作不做
                     break
@@ -830,6 +887,7 @@ class PrepareExecutor:
                         break
                     # 不管这一轮有没有别的操作,出战前都截一张:本局经历里「出战时前台几人」按它认(2026-11-20:
                     # ready 和上场一起发时,写进去的是回合开头的站位)
+                    star_up_until = self._wait_buy(star_up_until)
                     out.ready_image = self._grab().image
                     self._click(out, *READY_BUTTON)
                     shown, left = self._wait_ready()
@@ -901,6 +959,8 @@ class PrepareExecutor:
                 out.results.append(f"画面上弹出了「{name}」,上面没成功的操作多半是被它挡住的:先处理这个界面,"
                                    "回到备战后按新局面再发" if failed else POPUP_STOP.format(name=name))
                 out.observe = True
+        if not out.ready:
+            star_up_until = self._wait_buy(star_up_until)
         out.occupied = occupied
         return out
 

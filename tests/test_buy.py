@@ -60,3 +60,33 @@ def test_buy_looks_again_when_the_decision_frame_is_stale():
     stale = shop.boxes()
     shop.open = False
     assert buy(shop, stale) == ["买商店第 2 格(景元)"] and shop.gold == 9
+
+
+def test_buy_waits_for_star_up_animation_only_when_merging():
+    import pytest
+    from cwagent.orchestrator.prepare import POLL, STAR_UP_WAIT
+    from cwagent.vision.board import Slot
+
+    now = [0.0]
+    slept = []
+
+    def fake_sleep(s):
+        slept.append(s)
+        now[0] += s
+
+    # 已有 2 张景元,买第 3 张触发 2 星合成 → 回合结束前等满 STAR_UP_WAIT
+    board = [Slot("front", 0, 0.4, 0.4, name="景元", score=0.9, stars=1),
+             Slot("bench", 0, 0.2, 0.8, name="景元", score=0.9, stars=1)]
+    shop = Shop([[("火花", 1), ("景元", 1), None, None, None]], gold=10)
+    ex = executor(shop)
+    ex.sleep, ex.clock = fake_sleep, lambda: now[0]
+    ex.run([Action(type="buy", slot=2)], shop.boxes(), board)
+    assert slept[-1] == pytest.approx(STAR_UP_WAIT)
+
+    # 只有 1 张景元,买第 2 张不合成 → 不额外睡
+    slept.clear()
+    shop = Shop([[("火花", 1), ("景元", 1), None, None, None]], gold=10)
+    ex = executor(shop)
+    ex.sleep, ex.clock = fake_sleep, lambda: now[0]
+    ex.run([Action(type="buy", slot=2)], shop.boxes(), board[:1])
+    assert all(s == POLL for s in slept)
