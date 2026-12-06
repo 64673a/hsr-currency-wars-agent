@@ -136,13 +136,18 @@ CRYSTAL_TRIES = 2          # 同一节点开晶矿连续几次没开成就放过
 # 待选择的弹窗(奇兽花园等)点「收起」后,备战界面左上出现的「展开」(M7A 的 PREP_EXPAND:1920 宽下 460~670, 38~126)
 COLLAPSED_POPUP = (0.23, 0.03, 0.13, 0.095)
 CENTER = (0.25, 0.12, 0.5, 0.55)                       # 棋盘中间:弹窗、奇遇伙伴动画出现的地方
+# 左上角的面板合集(开拓商店、奇兽花园、欢愉、幻月游戏·愿力等羁绊面板)伸进了 CENTER,里面的文字随羁绊变化:「打开商店」
+# 「有装备可合成」「等级3 73/80」「获得【开拓力】3」……原来按白名单逐条排除,补了三次还有漏的,漏一条就每个备战回合
+# 等满 8 秒、跳过开晶矿和收集节点(2026-11-15、12-04 实机)。现在落在面板合集范围里的文字一律不算弹窗。
+# 商店收起时边框约 x 0.15–0.34、y 0.13–0.43,3 块、4 块面板都挤在这个框里,上下顺序不固定(2026-12-04 实机);
+# 前台第一张卡从 x 0.357 起,后台那行从 y 0.55 起。ready_prepare 先收起商店再判断,商店展开时面板右移下移不用管。
+# 真弹窗是居中的,最左边一两段文字落进来,中间也还有别的文字
+PANELS = (0.345, 0.48)                                 # 面板合集范围的右下角,左上角就是画面左上角
 # 棋盘上本来就有的文字,以及一直挂着、不挡操作的提示
-# 「打开商店」「有商品可购买」是棋盘左上角羁绊专属商店(开拓银轨的开拓商店等)的入口,一直挂着(2026-11-15 实机:
-# 当成弹窗后每个备战回合都等满 8 秒、跳过了开晶矿和收集节点);「有装备可合成」是欢愉阿哈面板常驻提示,
-# 「等级N X/Y」是幻月游戏·愿力等左上羁绊面板的进度条,「前台区域」的「台」字偶被前排高立绘挡住认成「前区域」或「区域」(2026-12-04 实机)
-BOARD_TEXT = re.compile(
-    r"^([前后]台?区域|区域|备战阶段|试用|打开商店|有?商品可购买|有?装备可合成|等级\d+\s*\d+/\d+|\d+(/\d+)*)$|备战席已满"
-)
+BOARD_TEXT = re.compile(r"^(备战阶段|试用)$|^备战席已满")
+# 前台、后台两行的区域标题:前排高立绘、共舞连线会挡住一部分,读成「前区域」「区域」「台区域」,「台」还会认成「合」
+# (2026-12-04 实机、历史记录)。不逐一列举读法,按顺序取自标题的至少两个汉字都算(参考 M7A 的 _board_rows_visible)
+ROW_TITLES = ("前台区域", "后台区域")
 # 出现这些界面说明之前的回合已经结束
 CLOSES = {"battle", "battle_end", "node_result", "settlement", "run_intro", "home", "mode_select", "mode_resume", "previous_run"}
 
@@ -204,11 +209,23 @@ def _plain(o):
     return o.item() if hasattr(o, "item") else str(o)
 
 
+def _row_title(text: str) -> bool:
+    """被挡住一部分的区域标题:去掉汉字以外的字符(「·前台区域」),按顺序取自「前台区域」或「后台区域」的至少两个字。"""
+    chars = re.sub(r"[^\u4e00-\u9fff]", "", text).replace("合", "台")
+
+    def within(title: str) -> bool:
+        rest = iter(title)
+        return all(c in rest for c in chars)
+
+    return len(chars) >= 2 and any(within(t) for t in ROW_TITLES)
+
+
 def overlay_texts(boxes: list[TextBox]) -> list[str]:
-    """棋盘中间不该有的文字(弹窗、奇遇伙伴动画等):两个以上汉字、又不是区域标题。"""
+    """棋盘中间不该有的文字(弹窗、奇遇伙伴动画等):两个以上汉字,不在左上角面板合集里,也不是区域标题这类本来就有的字。"""
     x, y, w, h = CENTER
-    return [b.text for b in boxes if x <= b.x <= x + w and y <= b.y <= y + h and not BOARD_TEXT.match(b.text)
-            and re.search(r"[\u4e00-\u9fff]{2,}", b.text)]
+    return [b.text for b in boxes if x <= b.x <= x + w and y <= b.y <= y + h
+            and not (b.x < PANELS[0] and b.y < PANELS[1])
+            and re.search(r"[\u4e00-\u9fff]{2,}", b.text) and not BOARD_TEXT.match(b.text) and not _row_title(b.text)]
 
 
 def _is_item(s: Slot, boxes: list[TextBox]) -> bool:

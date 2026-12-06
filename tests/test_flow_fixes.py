@@ -26,6 +26,25 @@ def test_trait_shop_entry_is_not_a_popup():
     assert "羁绊专属商店" in trait_shop(boxes) and "有商品可购买" in trait_shop(boxes)
 
 
+def test_panel_collection_is_not_a_popup():
+    """左上角面板合集里的文字按区域排除,不再逐条列白名单。坐标来自 2026-12-04 实机截图(商店收起)和历史对局记录。"""
+    three = [_b("0/4", 0.303, 0.229), _b("等级360/80", 0.283, 0.298), _b("有装备可合成", 0.232, 0.399)]   # 奇兽花园、愿力、欢愉
+    four = [_b("13/4", 0.305, 0.197), _b("等级378/80", 0.285, 0.263), _b("打开商店", 0.277, 0.367)]     # 再加开拓商店
+    unlisted = [_b("获得【开拓力】3", 0.26, 0.22), _b("【奇美能量】+2", 0.26, 0.22),   # 白名单没列过的
+                _b("等级1", 0.288, 0.263), _b("等级 2 25/48", 0.285, 0.263)]
+    assert overlay_texts(three + four + unlisted) == []
+    # 面板合集右边(前台第一张卡那一列)、下边和棋盘中间的文字照样算弹窗
+    popups = [_b("团队规模提升", 0.36, 0.30), _b("查看详情", 0.30, 0.52), _b("当前情况下不可调整", 0.50, 0.50)]
+    assert overlay_texts(four + popups) == ["团队规模提升", "查看详情", "当前情况下不可调整"]
+
+
+def test_partly_hidden_row_titles_are_not_popups():
+    titles = ["前台区域", "后台区域", "前区域", "区域", "台区域", "前台区", "后合区域", "·前台区域"]
+    assert overlay_texts([_b(t, 0.5, 0.29) for t in titles]) == []
+    others = ["前台角色", "区域已满", "后台区域已锁定"]
+    assert overlay_texts([_b(t, 0.5, 0.29) for t in others]) == others
+
+
 def test_investment_cards():
     # 2026-11-15 实机:第三张投资环境还在翻牌,只认出半句效果说明
     early = [_b("过剩经费", 0.228, 0.363), _b("小小巨人邀请", 0.500, 0.358), _b("个投资农略是棱彩品质。", 0.780, 0.389)]
