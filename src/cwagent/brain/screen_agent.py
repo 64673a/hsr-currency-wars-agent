@@ -74,8 +74,7 @@ class Action(BaseModel):
     until: str | None = Field(default=None, pattern="^(all|any)$")   # roll:all 全部达成才停(默认),any 任意一个
     keep_gold: int | None = Field(default=None, ge=0, le=999)        # roll:保底金币,买卡和刷新都不低于它
     max_refresh: int | None = Field(default=None, ge=1, le=ROLL_MAX)  # roll:最多刷新几次
-    stop_traits: list[str] | None = None                             # roll:刷出这些羁绊尚未拥有的新角色就停
-    stop_min_cost: int | None = Field(default=None, ge=1, le=5)      # roll:刷出达到该费用的角色就停
+    stop_min_cost: int | None = Field(default=None, ge=0, le=5)      # roll:刷出达到该费用的角色就停,0 不按费用停
     reason: str = ""
 
     @model_validator(mode="after")
@@ -86,8 +85,8 @@ class Action(BaseModel):
                 "compose": ["item", "onto"], "equip": ["item", "zone", "index"], "open": ["zone", "index"],
                 "take": ["zone", "index", "text"]}
         missing = [f for f in need.get(self.type, []) if getattr(self, f) in (None, "") or getattr(self, f) == []]
-        if self.type == "roll" and not (self.targets or self.stop_traits or self.stop_min_cost is not None):
-            missing.append("targets(或 stop_traits / stop_min_cost)")
+        if self.type == "roll" and not (self.targets or self.stop_min_cost):
+            missing.append("targets(或 stop_min_cost)")
         if missing:
             raise ValueError(f"{self.type} 操作缺少 {', '.join(missing)}")
         if self.region is not None:
@@ -159,10 +158,8 @@ ACT_TOOL = ToolSpec(
                         "until": {"type": "string", "enum": ["all", "any"]},
                         "keep_gold": {"type": "integer", "minimum": 0},
                         "max_refresh": {"type": "integer", "minimum": 1, "maximum": ROLL_MAX},
-                        "stop_traits": {"type": "array", "items": {"type": "string"},
-                                        "description": "roll 可选:刷新后出现这些羁绊尚未拥有的新角色就停下不买"},
-                        "stop_min_cost": {"type": "integer", "minimum": 1, "maximum": 5,
-                                          "description": "roll 可选:刷新后出现达到该费用的角色就停下不买(不填时 7 级及以下默认 4 费、8 级及以上默认 5 费)"},
+                        "stop_min_cost": {"type": "integer", "minimum": 0, "maximum": 5,
+                                          "description": "roll 可选:刷新后出现达到该费用的角色就停下不买;填 0 不按费用停(不填时 7 级及以下 4 费、8 级 5 费,9 级起不按费用停)"},
                         "reason": {"type": "string", "description": "这个操作的理由"},
                     },
                     "required": ["type", "reason"],
@@ -663,9 +660,9 @@ def action_text(a: Action) -> str:
             want = "、".join(f"{t.name}" + (f"×{t.count}" if t.count else f" {t.stars}星" if t.stars > 1 else "")
                             for t in a.targets or [])
             extras = []
-            if a.stop_traits:
-                extras.append(f"遇新{'/'.join(a.stop_traits)}停")
-            if a.stop_min_cost is not None:
+            if a.stop_min_cost == 0:
+                extras.append("不按费用停")
+            elif a.stop_min_cost is not None:
                 extras.append(f"遇{a.stop_min_cost}费+停")
             mode = (("任意一个就停" if a.until == "any" else "全部找到才停") + ",") if a.targets else ""
             extra = (",".join(extras) + ",") if extras else ""

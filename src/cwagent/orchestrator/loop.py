@@ -360,7 +360,6 @@ class Runner:
                                        open_crystals=self._open_crystals_on_request,
                                        on_shop_closed=self._on_shop_closed)
         self.prepare.roster = self._role_costs
-        self.prepare.role_traits = lambda: self._role_facts().traits_of
         self.prepare.guide_roles = lambda: (self._guide.final_names if self._guide is not None else set())
         self.prepare.garden_tiers = lambda names: self._role_facts().tiers(GARDEN, names)
         self._chimeras: dict[str, tuple[str, str]] = {}        # 这局读过详情的奇美拉:名字 →(效果, 连携效果)

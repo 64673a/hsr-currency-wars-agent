@@ -110,6 +110,9 @@ def test_roll_needs_targets():
 
     with pytest.raises(ValueError):
         Action(type="roll", targets=[])
+    with pytest.raises(ValueError):                     # 0 是不按费用停,单独填它就没有要找的
+        Action(type="roll", stop_min_cost=0)
+    assert Action(type="roll", stop_min_cost=4).stop_min_cost == 4
 
 
 def test_roll_target_names_matched_to_known_roles():
@@ -212,63 +215,30 @@ def test_roll_waits_for_star_up_or_landing_animation():
     assert all(s == POLL for s in slept)
 
 
-def test_roll_precheck_blocks_impossible_and_warns_low_odds():
-    """事前概率体检:0% 硬拦;极低概率(<10%)先提醒一次不花钱,再发一次放行;当前商店已有(如公司严选)先买不拦;any 看综合概率。"""
-    big_costs = {
-        **COSTS,
-        **{f"五费{i}": {5} for i in range(9)},
-        "克拉拉": {5},
-        **{f"四费{i}": {4} for i in range(9)},
-    }
-
-    def make(rounds, *, gold=30, level=7):
-        shop = Shop(rounds, gold=gold)
-        ex = executor(shop)
-        ex.roster = lambda: big_costs
-        ex.level = level
-        ex.node = "2-6"
-        return shop, ex
-
-    # 1) 6 级找 5 费(0%):直接硬拦,不花钱不刷新
-    shop, ex = make([[("火花", 1), None, None, None, None]] * 3, level=6)
-    res = ex.run([Action(type="roll", targets=[{"name": "克拉拉"}], max_refresh=8)], shop.boxes(), []).results[0]
-    assert "刷新 0 次" in res and "0%" in res and shop.gold == 30
-
-    # 2) 7 级找 5 费克拉拉(8 次刷新命中率约 4% < 10%):第 1 次提醒不刷新,第 2 次坚持则放行
-    shop, ex = make([[("火花", 1), None, None, None, None], [("火花", 1), None, None, None, None]], level=7)
-    act = Action(type="roll", targets=[{"name": "克拉拉"}], max_refresh=2)
-    r1 = ex.run([act], shop.boxes(), []).results[0]
-    assert "刷新 0 次" in r1 and "命中率很低" in r1 and shop.gold == 30
-    r2 = ex.run([act], shop.boxes(), []).results[0]
-    assert "刷新 2 次" in r2 and shop.gold == 26
-
-    # 3) 4 级公司严选商店里已有 4 费黄泉:先买眼前的直接达成,不误拦
-    shop, ex = make([[("黄泉", 4), None, None, None, None]], level=4)
-    r3 = ex.run([Action(type="roll", targets=[{"name": "黄泉"}], max_refresh=5)], shop.boxes(), []).results[0]
-    assert "买到 黄泉×1" in r3 and "目标达成" in r3
-
-    # 4) until=any 顺带夹了 5 费,但主目标是高概率 1 费:综合概率高,不误拦
-    shop, ex = make([[("火花", 1), None, None, None, None], [("那刻夏", 1), None, None, None, None]], level=7)
-    r4 = ex.run([Action(type="roll", targets=[{"name": "那刻夏"}, {"name": "克拉拉"}], until="any", max_refresh=5)],
-                shop.boxes(), []).results[0]
-    assert "刷新 1 次" in r4 and "买到 那刻夏×1" in r4
+def test_roll_does_not_estimate_odds_before_refreshing():
+    """开刷前不按固定概率表拦(维护者 2026-12-06):环境、策略会改商店概率,刷不刷得出由模型自己判断。
+    6 级找 5 费也照刷,当前商店里已有的目标照样先买。"""
+    costs = {**COSTS, "克拉拉": {5}}
+    shop = Shop([[("火花", 1), None, None, None, None]] * 3, gold=30)
+    ex = executor(shop)
+    ex.roster = lambda: costs
+    ex.level = 6
+    res = ex.run([Action(type="roll", targets=[{"name": "克拉拉"}], max_refresh=2)], shop.boxes(), []).results[0]
+    assert "刷新 2 次" in res and "刷新到了 2 次的上限" in res and shop.gold == 26
 
 
 def test_roll_smart_brakes_and_no_loop_on_current_shop():
-    """刷中智能刹车:只在刷新后的新商店生效;7 级及以下 4 费+停、8 级及以上 5 费停;差 1 张升星、攻略缺卡、stop_traits 停;修间隔号。"""
+    """刷中智能刹车:只在刷新后的新商店生效;7 级及以下 4 费+停、8 级 5 费停、9 级起不按费用停;
+    差 1 张升星、攻略缺卡停;stop_min_cost 改费用、填 0 不按费用停;只填 stop_min_cost 刷到这个费用;修间隔号。"""
     costs = {
         "火花": {1}, "那刻夏": {1}, "云璃": {2}, "椒丘": {3},
         "寒鸦": {4}, "千冶·刃": {4}, "卡芙卡": {5},
-    }
-    traits = {
-        "云璃": ["反击"], "千冶·刃": ["反击"], "寒鸦": ["仙舟舰队"], "卡芙卡": ["持续伤害"],
     }
 
     def make(rounds, *, gold=30, level=7, guide=()):
         shop = Shop(rounds, gold=gold)
         ex = executor(shop)
         ex.roster = lambda: costs
-        ex.role_traits = lambda: traits
         ex.guide_roles = lambda: set(guide)
         ex.level = level
         return shop, ex
@@ -301,15 +271,50 @@ def test_roll_smart_brakes_and_no_loop_on_current_shop():
     r4 = ex.run([Action(type="roll", targets=[{"name": "那刻夏"}], max_refresh=5)], shop.boxes(), board).results[0]
     assert "云璃(再买1张升2星)" in r4 and "椒丘(攻略最终阵容缺卡)" in r4
 
-    # 5) 只填 stop_traits(不填 targets):已有云璃不停,刷到未拥有的反击新卡千冶•刃才停
-    board_counter = [Slot("front", 0, 0.4, 0.4, name="云璃", score=0.9, stars=1)]
+    # 5) 只填 stop_min_cost(不填 targets):刷到 4 费才停,不买
     shop, ex = make([[("火花", 1), None, None, None, None],
-                     [("云璃", 2), None, None, None, None],
+                     [("椒丘", 3), None, None, None, None],
                      [("千冶•刃", 4), None, None, None, None]], level=8)
-    r5 = ex.run([Action(type="roll", stop_traits=["反击"], max_refresh=5)], shop.boxes(), board_counter).results[0]
-    assert "刷新 2 次" in r5 and "千冶•刃(反击)" in r5 and "云璃" not in r5
+    r5 = ex.run([Action(type="roll", stop_min_cost=4, max_refresh=5)], shop.boxes(), []).results[0]
+    assert "刷新 2 次" in r5 and "千冶•刃(4费)" in r5 and "没买到目标" in r5 and shop.gold == 26
 
     # 6) 间隔号归一化:目标写「千冶·刃」能直接买到商店的「千冶•刃」
     shop, ex = make([[("千冶•刃", 4), None, None, None, None]], level=8)
     r6 = ex.run([Action(type="roll", targets=[{"name": "千冶·刃"}], max_refresh=3)], shop.boxes(), []).results[0]
     assert "买到 千冶" in r6 and "目标达成" in r6
+
+    # 7) 9 级起默认不按费用停:5 费卡芙卡刷出来也接着刷,直到目标
+    shop, ex = make([[("火花", 1), None, None, None, None],
+                     [("卡芙卡", 5), ("寒鸦", 4), None, None, None],
+                     [("那刻夏", 1), None, None, None, None]], level=9)
+    r7 = ex.run([Action(type="roll", targets=[{"name": "那刻夏"}], max_refresh=5)], shop.boxes(), []).results[0]
+    assert "刷新 2 次" in r7 and "目标达成" in r7 and "卡芙卡" not in r7
+    # 9 级手动指定 stop_min_cost 照样停
+    shop, ex = make([[("火花", 1), None, None, None, None],
+                     [("卡芙卡", 5), None, None, None, None]], level=9)
+    r7b = ex.run([Action(type="roll", targets=[{"name": "那刻夏"}], stop_min_cost=5, max_refresh=5)],
+                 shop.boxes(), []).results[0]
+    assert "刷新 1 次" in r7b and "卡芙卡(5费)" in r7b
+
+    # 8) stop_min_cost=0:7 级 4 费、5 费都不停;差 1 张升星、攻略缺卡照样停
+    shop, ex = make([[("火花", 1), None, None, None, None],
+                     [("寒鸦", 4), ("卡芙卡", 5), None, None, None],
+                     [("云璃", 2), ("椒丘", 3), None, None, None]], level=7, guide={"椒丘"})
+    r8 = ex.run([Action(type="roll", targets=[{"name": "那刻夏"}], stop_min_cost=0, max_refresh=5)],
+                shop.boxes(), board).results[0]
+    assert "不按费用停" in r8 and "刷新 2 次" in r8 and "云璃(再买1张升2星)" in r8 and "椒丘(攻略最终阵容缺卡)" in r8
+    assert "寒鸦" not in r8 and "卡芙卡" not in r8
+
+
+def test_roll_reads_each_shop_once():
+    """刹车用这一轮开头读到的商店,不为它再读一遍(名字认不出、价格漏检时重读要 OCR)。"""
+    shop = Shop([[("火花", 1), None, None, None, None],
+                 [("景元", 1), None, None, None, None],
+                 [("那刻夏", 1), None, None, None, None]], gold=30)
+    ex = executor(shop)
+    ex.level = 8
+    reads = []
+    real = ex._shop_cards
+    ex._shop_cards = lambda boxes: reads.append(1) or real(boxes)
+    res = ex.run([Action(type="roll", targets=[{"name": "那刻夏"}], max_refresh=5)], shop.boxes(), []).results[0]
+    assert "刷新 2 次" in res and "目标达成" in res and len(reads) == 3
