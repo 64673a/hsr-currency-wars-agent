@@ -424,3 +424,128 @@ def open_crystals(device, image: Image.Image, log: Callable[[str], None], *, ocr
     result = Crystals(before, after, how, full)
     log(f"晶矿({how}):开之前 {before} 个,开之后 {after} 个" + (",备战席已满" if full else ""))
     return result
+
+
+# ---------------------------------------------------------------- 节点结算页的小队生命明细
+
+# 节点结算页「小队生命值 N」右边有个「i」,点开是「小队生命值结算说明」:逐行列出这一场小队生命的增减,
+# 如「基础伤害 -10 / 未完成进度伤害 -8 / 长线作战 +2」,触发保险时多一行「保险机制 +N」;行数不固定
+# (维护者 2026-12-06)。弹窗以「i」为锚点、以标题居中;名目左对齐,数字右对齐,扣的是红字、加的是绿字。
+# 坐标按 2026-12-06 实机 2-1 结算页(1920x1080):文字框右缘 0.431,「i」在 (0.445, 0.466);
+# 标题中心 x 0.592,名目左缘 0.481,数字右缘 0.702,行距 0.032;点左侧空白 (0.2, 0.3) 关掉弹窗。
+HP_DETAIL_TITLE = "小队生命值结算说明"
+HP_INFO_GAP = 0.015                  # 「i」在「小队生命值 N」文字框右缘再往右多少
+HP_INFO_DEFAULT = (0.445, 0.466)     # 文字框没认出时按实测位置点
+HP_DETAIL_CLOSE = (0.2, 0.3)         # 结算页左侧空白
+HP_ROW_HALF = 0.015                  # 每行数字的裁剪半高
+HP_VALUE_WIDTH = 0.06                # 数字那一列往左裁多宽
+HP_ROW_GAP = 0.05                    # 行距超过这个就不是同一个弹窗里的行了
+_CJK = re.compile(r"[一-鿿]")
+_MINUS = "-−—一－"
+
+
+@dataclass
+class HpChange:
+    name: str                 # 名目,如「基础伤害」「保险机制」
+    delta: int | None         # 增减(扣是负数);没读出是 None
+    raw: str = ""             # 数字那一格识别出的原文
+
+    def text(self) -> str:
+        return f"{self.name} {self.delta:+d}" if self.delta is not None else f"{self.name} 数值没读出"
+
+
+def hp_info_button(boxes: list[TextBox]) -> tuple[float, float]:
+    """「小队生命值 N」右边那个「i」的位置。文字和数字有时被识别成两个框,这时以数字框的右缘为准。"""
+    for b in boxes:
+        if re.fullmatch(r"小队生命值\s*\d{1,3}", b.text.strip()):
+            return float(b.x + b.w / 2 + HP_INFO_GAP), float(b.y)
+    label = find(boxes, "^小队生命值$")
+    if label is not None:
+        right = [d for d in boxes if re.fullmatch(r"\d{1,3}", d.text.strip())
+                 and abs(d.y - label.y) < 0.02 and 0 < d.x - label.x < 0.12]
+        if right:
+            d = min(right, key=lambda d: d.x - label.x)
+            return float(d.x + d.w / 2 + HP_INFO_GAP), float(d.y)
+    return HP_INFO_DEFAULT
+
+
+def _sign(cell: Image.Image) -> int:
+    """数字的颜色:红字(扣)返回 -1,绿字(加)返回 1,看不出返回 0。"""
+    a = np.asarray(cell.convert("RGB")).astype(int)
+    r, g, b = a[..., 0], a[..., 1], a[..., 2]
+    red = int(((r > 150) & (r - g > 60) & (r - b > 60)).sum())
+    green = int(((g > 150) & (g - r > 40) & (g - b > 20)).sum())
+    if max(red, green) < 10:
+        return 0
+    return -1 if red > green else 1
+
+
+def _delta(raw: str, sign: int) -> int | None:
+    m = re.search(r"\d+", raw)
+    if m is None:
+        return None
+    n = int(m.group(0))
+    if sign:
+        return sign * n
+    head = raw[:m.start()].strip()
+    if head and head[-1] in _MINUS:
+        return -n
+    if head.endswith("+"):
+        return n
+    return None
+
+
+def hp_detail(image: Image.Image, boxes: list[TextBox], ocr: Ocr) -> list[HpChange] | None:
+    """读开着的「小队生命值结算说明」弹窗;没有这个弹窗返回 None。
+
+    名目用整屏识别的结果(读得准);数字那一列整屏识别常把上下两行并成一个框、丢掉负号(2026-12-06:「-8」「+2」
+    读成了「82」),所以逐行裁出数字单独识别,正负看颜色。弹窗后面半透明地透出「数据统计」等文字,
+    只认和第一行左缘对齐的名目。数字右缘 = 2 × 标题中心 − 名目左缘(弹窗以标题居中,左右边距相同)。"""
+    title = find(boxes, HP_DETAIL_TITLE)
+    if title is None:
+        return None
+    cands = sorted((b for b in boxes if b is not title and b.y > title.y + 0.015 and _CJK.search(b.text)
+                    and title.x - 0.20 <= b.x - b.w / 2 <= title.x - 0.05), key=lambda b: b.y)
+    if not cands:
+        return []
+    left = cands[0].x - cands[0].w / 2
+    rows: list[TextBox] = []
+    for b in cands:
+        if abs(b.x - b.w / 2 - left) > 0.012:
+            continue
+        if rows and b.y - rows[-1].y > HP_ROW_GAP:
+            break
+        if rows and b.y - rows[-1].y < 0.012:     # 同一行被拆成两个框
+            continue
+        rows.append(b)
+    right = 2 * title.x - left
+    W, H = image.size
+    out = []
+    for b in rows:
+        x0 = max(right - HP_VALUE_WIDTH, b.x + b.w / 2 + 0.005)
+        cell = image.crop((round(x0 * W), round((b.y - HP_ROW_HALF) * H),
+                           round((right + 0.008) * W), round((b.y + HP_ROW_HALF) * H)))
+        raw = ocr.line(cell, min_score=0.5)
+        name = re.sub(rf"[\s+{re.escape(_MINUS)}]*\d+$", "", b.text).strip()
+        out.append(HpChange(name, _delta(raw, _sign(cell)), raw))
+    return out
+
+
+def read_hp_detail(device, ocr: Ocr, log: Callable[[str], None], boxes: list[TextBox],
+                   debug: Path | None = None) -> list[HpChange] | None:
+    """在节点结算页点开「小队生命值」右边的「i」,读出明细再点空白关掉。打不开返回 None。"""
+    device.click(*hp_info_button(boxes))
+    shot, rows = None, None
+    for wait in (0.6, 0.8):
+        time.sleep(wait)
+        shot = device.grab()
+        rows = hp_detail(shot.image, ocr(shot.image), ocr)
+        if rows is not None:
+            break
+    device.click(*HP_DETAIL_CLOSE)
+    time.sleep(0.5)
+    if rows is None:
+        log("读小队生命明细:没有打开结算说明")
+    if shot is not None and (not rows or any(r.delta is None for r in rows) or any("保险" in r.name for r in rows)):
+        _save(debug, "小队生命明细", shot.image)      # 没读全的、触发保险的留一张图核对
+    return rows
