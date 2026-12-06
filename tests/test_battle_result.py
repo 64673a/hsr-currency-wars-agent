@@ -91,7 +91,15 @@ import pytest   # noqa: E402
 from PIL import Image, ImageDraw   # noqa: E402
 
 from cwagent.orchestrator import loop   # noqa: E402
-from cwagent.orchestrator.macros import HpChange, hp_detail, hp_info_button   # noqa: E402
+from cwagent.orchestrator.macros import (   # noqa: E402
+    Damage,
+    HpChange,
+    damage_stats,
+    damage_text,
+    damage_value,
+    hp_detail,
+    hp_info_button,
+)
 
 FIXTURES = Path(__file__).parent / "fixtures" / "settlement"
 
@@ -168,13 +176,66 @@ def test_loss_reads_hp_detail_and_notes_insurance(tmp_path, monkeypatch):
     assert len(seen) == 1
 
 
-def test_win_skips_hp_detail(tmp_path, monkeypatch):
-    """赢了明细只有「长线作战 +2」一行,不点开(维护者 2026-12-06)。"""
+def test_win_skips_hp_detail_but_reads_damage(tmp_path, monkeypatch):
+    """赢了明细只有「长线作战 +2」一行,不点开(维护者 2026-12-06);伤害输赢都读。赢了的那场最后读到的剩余行动值是余量。"""
     monkeypatch.setattr(loop, "read_hp_detail", lambda *a, **k: pytest.fail("赢了不该点开明细"))
+    monkeypatch.setattr(loop, "read_damage", lambda *a, **k: [Damage("云璃", 9e7), Damage("藿藿", 0.0)])
     r = runner(tmp_path)
-    r._battle_pending = ("2-1", "进度 0% → 最后读到 87%", 1)
-    r.reflex("node_result", None, WIN_RESULT, {"step": 1}, set())
-    assert r.ledger.history == ["[2-1 战斗] 胜,小队生命 1 → 3(+2);进度 0% → 100%"]
+    r._battle_pending = ("2-1", "进度 0% → 最后读到 87%;剩余行动值 开打 125,最后读到 48;无阵亡", 1)
+    record = {"step": 1}
+    r.reflex("node_result", None, WIN_RESULT, record, set())
+    assert r.ledger.history == ["[2-1 战斗] 胜,小队生命 1 → 3(+2);伤害占比 云璃 100%,其余 1 人不到 1%;"
+                                "进度 0% → 100%;剩余行动值 开打 125,赢时约剩 48;无阵亡"]
+    assert record["damage"] == [{"name": "云璃", "value": 9e7}, {"name": "藿藿", "value": 0.0}]
+
+
+def test_loss_keeps_the_last_action_value_reading():
+    line = battle_line("2-2", "进度 0% → 最后读到 39%;剩余行动值 开打 125,最后读到 7;阵亡 2 次", "负", 75, 60,
+                       "基础伤害 -10、未完成进度伤害 -7、长线作战 +2", "云璃 88%、砂金•戏浪 10%")
+    assert line == ("[2-2 战斗] 负,小队生命 75 → 60(-15:基础伤害 -10、未完成进度伤害 -7、长线作战 +2);"
+                    "伤害占比 云璃 88%、砂金•戏浪 10%;进度 0% → 最后读到 39%;剩余行动值 开打 125,最后读到 7;阵亡 2 次")
+
+
+class OrderPortraits:
+    """按调用顺序给名字,记下每次给的卡面大小。"""
+
+    def __init__(self, names):
+        self.names = {str(i): n for i, n in enumerate(names)}
+        self.shapes = []
+
+    def identify(self, card):
+        self.shapes.append(card.shape[:2])
+        return str(len(self.shapes) - 1), 0.8
+
+
+def test_damage_panel_reads_every_column():
+    """2026-12-06 实机 2-2 的「数据统计」面板:7 个人。面板外面模糊的背景也有彩色,不能当成头像卡。
+    不带「万」的(「1」「0」)按 0 算;头像只给会点名的(占比到 1%)认。"""
+    from cwagent.orchestrator.macros import DAMAGE_OCR
+    from cwagent.vision.ocr import Ocr
+
+    image = Image.open(FIXTURES / "damage-2-2.jpg")
+    ocr = Ocr()
+    portraits = OrderPortraits(["云璃", "砂金•戏浪", "万敌"])
+    boxes = ocr(image, DAMAGE_OCR)
+    rows = damage_stats(image, boxes, ocr, portraits)
+    assert [r.name for r in rows] == ["云璃", "砂金•戏浪", "万敌", None, None, None, None]
+    assert [r.value for r in rows] == pytest.approx([69106000, 7865000, 1070000, 207000, 0, 0, 0])
+    assert len(portraits.shapes) == 3 and all(h == 95 and 78 <= w <= 86 for h, w in portraits.shapes)
+    assert damage_text(rows) == "云璃 88%、砂金•戏浪 10%、万敌 1%,其余 4 人不到 1%"
+    # 整屏漏了「107.0万」:那一列有柱子(约是最高那根的 1.5%),在列里补读回来;「20.7万」柱子只有 1 像素,漏了就按 0
+    missed = [b for b in boxes if b.text not in ("107.0万", "20.7万")]
+    rows = damage_stats(image, missed, ocr)
+    assert [r.value for r in rows][2:4] == pytest.approx([1070000, 0])
+    assert damage_stats(image, LOSS_RESULT, ocr) is None            # 面板没打开
+
+
+def test_damage_values_and_text():
+    assert damage_value("6910.6万") == pytest.approx(69106000) and damage_value("1.2亿") == pytest.approx(1.2e8)
+    assert damage_value("0") == 0 and damage_value("9999") == 0 and damage_value("试用") is None   # 不到 1 万按 0
+    rows = [Damage(None, 300.0), Damage("花火", 100.0), Damage("藿藿", None)]
+    assert damage_text(rows) == "认不出的角色 75%、花火 25%(1 人的数字没读出,不算在内)"
+    assert damage_text([Damage("藿藿", 0.0)]) == ""
 
 
 def test_insurance_unknown_when_detail_missing_at_one_hp(tmp_path, monkeypatch):
@@ -187,3 +248,28 @@ def test_insurance_unknown_when_detail_missing_at_one_hp(tmp_path, monkeypatch):
     assert r.ledger.history == ["[3-2 战斗] 负,小队生命 6 → 1(-5);用时 9 秒"]
     assert r.insurance_text() == ""
     assert runner(tmp_path).insurance_text() == ""
+
+
+def test_choice_line_keeps_only_the_pick(tmp_path):
+    """选择界面只记最后选了什么(2026-12-06 瘦身:3-2 投资策略那一行原来记了 15 次点击)。"""
+    from cwagent.brain.screen_agent import Episode
+
+    r = runner(tmp_path)
+    r.episode = Episode(id=1, key=("strategy_choice", "3-2"), screen="strategy_choice", node="3-2", role="strategic",
+                        max_turns=4)
+    r.episode.done = ["点击「星间旅人星徽」"] * 3 + ["点击「刷新次数3」"] * 6 + ["点击「榜样的力量•彩」", "点击 (0.500,0.844)",
+                                                                       "点击「确认」"]
+    r.episode.chosen["augments"] = ("榜样的力量•彩", "战斗中,伤害统计排名第一的队员成为【榜样】……")
+    r.episode.summary = "选彩位"
+    r.close_episode()
+    assert r.ledger.history == ["[3-2 投资策略] 选了「榜样的力量•彩」 | 小结:选彩位"]
+
+
+def test_brief_ops_drops_program_details():
+    from cwagent.orchestrator.loop import brief_ops
+
+    done = ["放大区域 (0.25, 0.18, 0.5, 0.55)", "点击 (0.115,0.400)", "买商店第 1 格(希露瓦)",
+            "把道具「冶金炉」拖到 (0.961,0.230);程序记的角色装备已全部清掉,以截图为准(结果看新截图)",
+            "点击「刷新次数3」", "点击「遭遇其二」", "点击「遭遇其二」", "点击「选择」",
+            "复查:已等动画放完,重新截图识别,结果见新的局面"]
+    assert brief_ops(done) == "买商店第 1 格(希露瓦);把道具「冶金炉」拖到;点击「遭遇其二」×2"

@@ -85,7 +85,8 @@ def test_watcher_counts_deaths_and_events(monkeypatch):
     assert 8.0 <= rep.seconds <= 9.0              # 条目消失 2.5 秒后整屏核对
     assert len(screens) <= 3                       # 整屏识别很少(每 8 秒一次 + 结束时)
     text = rep.text()
-    assert "认出阵亡横幅 1 次(第 2 秒,行动值 295→252)" in text and "守护者之影" in text
+    assert "阵亡 1 次" in text and "横幅" not in text and "用时" not in text
+    assert "守护者之影" not in text and rep.as_dict()["events"] == ["守护者之影的责罚降临了！"]   # 提示不发给模型,记录里留着
 
 
 def test_watcher_stops():
@@ -104,6 +105,6 @@ def test_av_jumps_are_not_deaths():
     rep.samples = [(0.0, 145, None), (1.0, 105, None), (2.0, 88, None), (3.0, 101, None), (4.0, 55, None)]
     rep.curve = [(a, None) for _, a, _ in rep.samples]
     text = rep.text()
-    assert "没认出阵亡横幅" in text and "骤降" not in text and "按阵亡算" not in text
+    assert "无阵亡" in text and "骤降" not in text and "按阵亡算" not in text
     rep.deaths = [{"t": 1.0, "av": 145, "after": 105}]
-    assert "认出阵亡横幅 1 次(第 1 秒,行动值 145→105)" in rep.text()
+    assert "阵亡 1 次" in rep.text()     # 只写次数(维护者 2026-12-06),时刻和行动值变化留在 as_dict

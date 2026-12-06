@@ -179,7 +179,7 @@ def node_rows(steps: list[dict]) -> list[NodeRow]:
             if m:
                 rw.progress = f"{m.group(1)}%→{m.group(2)}%"
             deaths = re.search(r"阵亡(?:横幅)? (\d+) 次", summary)   # 只数认出的横幅;旧记录里「另有 N 次行动值骤降」不算
-            rw.deaths = int(deaths.group(1)) if deaths else (0 if re.search(r"没有看到阵亡提示|没认出阵亡横幅", summary) else None)
+            rw.deaths = int(deaths.group(1)) if deaths else (0 if re.search(r"无阵亡|没有看到阵亡提示|没认出阵亡横幅", summary) else None)
         texts = r.get("texts") or []
         joined = " ".join(texts)
         if screen == "node_result" or (screen != "settlement" and any(b in joined for b in RESULT_BUTTONS)):
@@ -262,7 +262,7 @@ def render(run: Path) -> str:
         lines.append(f"- 用时 {minutes('total')} 分:战斗 {minutes('battle')} 分,模型 {minutes('model')} 分,"
                      f"程序 {minutes('program')} 分(其中文字识别 {ocr:.1f} 分)")
     lines += ["",
-              "| 节点 | 进场血量 | 进场金币 | 等级 | 出战时上场 | 前台 | 场上2星+ | 出战时金币 | 战斗进度 | 阵亡横幅 | 胜负 | 战后血量 | 调用 | 输入token | 程序秒 |",
+              "| 节点 | 进场血量 | 进场金币 | 等级 | 出战时上场 | 前台 | 场上2星+ | 出战时金币 | 战斗进度 | 阵亡 | 胜负 | 战后血量 | 调用 | 输入token | 程序秒 |",
               "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in rows:
         level = _cell(r.level_in) + (f"→{r.level_out}" if r.level_out and r.level_out != r.level_in else "")

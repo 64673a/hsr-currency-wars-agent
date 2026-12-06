@@ -549,3 +549,171 @@ def read_hp_detail(device, ocr: Ocr, log: Callable[[str], None], boxes: list[Tex
     if shot is not None and (not rows or any(r.delta is None for r in rows) or any("保险" in r.name for r in rows)):
         _save(debug, "小队生命明细", shot.image)      # 没读全的、触发保险的留一张图核对
     return rows
+
+
+# ---------------------------------------------------------------- 节点结算页的伤害统计
+
+# 节点结算页右边「数据统计」栏只列前三名;点标题右边的放大镜打开「数据统计」面板,列出这一场上场每个人的伤害
+# (头像一排,数字在柱子上方,「6910.6万」「0」)。右上角 X 关掉。坐标按 2026-12-06 实机 2-2 结算页(1920x1080):
+# 栏标题中心 x 0.609、放大镜 (0.718, 0.527);面板里头像卡 y 697~792 像素,底部彩色色条在 y 788~791,卡宽约 82 像素;
+# 数字在 y 0.30~0.62(柱子越高数字越靠上);X 在 (0.780, 0.252)。
+# 羁绊也会造成伤害,列表里有时出现羁绊图标(维护者 2026-12-06),还没有截图,见 docs/TODO.md「结算页伤害统计里的羁绊」。
+DAMAGE_BUTTON_DX = 0.109                      # 放大镜在「数据统计」标题框中心右边多少
+DAMAGE_BUTTON_DEFAULT = (0.718, 0.527)
+DAMAGE_PANEL_TITLE = (0.15, 0.20, 0.25, 0.10)  # 打开后面板左上角的标题「数据统计」
+DAMAGE_CLOSE = (0.780, 0.252)
+DAMAGE_STRIP = (787, 792)                     # 头像卡底部色条(像素行,1080 高)
+DAMAGE_INNER = (392, 1528)                    # 面板内部的左右像素边界(外面是模糊的结算页背景,也有彩色)
+DAMAGE_CARD_TOP = 697
+DAMAGE_NUMBERS = (0.27, 0.64)                 # 伤害数字所在的纵向范围
+DAMAGE_OCR = (0.18, 0.20, 0.64, 0.45)          # 只识别面板的标题和数字这一块(比整屏快)
+DAMAGE_AXIS = 681                             # 柱子最底下一行(像素行;横轴线是 682~683 行)
+DAMAGE_BAR_MIN = 3                            # 柱子有这么高(最高那根约 320 像素,3 像素约是它的 1%)才算有像样的伤害
+
+
+@dataclass
+class Damage:
+    name: str | None          # 头像认出的角色名;认不出是 None
+    value: float | None       # 伤害;数字没读出是 None
+
+
+def damage_value(text: str) -> float | None:
+    """「6910.6万」→ 69106000;「1.2亿」。不带「万」「亿」的(「0」「1」「9999」)不到 1 万,占比可以忽略,按 0 算
+    (维护者 2026-12-06);不是数字返回 None。"""
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(万|亿)?", text.strip().replace(",", ""))
+    if m is None:
+        return None
+    return float(m.group(1)) * {"万": 1e4, "亿": 1e8}[m.group(2)] if m.group(2) else 0.0
+
+
+def _bar_height(image: Image.Image, cx: float) -> int:
+    """这一列的柱子从横轴往上有多高(像素)。柱子是粉、蓝渐变的亮色,背景深灰。"""
+    x = round(cx * 1920)
+    col = np.asarray(image)[:DAMAGE_AXIS + 1, x - 4:x + 5].max(axis=2).mean(axis=1)
+    height = 0
+    for v in col[::-1]:
+        if v < 60:
+            break
+        height += 1
+    return height
+
+
+def damage_cards(image: Image.Image) -> list[tuple[int, int]]:
+    """面板里每张头像卡的左右像素边界(按 1920 宽)。卡底部有一条彩色色条,背景是深灰。"""
+    img = image.convert("RGB")
+    if img.size != (1920, 1080):
+        img = img.resize((1920, 1080))
+    left, right = DAMAGE_INNER
+    strip = cv2.cvtColor(np.asarray(img)[DAMAGE_STRIP[0]:DAMAGE_STRIP[1], left:right], cv2.COLOR_RGB2HSV)
+    on = (strip[..., 1] > 80).mean(axis=0) > 0.6
+    on &= (strip[..., 2] > 90).mean(axis=0) > 0.6
+    cards, start = [], None
+    for i, v in enumerate(list(on) + [False]):
+        if v and start is None:
+            start = i
+        elif not v and start is not None:
+            if 60 <= i - start <= 110:
+                cards.append((start + left, i + left))
+            start = None
+    return cards
+
+
+def _column_number(image: Image.Image, cx: float, ocr: Ocr) -> str:
+    """一列里柱子上方的白色数字(背景深灰)。柱子底部的渐变偏白,也会被当成白字,但数字总在柱子上方:
+    取最上面那一段连续的白行,裁出来做单行识别。"""
+    x0, x1 = round((cx - 0.03) * 1920), round((cx + 0.03) * 1920)
+    y0, y1 = round(DAMAGE_NUMBERS[0] * 1080), round(DAMAGE_NUMBERS[1] * 1080)
+    hsv = cv2.cvtColor(np.asarray(image)[y0:y1, x0:x1], cv2.COLOR_RGB2HSV)
+    white = (hsv[..., 2] > 170) & (hsv[..., 1] < 60)
+    rows = white.sum(axis=1) >= 2
+    best, start = None, None
+    for i, on in enumerate(list(rows) + [False]):
+        if on and start is None:
+            start = i
+        elif not on and start is not None:
+            if 8 <= i - start <= 40:
+                best = (start, i)
+                break
+            start = None
+    if best is None:
+        return ""
+    cols = np.nonzero(white[best[0]:best[1]].any(axis=0))[0]
+    box = (x0 + max(0, cols.min() - 8), y0 + best[0] - 6, x0 + cols.max() + 9, y0 + best[1] + 6)
+    return ocr.line(image.crop(box), min_score=0.5)
+
+
+def damage_stats(image: Image.Image, boxes: list[TextBox], ocr: Ocr, portraits=None) -> list[Damage] | None:
+    """读开着的「数据统计」面板;没打开返回 None。数字按列配给头像,头像用阵容的头像库认。
+
+    只认带「万」「亿」的数,其余按 0(维护者 2026-12-06,加快识别):单独的「0」「1」整屏检测常漏,不去补读;
+    只有柱子看得出来(够 1% 的量)、整屏又没读到带「万」的数时,才在那一列里补读一次。
+    头像只给会点名的人认(占比到 1% 的,见 damage_text),认头像比识别文字慢。"""
+    if find(boxes, "^数据统计$", region=DAMAGE_PANEL_TITLE) is None:
+        return None
+    big = image.convert("RGB")
+    if big.size != (1920, 1080):
+        big = big.resize((1920, 1080))
+    numbers = [b for b in boxes if DAMAGE_NUMBERS[0] <= b.y <= DAMAGE_NUMBERS[1] and damage_value(b.text)]
+    cards = damage_cards(big)
+    out = []
+    for x0, x1 in cards:
+        cx = (x0 + x1) / 2 / 1920
+        near = [b for b in numbers if abs(b.x - cx) < 0.03]
+        value = damage_value(min(near, key=lambda b: abs(b.x - cx)).text) if near else 0.0
+        if not value and _bar_height(big, cx) >= DAMAGE_BAR_MIN:
+            value = damage_value(_column_number(big, cx, ocr))
+        out.append(Damage(None, value))
+    total = sum(r.value or 0.0 for r in out)
+    if portraits is not None and total > 0:
+        bgr = cv2.cvtColor(np.asarray(big), cv2.COLOR_RGB2BGR)
+        for (x0, x1), r in zip(cards, out, strict=True):
+            if r.value is None or r.value / total >= NAMED_SHARE:
+                rid, _ = portraits.identify(bgr[DAMAGE_CARD_TOP:DAMAGE_STRIP[1], x0:x1])
+                r.name = portraits.names.get(rid) if rid else None
+    return out
+
+
+NAMED_SHARE = 0.005     # 占比到这么多(四舍五入是 1%)才点名
+
+
+def damage_text(rows: list[Damage]) -> str:
+    """「云璃 88%、砂金•戏浪 10%、万敌 1%,其余 4 人不到 1%」。不到 1% 的不点名(奶、辅助本来就没伤害)。"""
+    known = [r for r in rows if r.value is not None]
+    total = sum(r.value for r in known)
+    if not known or total <= 0:
+        return ""
+    shares = sorted(((r.name or "认不出的角色", r.value / total) for r in known), key=lambda t: -t[1])
+    named = [f"{n} {s:.0%}" for n, s in shares if s >= NAMED_SHARE]
+    rest = len(shares) - len(named)
+    text = "、".join(named) + (f",其余 {rest} 人不到 1%" if rest else "")
+    missing = len(rows) - len(known)
+    return text + (f"({missing} 人的数字没读出,不算在内)" if missing else "")
+
+
+def read_damage(device, ocr: Ocr, log: Callable[[str], None], boxes: list[TextBox], portraits=None,
+                debug: Path | None = None) -> list[Damage] | None:
+    """在节点结算页点开「数据统计」面板读每个人的伤害,再点 X 关掉。打不开返回 None。"""
+    header = find(boxes, "^数据统计$", region=(0.5, 0.45, 0.3, 0.15))
+    device.click(*((float(header.x) + DAMAGE_BUTTON_DX, float(header.y)) if header is not None else DAMAGE_BUTTON_DEFAULT))
+    shot, rows = None, None
+    for wait in (0.8, 0.8):
+        time.sleep(wait)
+        shot = device.grab()
+        rows = damage_stats(shot.image, ocr(shot.image, DAMAGE_OCR), ocr, portraits)
+        if rows is not None:
+            break
+    if rows is None:
+        log("读伤害统计:没有打开数据统计面板")
+        return None
+    for _ in range(2):
+        device.click(*DAMAGE_CLOSE)
+        time.sleep(0.6)
+        if find(ocr(device.grab().image, DAMAGE_PANEL_TITLE), "^数据统计$", region=DAMAGE_PANEL_TITLE) is None:
+            break
+    else:
+        log("读伤害统计:数据统计面板没关掉")
+    total = sum(r.value or 0.0 for r in rows)
+    if shot is not None and (not rows or any(r.value is None or (r.name is None and total and r.value / total >= NAMED_SHARE)
+                                             for r in rows)):
+        _save(debug, "伤害统计", shot.image)      # 数字没读出、要点名的人头像认不出:留一张图核对
+    return rows

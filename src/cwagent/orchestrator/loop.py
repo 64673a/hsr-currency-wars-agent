@@ -53,9 +53,11 @@ from .battle_watch import BattleWatcher
 from .macros import (
     HpChange,
     companion_of_bubble,
+    damage_text,
     find_orbs,
     open_crystals,
     read_companions,
+    read_damage,
     read_hp_detail,
     survey_plane,
 )
@@ -171,12 +173,13 @@ class RunOptions:
 
 
 def battle_line(node: str, summary: str, result: str | None, before: int | None, after: int | None,
-                detail: str = "") -> str:
-    """本局经历里战斗那一行:先写结算页上的胜负和战前、战后的小队生命,再写战斗中读到的进度、阵亡、提示。
+                detail: str = "", damage: str = "") -> str:
+    """本局经历里战斗那一行:先写结算页上的胜负和战前、战后的小队生命,再写伤害占比、战斗中读到的进度、剩余行动值、阵亡、提示。
 
     detail 是结算页「小队生命值结算说明」的逐项明细(输了才读,如「基础伤害 -10、未完成进度伤害 -8、长线作战 +2」),
-    写在小队生命变化后面的括号里。
-    战斗中最后一次读到的进度常被大招特效挡住(赢了只读到 87%),赢了就按 100% 写,免得和胜负对不上。"""
+    写在小队生命变化后面的括号里;damage 是结算页「数据统计」面板算出的伤害占比。
+    战斗中最后一次读到的进度常被大招特效挡住(赢了只读到 87%),赢了就按 100% 写,免得和胜负对不上;
+    赢了的那场最后读到的剩余行动值就是赢时的余量(维护者 2026-12-06:让模型知道通关了还剩多少)。"""
     head = [result or "胜负没读到"]
     if before is not None and after is not None:
         head.append(f"小队生命 {before} → {after}({after - before:+d}" + (f":{detail}" if detail else "") + ")")
@@ -186,7 +189,8 @@ def battle_line(node: str, summary: str, result: str | None, before: int | None,
         head.append(f"小队生命变化:{detail}")
     if result == "胜":
         summary = re.sub(r"进度 (\d+)% → 最后读到 \d+%", r"进度 \1% → 100%", summary)
-    return f"[{node} 战斗] {','.join(head)};{summary}"
+        summary = summary.replace(",最后读到 ", ",赢时约剩 ", 1) if "剩余行动值 开打" in summary else summary
+    return f"[{node} 战斗] {','.join(head)};" + (f"伤害占比 {damage};" if damage else "") + summary
 
 
 ITEM_BAR = (0.74, 0.10, 0.19)   # 右上角道具栏:x 下限(覆盖最多 6 格,第 6 格中心 0.761)、y 范围(拖动前已收起商店)
@@ -216,6 +220,29 @@ def _companion_book() -> list[dict]:
 def _tail(text: str, room: int) -> str:
     """超长时留后面 room 个字,前面用「…」代替。"""
     return text if len(text) <= room else "…" + text[-(room - 1):]
+
+
+# 本局经历里不记的操作:只看不动的(放大、复查、查看)、纯坐标点击、刷新按钮、确认类按钮(设计文档 20.4「去掉坐标等程序细节」,
+# 输入降噪研究第 5 条;完整流水在 steps.jsonl)
+NOISE_OPS = re.compile(r"^(点击 \(|放大区域|复查|查看|等待|按键 |点击「刷新|点击「(确认|确定|选择|确认选择|确认更换|下一步|返回[^」]*)」$)")
+OP_COORD = re.compile(r"\s*\(\d?\.\d+,\s*\d?\.\d+\)")
+OP_NOTE = re.compile(r";?\s*程序记的[^;|]*?以截图为准(?:\(结果看新截图\))?")
+
+
+def brief_ops(done: list[str]) -> str:
+    """回合里做过的操作,给本局经历用:去掉上面那些、坐标和程序自己的提示,连续相同的合成「×N」。"""
+    out: list[list] = []
+    for d in done:
+        if d.startswith(READY_DEFERRED) or NOISE_OPS.match(d):
+            continue
+        d = OP_NOTE.sub("", OP_COORD.sub("", d)).strip(";: ")
+        if not d:
+            continue
+        if out and out[-1][0] == d:
+            out[-1][1] += 1
+        else:
+            out.append([d, 1])
+    return ";".join(d + (f"×{n}" if n > 1 else "") for d, n in out)
 
 
 def _plain(o):
@@ -401,6 +428,7 @@ class Runner:
         self._after: tuple[str, str | None, int | None, str] | None = None   # 最近一场战斗:(节点, 胜负, 战后小队生命, 明细)
         # 输掉的那场在结算页点开「小队生命值结算说明」读的明细(None = 没读;读过没读出是空表)
         self._hp_detail: list[HpChange] | None = None
+        self._damage: str | None = None       # 结算页「数据统计」面板算出的伤害占比(None = 没读)
         self._insurance: str | None = None    # 保险机制在哪个节点触发的(明细里出现「保险机制」那一行)
         self._insurance_unsure = False        # 有输掉的一场明细没读出、又可能触发了保险(战后 1 血或血量没读出)
         self._from_start = False              # 这一局是不是从开局一直看下来的(接着打的旧局不知道保险用过没有)
@@ -1402,6 +1430,7 @@ class Runner:
             case "node_result":
                 self._note_outcome(boxes, record)
                 self._read_hp_detail(boxes, record)
+                self._read_damage(boxes, record)
                 self._flush_battle()
                 if find(boxes, "^前往结算$"):
                     return [Action(type="click_text", text="前往结算", reason="最后一场打完或小队生命耗尽,去整局结算")]
@@ -1518,11 +1547,11 @@ class Runner:
         self._results = []
         if ep is None:
             return
-        # 「这一轮没有出战」是当轮的执行反馈,不是失败,不进经历;其他没成功的操作照记
-        done = ";".join(d for d in ep.done if not d.startswith(READY_DEFERRED))
+        choice = ""    # 选择界面最后选中的(能确定时,经历里只写这个)
         if ep.screen == "environment_choice":
             picked = ep.chosen.get("portals") or self._picked(ep.done, "portals")
             if picked:
+                choice = f"选了「{picked[0]}」"
                 self.ledger.environment = picked[0]
                 self.ledger.add_fact(f"投资环境 {picked[0]}:{picked[1]}")
             elif self.guides is not None:
@@ -1535,6 +1564,7 @@ class Runner:
         if ep.screen == "strategy_choice":
             picked = ep.chosen.get("augments") or self._picked(ep.done, "augments")
             if picked:
+                choice = f"选了「{picked[0]}」"
                 self.ledger.strategies.append(picked[0])
                 self.ledger.add_fact(f"投资策略 {picked[0]}({ep.node or '开局'} 拿到):{picked[1]}")
         if ep.screen == "spotlight_choice":
@@ -1543,6 +1573,7 @@ class Runner:
                 if picked[0] == "从师":
                     self._mentor_until = time.monotonic() + 18
                 role = f" → {ep.spotlight_role}" if ep.spotlight_role else "(角色未识别)"
+                choice = f"选了「{picked[0]}」{role}"
                 self.ledger.spotlights.append(picked[0])
                 self.ledger.add_fact(f"主角光环 {picked[0]}{role}({ep.node or '节点未知'} 选择):{picked[1]}")
         if ep.screen == "mentor":
@@ -1553,29 +1584,34 @@ class Runner:
                 self.ledger.unequip(role, item=HACK_MOD)
         if ep.screen == "difficulty":
             return
-        # 本局经历里留一行:程序记录的做了什么 + 模型自己写的回合小结(没写就用它最后的判断开头)
+        # 本局经历里留一行:进场数字、阵容(备战)或选中的(选择界面) + 模型自己写的回合小结(没写就用它最后的判断开头)。
+        # 小结已经说了做了什么、为什么,有小结的备战回合不再附操作流水(2026-12-06 瘦身,输入降噪研究第 5 条;
+        # 3-4 时经历 1.1 万字,一半是备战行的流水,带着坐标和「以截图为准」这类程序提示);完整流水在 steps.jsonl
         if ep.summary:
-            tail = f" | 小结:{ep.summary}"
+            tail = f"小结:{ep.summary}"
         elif ep.analysis:
-            tail = f" | 判断:{ep.analysis[:150]}" + ("…" if len(ep.analysis) > 150 else "")
+            tail = f"判断:{ep.analysis[:150]}" + ("…" if len(ep.analysis) > 150 else "")
         else:
             tail = ""
-        # 一条最长 MAX_LINE 字,超出时只截操作流水的前段(完整流水在 steps.jsonl),小结和阵容留全:
-        # 原来整条截到 600 字,操作和阵容长的时候末尾的小结整个丢掉(Codex 2026-11-16 复现)
+        ops = "" if ep.summary and ep.screen == "prepare" else brief_ops(ep.done)
+        # 一条最长 MAX_LINE 字,超出时只截操作的前段,小结和阵容留全(原来整条截到 600 字,末尾的小结整个丢掉,Codex 2026-11-16)
         if ep.screen == "prepare" and ep.node:
             rec = self.ledger.node(ep.node)
             lineup = (rec.lineup or self._lineup())[:200]
-            head = f"[{ep.node} 备战] " + (f"进场 {rec.start};" if rec.start and not rec.logged else "")
-            rest = (f";阵容:{lineup}" if lineup else "") + tail
-            room = max(60, MAX_LINE - len(head) - len(rest) - 4)
-            ops = f"操作:{_tail(done, room)}" if done else "没有操作"
+            parts = [f"进场 {rec.start}"] if rec.start and not rec.logged else []
+            rest = [f"阵容:{lineup}"] if lineup else []
+            head = f"[{ep.node} 备战] "
+            room = max(60, MAX_LINE - len(head) - len(";".join(parts + rest)) - len(tail) - 10)
+            if ops or not ep.summary:
+                parts.append(f"操作:{_tail(ops, room)}" if ops else "没有操作")
             rec.logged, rec.lineup = True, ""
-            self.ledger.add(head + ops + rest)
-        elif done or tail:
+            self.ledger.add(head + ";".join(parts + rest) + (f" | {tail}" if tail else ""))
+        elif ep.done or tail:
             name = SCREEN_NAMES.get(ep.screen, "其他界面")
             head = f"[{ep.node or '开局'} {name}] "
             room = max(60, MAX_LINE - len(head) - len(tail) - 4)
-            self.ledger.add(head + (_tail(done, room) if done else "没有操作") + tail)
+            body = choice or _tail(ops, room)
+            self.ledger.add(head + " | ".join(p for p in (body, tail) if p) if body or tail else head + "没有操作")
 
     def _picked(self, done: list[str], kind: str) -> tuple[str, str] | None:
         """选择界面最后点中的条目(按「点击「名字」」的文字查知识库):(名字, 官方描述)。点的是坐标就认不出,返回 None。
@@ -2006,6 +2042,23 @@ class Runner:
                                    for r in rows]
             self.log(f"小队生命明细:{'、'.join(r.text() for r in rows)}")
 
+    def _read_damage(self, boxes: list[TextBox], record: dict) -> None:
+        """节点结算页点开「数据统计」面板读每个人的伤害,算成占比写进战斗那一行(维护者 2026-12-06):
+        模型原来不知道谁在打伤害,装备给谁、主 C 是谁、「伤害第一的队员」类投资策略都只能猜。输赢都读。"""
+        if self._battle_pending is None or self._damage is not None:
+            return
+        try:
+            rows = read_damage(self.device, self.ocr, self.log, boxes, self.portraits, debug=self.trace.root / "debug")
+        except UserInterrupt:
+            raise
+        except Exception as e:  # noqa: BLE001 - 读不出伤害不耽误继续
+            self.log(f"读伤害统计出错:{type(e).__name__}: {e}")
+            rows = None
+        self._damage = damage_text(rows) if rows else ""
+        if rows:
+            record["damage"] = [{"name": r.name, "value": r.value} for r in rows]
+            self.log(f"伤害占比:{self._damage}")
+
     def insurance_text(self) -> str:
         """保险机制触发过没有,给备战局面和选择界面的「最近一次备战」那一行用。说不准时不写。"""
         if self._insurance:
@@ -2039,9 +2092,9 @@ class Runner:
         if rows and before is not None and after is not None and all(r.delta is not None for r in rows) \
                 and sum(r.delta for r in rows) != after - before:
             self.log(f"小队生命明细合计 {sum(r.delta for r in rows):+d},和战前战后的差 {after - before:+d} 对不上")
-        self.ledger.add(battle_line(node, text, result, before, after, detail))
+        self.ledger.add(battle_line(node, text, result, before, after, detail, self._damage or ""))
         self._after = (node, result, after, detail)
-        self._battle_pending, self._outcome, self._hp_detail = None, (None, None), None
+        self._battle_pending, self._outcome, self._hp_detail, self._damage = None, (None, None), None, None
 
     def _mentor_transition(self, screen: str) -> list[Action] | None:
         """从师光环选完后先等后续页面,过渡备战画面不启动固定流程。"""

@@ -87,5 +87,6 @@ def summarize(curve: list[tuple[int | None, int | None]]) -> str:
     if pr:
         parts.append(f"进度 {pr[0]}% → 最后读到 {pr[-1]}%")
     if av:
-        parts.append(f"行动值 {_steady(av[:3])} → 最后读到 {_steady(av[-3:])}")
+        # 读的是剩余行动值:赢了的那场,最后读到的数就是赢时的余量(battle_line 改写成「赢时约剩」)
+        parts.append(f"剩余行动值 开打 {_steady(av[:3])},最后读到 {_steady(av[-3:])}")
     return ";".join(parts) if parts else "没有读到行动值和进度"

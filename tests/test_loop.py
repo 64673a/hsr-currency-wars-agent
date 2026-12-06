@@ -155,7 +155,8 @@ def test_runner_reflexes_and_episode(tmp_path):
     led = runner.ledger
     assert led.companion == "菇菇兔" and "本场对局首领" in led.intro
     assert led.direction == "主 C 走那刻夏"
-    assert led.history[-1].startswith("[开局 投资环境] 点击「追击概念股」;点击「确认」")   # 回合在结算界面结束,留一行记录
+    # 回合在结算界面结束,留一行记录;确认类按钮不进经历(2026-12-06 瘦身)
+    assert led.history[-1] == "[开局 投资环境] 点击「追击概念股」"
     assert any(f.startswith("奇遇伙伴 菇菇兔") for f in led.facts)   # 开局信息记在整局已知事实里(设计文档第 20.4 节)
     assert "菇菇兔" in brain.ledger                                    # 开场时模型看到了本局档案
     lines = (tmp_path / "run" / "steps.jsonl").read_text(encoding="utf-8").splitlines()
@@ -194,7 +195,7 @@ def test_blank_and_popup_screens_skip_model(tmp_path):
     assert brain.results == ["点击「团队力量•金」", "点击「确认」"]
     assert sim.actions[-1] == ("click", 0.8, 0.9)                     # 结算界面:规则点「继续挑战」
     assert runner.episode is None
-    assert runner.ledger.history[-1].startswith("[开局 投资策略] 点击「团队力量•金」;点击「确认」;点击「确定」")
+    assert runner.ledger.history[-1] == "[开局 投资策略] 点击「团队力量•金」"   # 确认类按钮不进经历(2026-12-06 瘦身)
 
 
 def test_prepare_semantic_actions(tmp_path):

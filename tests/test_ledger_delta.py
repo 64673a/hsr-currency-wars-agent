@@ -47,7 +47,8 @@ def test_history_line_keeps_summary():
 
 
 def test_close_episode_keeps_summary_with_long_ops(tmp_path):
-    """Codex 2026-11-16 复现:操作和阵容很长时,整条截到 600 字把末尾的回合小结截没了。"""
+    """Codex 2026-11-16 复现:操作和阵容很长时,整条截到 600 字把末尾的回合小结截没了。
+    2026-12-06 起有小结的备战回合不附操作流水;没写小结时才记操作,超长只截操作。"""
     from cwagent.brain.screen_agent import Episode
     from cwagent.orchestrator.loop import Runner, Trace
 
@@ -60,7 +61,14 @@ def test_close_episode_keeps_summary_with_long_ops(tmp_path):
     r.ledger.node("1-3").lineup = "前台 " + "、".join(["景元"] * 30)
     r.close_episode()
     line = r.ledger.history[-1]
-    assert len(line) <= MAX_LINE and line.endswith("小结:这一回合补前台,下回合升 5 级") and "操作:…" in line
+    assert line.endswith("小结:这一回合补前台,下回合升 5 级") and "操作" not in line and "阵容:前台 景元" in line
+    r.episode = Episode(id=2, key=("prepare", "1-4"), screen="prepare", node="1-4", role="tactical", max_turns=4)
+    r.episode.done = [f"买商店{i % 5 + 1}号:成功,花了 3 金币" for i in range(60)]
+    r.episode.analysis = "补前台"
+    r.ledger.node("1-4").lineup = "前台 " + "、".join(["景元"] * 30)
+    r.close_episode()
+    line = r.ledger.history[-1]
+    assert len(line) <= MAX_LINE and line.endswith("判断:补前台") and "操作:…" in line
 
 
 def test_hack_replace_takes_old_mod_off(tmp_path):

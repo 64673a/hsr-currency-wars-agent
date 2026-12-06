@@ -102,19 +102,10 @@ class BattleReport:
     candidates: int = 0    # 颜色像横幅、文字没确认的次数(调检测用)
 
     def text(self) -> str:
-        parts = [summarize(self.curve)]
-        if self.deaths:
-            items = []
-            for d in self.deaths:
-                drop = f",行动值 {d['av']}→{d['after']}" if d.get("av") is not None and d.get("after") is not None else ""
-                items.append(f"第 {d['t']:.0f} 秒{drop}")
-            parts.append(f"认出阵亡横幅 {len(self.deaths)} 次(" + ";".join(items) + ")")
-        else:
-            parts.append("没认出阵亡横幅")
-        if self.events:
-            parts.append("战斗提示:" + " / ".join(self.events))
-        parts.append(f"用时 {self.seconds:.0f} 秒")
-        return ";".join(parts)
+        """给模型看的一行。阵亡直接写次数、不讲横幅;不写用时和敌方机制提示(维护者 2026-12-06,经历瘦身:
+        战斗是自动的,「打断蓄力」这类提示模型用不上,同一句还每场重复)。
+        每次阵亡的时刻、行动值变化和提示原文留在 as_dict 里(记录和网页用)。"""
+        return ";".join([summarize(self.curve), f"阵亡 {len(self.deaths)} 次" if self.deaths else "无阵亡"])
 
     def as_dict(self) -> dict:
         return {"samples": self.samples, "deaths": self.deaths, "events": self.events, "seconds": round(self.seconds, 1),
