@@ -74,6 +74,18 @@ READY_TRIES = 8
 # 点出战后最多等几秒离开备战界面:正常出战后备战画面还会残留 4~7 秒(2026-11-19 实机,见 loop 的 READY_SECONDS)
 READY_WAIT = 10.0
 READY_MAX_TRIES = 40      # 一眼约 0.3 秒,看满这么多眼也停(测试里不真睡)
+# 商店每格刷出各费用角色的概率(knowledge/rules.md 实测表,1~5 费)
+SHOP_ODDS: dict[int, dict[int, float]] = {
+    1: {1: 1.00}, 2: {1: 1.00}, 3: {1: 1.00},
+    4: {1: 0.65, 2: 0.25, 3: 0.10},
+    5: {1: 0.45, 2: 0.33, 3: 0.20, 4: 0.02},
+    6: {1: 0.30, 2: 0.40, 3: 0.25, 4: 0.05},
+    7: {1: 0.19, 2: 0.30, 3: 0.40, 4: 0.10, 5: 0.01},
+    8: {1: 0.18, 2: 0.25, 3: 0.32, 4: 0.22, 5: 0.03},
+    9: {1: 0.15, 2: 0.20, 3: 0.25, 4: 0.30, 5: 0.10},
+    10: {1: 0.05, 2: 0.10, 3: 0.20, 4: 0.40, 5: 0.25},
+}
+ROLL_LOW_ODDS = 0.10      # 事前体检:按本次刷新次数算命中率低于这个就先拦下提醒一次
 # 买卡回执只看商店这一格变空(卡还在往备战席飞),实测录像(2026-12-06 3-4,5 帧/秒):
 # 普通买卡落到备战席约 0.8 秒;凑满 3 张触发升星合成(备战席亮金光飞向目标、合成闪光散尽)约 2.4 秒。
 # 不等完就结束这一轮(或紧接着动棋盘),主循环 settle 的整屏帧差拦不住局部金光,会截到合成中途逼出 recheck
@@ -179,11 +191,15 @@ class PrepareExecutor:
         self.frame = None         # 最近一次截图
         self.counts: dict[str, int] | None = None   # 前台、后台的格子数(Runner 识别阵容时更新)
         self.deployed: str | None = None            # 「已上场/上限」,如 5/6(Runner 读 HUD 时更新)
+        self.level: int | None = None               # 当前等级(Runner 读 HUD / buy_exp 时更新;roll 事前体检与高费刹车用)
         self.node: str | None = None                # 当前节点(Runner 每步更新)
         # 少人出战由模型决定:节点 → 告诉模型「人数未达上限」时的上场人数;模型看着这个人数又发出战才确认
         self.understaffed: dict[str, str | None] = {}
         self.short_ok: str | None = None            # 已按模型的决定点了确认的节点(确认没点下去时主循环补点)
         self.roster: Callable[[], dict[str, set[int]]] | None = None   # 角色名 → 费用(Runner 给;roll 认牌、算二星)
+        self.role_traits: Callable[[], dict[str, list[str]]] | None = None   # 归一化角色名 → 羁绊列表(roll 按羁绊刹车用)
+        self.guide_roles: Callable[[], set[str]] | None = None         # 已挂攻略的最终阵容角色名(roll 缺卡刹车用)
+        self._roll_warned: tuple | None = None      # 上一次低概率提醒的 (node, pending, level):模型坚持再发一次就放行
         # 模型给编号时看到的装备栏(Runner 每轮识别时给);程序自己合成、装备后跟着改。拿武装箱、卖掉带装备的角色、
         # 用拆装扳手都会把装备拿进或放回装备栏、整栏重排,模型的编号就不对了(2026-11-21 那局 1-9 把轮滑鞋误装给了花火)
         self.bag_seen: list[str | None] | None = None
@@ -260,6 +276,8 @@ class PrepareExecutor:
         """买经验后跟上上场上限(上限 = 等级 + 财富宝钻):升了几级上限就加几。读不出等级时上场人数拿不准,
         标成过期(None),之后不用它拦上场,改成上场后核对——原来缓存一直是升级前的数,模型的上场被程序自己拦下
         (2026-11-16 实机,模型在笔记里记下了这个问题)。"""
+        if after is not None:
+            self.level = after
         if before is None or after is None:
             self.deployed = None
             return ""
@@ -479,8 +497,8 @@ class PrepareExecutor:
     def _shop_cards(self, boxes: list[TextBox]) -> list[tuple[int, str | None, int | None]]:
         """商店五张卡(名字、价格):名字认不出时重读,价格漏检时按金币图标补读,和交给模型的商店一样。"""
         cards = read_shop(boxes)
-        known = (set(self.roster()) | {"开拓者"}) if self.roster else set()
-        if self.frame is not None and known and any(n and n not in known for _, n, _ in cards):
+        known = ({_dots(n) for n in self.roster()} | {"开拓者"}) if self.roster else set()
+        if self.frame is not None and known and any(n and _dots(n) not in known for _, n, _ in cards):
             cards = reread_names(self.frame.image, cards, self.ocr, known)
         if self.frame is not None and any(n and p is None for _, n, p in cards):
             prices = read_prices(self.frame.image, self.ocr)
@@ -495,17 +513,104 @@ class PrepareExecutor:
                 self.sleep(rem)
         return 0.0
 
+    def _roll_precheck(self, *, level: int | None, pending: list[str], display: dict[str, str],
+                       norm_costs: dict[str, set[int]], have: Counter, budget: int, until: str | None,
+                       stop_traits: set[str], stop_min_cost: int | None,
+                       role_traits: dict[str, list[str]]) -> str | None:
+        """开刷前按商店概率表体检:0% 硬拦,低于 ROLL_LOW_ODDS(且没同时指定羁绊/高费刹车)先提醒一次不花钱。"""
+        if level is None or not norm_costs:
+            return None
+        lvl = max(1, min(10, level))
+        odds = SHOP_ODDS[lvl]
+        pool: Counter = Counter()
+        for cs in norm_costs.values():
+            for c in cs:
+                pool[c] += 1
+        if pending:
+            p_slots: dict[str, float] = {}
+            infos: dict[str, str] = {}
+            for k in pending:
+                cs = norm_costs.get(k)
+                if not cs:
+                    return None
+                rem = max(0, 9 - have[k]) / 9
+                p_slot = sum(odds.get(c, 0.0) / pool[c] for c in cs if pool.get(c)) * rem
+                p_slots[k] = p_slot
+                c_min = min(cs)
+                tier_pct = round(sum(odds.get(c, 0.0) for c in cs) * 100)
+                infos[k] = f"{display.get(k, k)} {c_min}费({lvl}级每格出率 {tier_pct}%)"
+            if until == "any":
+                total_slot = min(1.0, sum(p_slots.values()))
+                prob = 1.0 - (1.0 - total_slot) ** (5 * budget)
+                shown = [infos[k] for k in pending]
+            else:
+                worst = min(pending, key=lambda k: p_slots[k])
+                prob = 1.0 - (1.0 - min(1.0, p_slots[worst])) ** (5 * budget)
+                shown = [infos[worst]]
+            if prob <= 0.0:
+                return f"本级刷不出目标({';'.join(shown)}),先没刷新(没花金币)"
+            if prob < ROLL_LOW_ODDS and not stop_traits and stop_min_cost is None:
+                key = (self.node, tuple(sorted(pending)), lvl)
+                if self._roll_warned != key:
+                    self._roll_warned = key
+                    return (f"目标命中率很低({';'.join(shown)},按最多刷新 {budget} 次算约 {prob * 100:.0f}%);"
+                            "先没刷新(没花金币),仍要刷请再发一次")
+                self._roll_warned = None
+            return None
+        if stop_traits and role_traits:
+            cands = [k for k, ts in role_traits.items() if have[k] == 0 and any(t in stop_traits for t in ts)]
+            if cands and all(sum(odds.get(c, 0.0) for c in norm_costs.get(k, ())) == 0.0
+                             for k in cands if k in norm_costs):
+                return f"羁绊({'/'.join(sorted(stop_traits))})未拥有的角色在 {lvl} 级出率都是 0%,先没刷新(没花金币)"
+        return None
+
+    @staticmethod
+    def _roll_brakes(cards: list[tuple[int, str | None, int | None]], *, norm_targets: dict,
+                     have: Counter, norm_costs: dict[str, set[int]], role_traits: dict[str, list[str]],
+                     guide_missing: set[str], stop_traits: set[str], min_cost: int) -> list[str]:
+        """刷新后的新商店检查值得停下来交给模型看一眼的卡(只停不买)。"""
+        hits: list[str] = []
+        seen: set[str] = set()
+        for _, name, price in cards:
+            if not name:
+                continue
+            k = _dots(name)
+            if k in norm_targets or k in seen:
+                continue
+            reasons: list[str] = []
+            if have[k] % 3 == 2:
+                reasons.append(f"再买1张升{2 if have[k] < 6 else 3}星")
+            cs = norm_costs.get(k)
+            cost = min(cs) if cs else (price if price is not None and price <= 5 else None)
+            if cost is not None and cost >= min_cost:
+                reasons.append(f"{cost}费")
+            if k in guide_missing and have[k] == 0:
+                reasons.append("攻略最终阵容缺卡")
+            if stop_traits and have[k] == 0:
+                matched = [t for t in role_traits.get(k, ()) if t in stop_traits]
+                if matched:
+                    reasons.append("/".join(matched))
+            if reasons:
+                seen.add(k)
+                hits.append(f"{name}({'、'.join(reasons)})")
+        return hits
+
     def _roll(self, out: PrepareResult, a: Action, boxes: list[TextBox],
               board: list[Slot] | None, *, copies: Counter | None = None,
               wait_until: float = 0.0) -> tuple[str, list[TextBox]]:
         """D 牌(维护者 2026-11-18 要求:极端时要刷十几二十次,一次刷新一轮决策不合理):反复「买下商店里的目标 → 刷新」,
-        目标达成、到刷新上限、再花钱就低于保底金币、买不进、刷新没生效都会停。场上 + 备战席已有的按一星的量算
+        目标达成、刷出值得停的卡(差 1 张升星 / 7 级及以下 4 费+、8 级及以上 5 费 / 攻略缺卡 / 指定羁绊新卡)、
+        到刷新上限、再花钱就低于保底金币、买不进、刷新没生效都会停。场上 + 备战席已有的按一星的量算
         (二星 3 张、三星 9 张),商店里按价格判断出的二星卡算 3 张。"""
         text = action_text(a)
         costs = self.roster() if self.roster else {}
-        targets, notes = roll_targets(a.targets or [], costs)
+        norm_costs = {_dots(n): cs for n, cs in costs.items()}
+        role_traits = {_dots(n): list(ts) for n, ts in (self.role_traits() if self.role_traits else {}).items()}
+        guide_missing = {_dots(n) for n in (self.guide_roles() if self.guide_roles else set())}
+        stop_traits = set(a.stop_traits or [])
+        targets, notes = roll_targets(a.targets or [], costs) if a.targets else ({}, [])
         head = f"{text}:" + "".join(f"{n};" for n in notes)
-        if not targets:
+        if not targets and not stop_traits and a.stop_min_cost is None:
             self._wait_buy(wait_until)
             return head + "没有可找的目标", boxes
         # 按眼前这一帧判断商店开没开:前面做过装备、合成或关过开拓商店,手里那一帧可能已经旧了
@@ -514,31 +619,45 @@ class PrepareExecutor:
         if not self.shop:
             self._wait_buy(wait_until)
             return f"{head}商店没有打开", boxes
-        have: Counter = Counter(copies) if copies is not None else Counter()
-        if copies is None:
+        norm_targets = {_dots(n): t for n, t in targets.items()}
+        display = {_dots(n): n for n in targets}
+        have: Counter = Counter()
+        if copies is not None:
+            for n, c in copies.items():
+                have[_dots(n)] += c
+        else:
             for slot in board or []:
                 if slot.name:
-                    have[slot.name] += 3 ** (max(slot.stars, 1) - 1)
+                    have[_dots(slot.name)] += 3 ** (max(slot.stars, 1) - 1)
         bought: Counter = Counter()
 
-        def done(name: str) -> bool:
-            t = targets[name]
-            return bought[name] >= t.count if t.count else have[name] >= 3 ** (t.stars - 1)
+        def done(k: str) -> bool:
+            t = norm_targets[k]
+            return bought[k] >= t.count if t.count else have[k] >= 3 ** (t.stars - 1)
 
         def finished() -> bool:
-            states = [done(n) for n in targets]
+            if not norm_targets:
+                return False
+            states = [done(k) for k in norm_targets]
             return any(states) if a.until == "any" else all(states)
 
         keep = a.keep_gold or 0
         limit = min(a.max_refresh or ROLL_REFRESHES, ROLL_MAX)
+        level = self.level if self.level is not None else self._level()
+        min_cost = a.stop_min_cost if a.stop_min_cost is not None else (4 if level is not None and level <= 7 else 5)
         gold = self._gold()
         refreshes = spent = 0
+        refreshed = False
         reason = ""
         while not reason:
-            for slot, name, price in self._shop_cards(boxes):
+            cards = self._shop_cards(boxes)
+            for slot, name, price in cards:
                 if finished():
                     break
-                if name not in targets or done(name):
+                if not name:
+                    continue
+                k = _dots(name)
+                if k not in norm_targets or done(k):
                     continue
                 if gold is not None and price is not None and gold - price < keep:
                     reason = f"买{name}要 {price} 金,买了就低于保底 {keep} 金"
@@ -547,10 +666,11 @@ class PrepareExecutor:
                 if why:
                     reason = f"{name}{why}"
                     break
-                added = 3 if two_star(name, price, costs) else 1
-                merged = _triggers_star_up(have[name], added)
-                bought[name] += 1
-                have[name] += added
+                added = 3 if two_star(name, price, norm_costs) else 1
+                merged = _triggers_star_up(have[k], added)
+                bought[k] += 1
+                display.setdefault(k, name)
+                have[k] += added
                 wait_until = max(wait_until, self.clock() + (STAR_UP_WAIT if merged else BUY_LAND_WAIT))
                 spent += price or 0
                 now = self._gold()
@@ -560,6 +680,14 @@ class PrepareExecutor:
             if finished():
                 reason = "目标达成"
                 break
+            # 刷中智能刹车只在刷新后的新商店触发(当前商店模型已看过,避免不买再续 roll 死循环)
+            if refreshed:
+                hits = self._roll_brakes(self._shop_cards(boxes), norm_targets=norm_targets, have=have,
+                                         norm_costs=norm_costs, role_traits=role_traits,
+                                         guide_missing=guide_missing, stop_traits=stop_traits, min_cost=min_cost)
+                if hits:
+                    reason = "刷出值得看的卡(" + "、".join(hits) + "),停下来给你看"
+                    break
             if refreshes >= limit:
                 reason = f"刷新到了 {limit} 次的上限"
                 break
@@ -569,6 +697,16 @@ class PrepareExecutor:
             if gold is not None and gold - cost < keep:
                 reason = f"再刷新(要 {cost} 金)就低于保底 {keep} 金"
                 break
+            # 首次刷新前做概率体检(当前商店能买的目标已经先买完了,不会误拦公司严选 4 费店)
+            if not refreshed:
+                budget = limit if (gold is None or cost <= 0) else max(1, min(limit, (gold - keep) // cost))
+                pending = [k for k in norm_targets if not done(k)]
+                warn = self._roll_precheck(level=level, pending=pending, display=display, norm_costs=norm_costs,
+                                           have=have, budget=budget, until=a.until, stop_traits=stop_traits,
+                                           stop_min_cost=a.stop_min_cost, role_traits=role_traits)
+                if warn:
+                    reason = warn
+                    break
             before = read_shop(boxes)
             button = find(boxes, "刷新$", region=REFRESH_REGION)
             if button is not None:
@@ -586,14 +724,17 @@ class PrepareExecutor:
                 reason = "刷新没有生效" + (f"(界面提示「{hint.text}」)" if hint is not None else "(可能金币不够)")
                 break
             refreshes += 1
+            refreshed = True
             spent += cost
             gold = now if now is not None else (gold - cost if gold is not None else None)
         self._wait_buy(wait_until)
-        got = "、".join(f"{n}×{c}" for n, c in bought.items()) or "没买到目标"
-        status = "、".join(f"{n} 买了 {bought[n]}/{t.count} 张" if t.count else f"{n} 现有一星的量 {have[n]} 张"
-                          for n, t in targets.items())
+        got = "、".join(f"{display.get(k, k)}×{c}" for k, c in bought.items()) or "没买到目标"
+        status = "、".join(f"{display.get(k, k)} 买了 {bought[k]}/{t.count} 张" if t.count
+                           else f"{display.get(k, k)} 现有一星的量 {have[k]} 张"
+                           for k, t in norm_targets.items())
+        tail = f";{status}" if status else ""
         return (f"{head}刷新 {refreshes} 次,花了 {spent} 金,买到 {got};停下:{reason};"
-                f"现在金币 {gold if gold is not None else '读不出'};{status}"), boxes
+                f"现在金币 {gold if gold is not None else '读不出'}{tail}"), boxes
 
     def _drag_slot(self, out: PrepareResult, src: tuple[str, int], dst: tuple[str, int],
                    boxes: list[TextBox] | None) -> tuple[str | None, list[TextBox] | None]:
@@ -653,7 +794,7 @@ class PrepareExecutor:
                     n = 3 ** (max(s.stars, 1) - 1)
                     slot_copies[(s.zone, s.index)] = n
                     if s.name:
-                        copies[s.name] += n
+                        copies[_dots(s.name)] += n
         decision_shop = self.shop_now(boxes)
         given = boxes             # 模型决策时的那一帧;执行中还拿着它的话,说明画面已经旧了
         pending = [a.model_copy() for a in actions]
@@ -701,9 +842,10 @@ class PrepareExecutor:
                         continue
                     costs = self.roster() if self.roster else {}
                     added = 3 if two_star(name, price, costs) else 1
-                    if _triggers_star_up(copies[name], added):
+                    k = _dots(name)
+                    if _triggers_star_up(copies[k], added):
                         star_up_until = max(star_up_until, self.clock() + STAR_UP_WAIT)
-                    copies[name] += added
+                    copies[k] += added
                     if occupied is not None:
                         free = [i for i in range(9) if ("bench", i) not in occupied]
                         if free:
@@ -822,8 +964,9 @@ class PrepareExecutor:
                             sold_n = slot_copies.pop(src, 1)
                             if gone:
                                 out.sold.append(gone)
-                                if copies[gone]:
-                                    copies[gone] = max(0, copies[gone] - sold_n)
+                                k = _dots(gone)
+                                if copies[k]:
+                                    copies[k] = max(0, copies[k] - sold_n)
                         if a.zone != "bench" and self.deployed:
                             self.deployed = shift(self.deployed, -1)
                         out.results.append(text)

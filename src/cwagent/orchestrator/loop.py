@@ -360,6 +360,8 @@ class Runner:
                                        open_crystals=self._open_crystals_on_request,
                                        on_shop_closed=self._on_shop_closed)
         self.prepare.roster = self._role_costs
+        self.prepare.role_traits = lambda: self._role_facts().traits_of
+        self.prepare.guide_roles = lambda: (self._guide.final_names if self._guide is not None else set())
         self.prepare.garden_tiers = lambda names: self._role_facts().tiers(GARDEN, names)
         self._chimeras: dict[str, tuple[str, str]] = {}        # 这局读过详情的奇美拉:名字 →(效果, 连携效果)
         self.guides = guides
@@ -893,6 +895,8 @@ class Runner:
         except Exception as e:  # noqa: BLE001 - 局面要点算错不影响模型照常决策
             self.log(f"局面要点出错:{type(e).__name__}: {e}")
         self._last_hud = hud
+        if hud.level is not None:
+            self.prepare.level = hud.level
         if node and not self.ledger.node(node).start:
             self.ledger.node(node).start = hud.text().replace(f"节点 {node},", "")
         return "\n".join(lines), state, names

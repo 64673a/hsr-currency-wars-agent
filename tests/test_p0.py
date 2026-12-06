@@ -511,6 +511,20 @@ def test_situation_facts():
         "再上 1 人就激活:千星商会(要 3 星)", "另有 1 个离激活差 2 人以上,没列"]
     assert situation.at_ready(gpt_1_7_board(), hud) == "出战时前台 1/4,场上 5 人其中 2 星及以上 0 个,剩 56 金币(其中 6 不产生利息)"
 
+    # 差 1 人开下一档的激活羁绊:附上场上还没有的可补位角色和费用(按费用升序)
+    cand_facts = situation.RoleFacts(
+        traits_of={"云璃": ["反击"], "符玄": ["反击"], "万敌": ["反击"], "刃": ["反击"], "克拉拉": ["反击"]},
+        costs={"云璃": {2}, "符玄": {3}, "万敌": {2}, "刃": {4}, "克拉拉": {5}},
+        display={"云璃": "云璃", "符玄": "符玄", "万敌": "万敌", "刃": "刃", "克拉拉": "克拉拉"},
+        layers={"反击": [2, 4, 6]},
+    )
+    counter_board = [Slot("front", 0, 0.4, 0.4, name="云璃", score=0.9, stars=2),
+                     Slot("front", 1, 0.5, 0.4, name="万敌", score=0.9, stars=1),
+                     Slot("back", 0, 0.4, 0.6, name="符玄", score=0.9, stars=1)]
+    assert situation.traits(counter_board, cand_facts) == [
+        "反击 3 人(档位 2*,4,6),下一档差 1 人(可补:刃 4费、克拉拉 5费)"
+    ]
+
 
 def test_combo_tiles_named_with_who_stands_there():
     """连击 2 档起前台最左一格是连击地格,4 档起后台最左再一块(2026-11-20 那局知更鸟站在地格上,模型不知道)。"""

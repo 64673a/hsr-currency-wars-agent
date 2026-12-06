@@ -81,16 +81,17 @@ def reread_names(image: Image.Image, cards: list[tuple[int, str | None, int | No
     把这张卡的名字条单独裁出来放大、只识别不检测再读一遍;读出已知角色才换上,否则照旧(重读也可能读错,
     「爻光」重读成「交光」,所以本来认得的名字不重读)。"""
     W, H = image.size
+    known_dots = {re.sub(r"[·•・]", "·", k) for k in known}
     out = []
     for i, name, price in cards:
-        if name is None or name in known:
+        if name is None or re.sub(r"[·•・]", "·", name) in known_dots:
             out.append((i, name, price))
             continue
         cx = SHOP_X[i - 1]
         crop = image.crop((int((cx - 0.064) * W), int(SHOP_NAME_Y[0] * H), int((cx + 0.03) * W), int(SHOP_NAME_Y[1] * H)))
         crop = crop.resize((crop.width * 2, crop.height * 2), Image.LANCZOS)
         again, _ = _split(re.sub(r"\s+", "", ocr.line(crop, min_score=0.5)))
-        out.append((i, again if again in known else name, price))
+        out.append((i, again if re.sub(r"[·•・]", "·", again) in known_dots else name, price))
     return out
 
 

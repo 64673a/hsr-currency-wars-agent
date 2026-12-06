@@ -28,6 +28,8 @@ class RoleFacts:
     """角色 → 羁绊,羁绊 → 各档人数,星徽 → 羁绊。从知识库读一次。"""
 
     traits_of: dict[str, list[str]] = field(default_factory=dict)
+    costs: dict[str, set[int]] = field(default_factory=dict)   # 角色键 → 费用(供补位候选显示几费)
+    display: dict[str, str] = field(default_factory=dict)      # 角色键 → 展示名
     layers: dict[str, list[int]] = field(default_factory=dict)
     star_req: dict[str, int] = field(default_factory=dict)   # 只数这个星级及以上的人(千星商会:每上场 1 位 3 星激活 1 级)
     exact: set[str] = field(default_factory=set)              # 人数恰好等于某档才激活(少女乐队:恰好 1 或 4 人)
@@ -38,6 +40,17 @@ class RoleFacts:
         count = len({_key(n) for n in names if n and trait in self.traits_of.get(_key(n), [])})
         return {c for c in self.layers.get(trait, []) if count >= c}
 
+    def candidates(self, trait: str, exclude: set[str]) -> list[tuple[str, int]]:
+        """某羁绊里还没上场的角色及其最低费用,按费用升序排(供「下一档差 1 人」列可补位候选)。"""
+        out = []
+        for k, ts in self.traits_of.items():
+            if trait not in ts or k in exclude:
+                continue
+            cs = self.costs.get(k)
+            if cs:
+                out.append((self.display.get(k, k), min(cs)))
+        return sorted(out, key=lambda item: (item[1], item[0]))
+
     @classmethod
     def load(cls, db: Path) -> "RoleFacts":
         out = cls()
@@ -46,7 +59,12 @@ class RoleFacts:
         con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
         try:
             for name, summary in con.execute("SELECT name, summary FROM roles"):
-                out.traits_of[_key(name)] = list(json.loads(summary).get("traits") or [])
+                info = json.loads(summary)
+                k = _key(name)
+                out.traits_of[k] = list(info.get("traits") or [])
+                out.display[k] = name
+                if info.get("cost"):
+                    out.costs.setdefault(k, set()).add(int(info["cost"]))
             for name, data in con.execute("SELECT name, data FROM traits"):
                 d = json.loads(data)
                 counts = sorted({int(l["count"]) for l in d.get("layers") or [] if l.get("count")})
@@ -201,6 +219,7 @@ def traits(board: list, facts: RoleFacts, equipped: dict[str, list[str]] | None 
     原来每个只有 1 人的羁绊都写一遍档位,羁绊行占回合内返回文字的 11%)。
     """
     count, heads, via = _field_counts(board, facts, equipped)
+    on_field = {_key(s.name) for s in board if s.zone in ("front", "back") and s.name}
     lines, near, far = [], [], 0
     for t, h in sorted(heads.items(), key=lambda kv: (-count[kv[0]], kv[0])):
         c = count[t]
@@ -223,7 +242,13 @@ def traits(board: list, facts: RoleFacts, equipped: dict[str, list[str]] | None 
             text += ",人数恰好等于某档才激活"
         else:
             nxt = next((l for l in layers if l > c), None)
-            text += f",下一档差 {nxt - c} 人" if nxt else ""
+            if nxt:
+                text += f",下一档差 {nxt - c} 人"
+                if nxt - c == 1 and t not in facts.star_req:
+                    cands = facts.candidates(t, on_field)
+                    if cands:
+                        shown = "、".join(f"{n} {cost}费" for n, cost in cands[:6])
+                        text += f"(可补:{shown}{'等' if len(cands) > 6 else ''})"
         lines.append(text)
     if near:
         lines.append("再上 1 人就激活:" + "、".join(near))
