@@ -217,6 +217,48 @@ def test_ready_with_full_seats_is_unchanged():
     assert r.ready_image is not None          # 只发 ready 也截出战前的画面,出战时的阵容按它认
 
 
+class StuckGame(Game):
+    """点了出战也开不了战:左上角一直是「备战阶段」。bench_full 时棋盘中间挂着「备战席已满」(2026-12-06 外部用户那局 3-7)。"""
+
+    def __init__(self, *, bench_full: bool):
+        super().__init__(seats_full=True)
+        self.bench_full = bench_full
+
+    def click(self, x, y):
+        self.clicks.append((round(x, 3), round(y, 3)))
+
+    def ocr(self, image, *a, **k):
+        out = [box("备战阶段", 0.245, 0.043), box("前台区域", 0.507, 0.292), box("出战", 0.947, 0.694),
+               box("商店", 0.845, 0.909)]
+        if self.bench_full:
+            out.append(box("备战席已满，请出售角色或提升等级", 0.509, 0.494))
+        return out
+
+
+def test_ready_blocked_by_full_bench_is_reported():
+    """备战席满了、多出来的角色暂放在出战按钮左边时点出战不会开战:原来照样报「出战」,模型以为是多阶段备战(issue #3)。"""
+    game = StuckGame(bench_full=True)
+    r = executor(game).run([Action(type="ready")], [box("商店", 0.845, 0.909)], None)
+    assert not r.ready and r.observe and "备战席已满" in r.results[-1] and "出售" in r.results[-1]
+    assert game.clicks.count((0.946, 0.694)) == 1
+
+
+def test_ready_that_never_leaves_prepare_is_reported():
+    game = StuckGame(bench_full=False)
+    r = executor(game).run([Action(type="ready")], [box("商店", 0.845, 0.909)], None)
+    assert not r.ready and r.observe and r.results[-1].startswith("出战:没有出战") and "备战席已满" not in r.results[-1]
+
+
+def test_bench_full_hint_in_prepare_observation(tmp_path):
+    sim = Sim({"full": [("备战阶段", 0.245, 0.043), ("2-5", 0.244, 0.071), ("前台区域", 0.507, 0.292),
+                        ("备战席已满，请出售角色或提升等级", 0.509, 0.494), ("出战", 0.947, 0.694),
+                        ("商店", 0.845, 0.909)]}, "full", lambda s, a: None)
+    runner = runner_for(sim, tmp_path)
+    frame = sim.grab()
+    hints, _ = runner._hints("prepare", frame, FakeOcr(sim)(frame.image), {}, True)
+    assert "备战席已满" in hints and "出战" in hints
+
+
 def test_buy_exp_raises_deploy_cap():
     """买经验升级后上场上限跟着加,不再用升级前的数拦上场。"""
     game = Game(seats_full=True, level=5)

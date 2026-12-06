@@ -49,6 +49,13 @@ ITEM_PREFIX = "道具"      # 备战席里带「开启」的武装箱等道具(l
 REFUSED = "不可调整|无法上阵|无法移动"   # 拖动被游戏拒绝时界面中间的提示(2026-11-15 实机:「当前情况下不可调整」)
 BEHIND_SHOP = {"选择主角", "出战"}   # 右下的按钮,商店展开时被挡住(2026-11-16 外部 agent 实测:点了没反应)
 UNDERSTAFFED = "人数未达上限"    # 出战时的「可出战角色人数未达上限,是否确认出战?」(实机文字在 0.498, 0.473)
+# 备战席满了以后再得到的角色暂放在「出战」按钮左边,棋盘中间挂着红色提示「备战席已满,请出售角色或提升等级」
+# (2026-12-06 外部用户那局 3-7:在 0.509, 0.494),这时点出战不会开始战斗。原来程序照样报「出战」,
+# 模型以为是「多阶段备战」,又卖了几轮人才出战;另一局卡了三次出战后对局被暂停(issue #3)
+BENCH_FULL = "备战席已满"
+NOT_STARTED_FULL = ("没有出战:游戏提示「备战席已满」,多出来的角色暂放在「出战」按钮左边,这时点出战不会开始战斗。"
+                    "先出售角色或把角色上场,腾出备战席(暂放的角色会自己进备战席),再发 ready")
+NOT_STARTED = "没有出战:点了「出战」以后还停在备战界面,以截图为准(看看有没有提示或弹窗)"
 # 读不到按钮(弹出动画没放完)时点的位置:S2 实机 2026-11-14 到 11-24 共 16 次都在这里。原来用 trail-cli 的
 # (0.43, 0.572)、(0.57, 0.572),是 S1 的位置,点不到按钮:2026-11-24 那局 2-1 取消没点上,框还在
 UNDERSTAFFED_CANCEL = (0.401, 0.621)
@@ -64,6 +71,9 @@ SELL_TRIES = 8
 EQUIP_TRIES = 12
 REFRESH_TRIES = 12
 READY_TRIES = 8
+# 点出战后最多等几秒离开备战界面:正常出战后备战画面还会残留 4~7 秒(2026-11-19 实机,见 loop 的 READY_SECONDS)
+READY_WAIT = 10.0
+READY_MAX_TRIES = 40      # 一眼约 0.3 秒,看满这么多眼也停(测试里不真睡)
 STILL = 3.0      # 两眼之间画面平均差低于这个算静止(和等画面静止的标准一样)
 PREP_BANNER = (0.0, 0.0, 0.45, 0.12)   # 左上角「备战阶段」
 # 拖完把指针停到客户区左上角(M7A v2026.11.20 的 POINTER_REST,1920x1080 下 12 像素处,离屏幕角很远,不会触发急停):
@@ -254,20 +264,24 @@ class PrepareExecutor:
         seen, hit = self._until(lambda b: classify(b) in POPUPS, tries=tries)
         return seen, (classify(seen) if hit else None)
 
-    def _wait_ready(self) -> list[TextBox]:
+    def _wait_ready(self) -> tuple[list[TextBox] | None, bool]:
         """点了出战以后:弹出「人数未达上限」或别的弹窗,或者左上角的「备战阶段」连续两眼都不见了(进了战斗或别的界面)就返回。
-        原来固定等 1 秒再等画面静止;弹窗出来时背景变暗,只看一眼「备战阶段」没了不算数。"""
-        gone = 0
-
-        def done(boxes) -> bool:
-            nonlocal gone
+        原来固定等 1 秒再等画面静止;弹窗出来时背景变暗,只看一眼「备战阶段」没了不算数。
+        返回(最后一眼的文字, 是否等到了)。正常出战后备战画面还会残留几秒,所以按时间等满 READY_WAIT 才算没出战;
+        挂着「备战席已满」时一定开不了战,看满 READY_TRIES 眼就停。"""
+        boxes, gone = None, 0
+        deadline = time.monotonic() + READY_WAIT
+        for n in range(READY_MAX_TRIES):
+            self.sleep(POLL)
+            boxes = self._glance()
             if find(boxes, UNDERSTAFFED) is not None or classify(boxes) in POPUPS:
-                return True
+                return boxes, True
             gone = gone + 1 if find(boxes, "备战阶段", region=PREP_BANNER) is None else 0
-            return gone >= 2
-
-        boxes, _ = self._until(done, tries=READY_TRIES)
-        return boxes
+            if gone >= 2:
+                return boxes, True
+            if n + 1 >= READY_TRIES and (find(boxes, BENCH_FULL) is not None or time.monotonic() >= deadline):
+                break
+        return boxes, False
 
     def answer_understaffed(self, out: PrepareResult, boxes: list[TextBox]) -> str | None:
         """点出战后弹出「可出战角色人数未达上限,是否确认出战?」时怎么答(设计文档第 9 节)。少不少人出战由模型决定:
@@ -422,7 +436,11 @@ class PrepareExecutor:
             if shop_state(boxes) is not False:
                 if name:
                     changed = read_shop(boxes)[slot - 1][1] != name
-                    return (None if changed else "买不进,可能金币不够或备战席满了"), boxes
+                    if changed:
+                        return None, boxes
+                    if find(boxes, BENCH_FULL) is not None:
+                        return "买不进:备战席满了(游戏提示「备战席已满」),先出售或上场腾出位置", boxes
+                    return "买不进,可能金币不够或备战席满了", boxes
                 if paid is False:
                     return "这一格没认出角色,点了以后金币没变,没买到", boxes
                 return None, boxes                     # 认不出名字时按金币核对,金币也读不出就不下结论
@@ -814,7 +832,7 @@ class PrepareExecutor:
                     # ready 和上场一起发时,写进去的是回合开头的站位)
                     out.ready_image = self._grab().image
                     self._click(out, *READY_BUTTON)
-                    shown = self._wait_ready()
+                    shown, left = self._wait_ready()
                     if shown is not None and classify(shown) in POPUPS:
                         popped = classify(shown)
                         out.results.append(f"{text}:没有出战。" + POPUP_STOP.format(name=popup_name(popped)))
@@ -823,6 +841,10 @@ class PrepareExecutor:
                     blocked = self.answer_understaffed(out, shown)
                     if blocked:
                         out.results.append(f"{text}:{blocked}")
+                        out.observe = True
+                        break
+                    if not left and shown is not None and classify(shown) == "prepare":
+                        out.results.append(f"{text}:" + (NOT_STARTED_FULL if find(shown, BENCH_FULL) else NOT_STARTED))
                         out.observe = True
                         break
                     out.results.append(text)

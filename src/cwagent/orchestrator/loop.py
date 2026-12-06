@@ -65,6 +65,7 @@ from ..vision import garden as chimeras
 from . import situation
 from .pending import PendingDecision
 from .prepare import (
+    BENCH_FULL,
     GARDEN,
     REST,
     READY_DEFERRED,
@@ -1588,6 +1589,9 @@ class Runner:
             if full and full[0] == self._node:
                 hints += (f"\n- 晶矿还剩 {full[1]} 个没开:备战席满了,晶矿里的角色放不下。出售或上场角色腾出备战席后,"
                           "可以用 open_crystals 再开;出战前程序也会再开一次。")
+            if find(boxes, BENCH_FULL):
+                hints += ("\n- 界面提示「备战席已满」:多出来的角色暂放在「出战」按钮左边,这时点出战不会开始战斗。"
+                          "先出售角色或把角色上场腾出备战席,暂放的角色会自己进备战席。")
             if find(boxes, SPOTLIGHT_BUTTON):
                 hints += ("\n- 右下角有「选择主角」:这个首领节点的主角光环还没选,选完才能出战。"
                           "要选时 click_text「选择主角」进入(会先收起商店)。")

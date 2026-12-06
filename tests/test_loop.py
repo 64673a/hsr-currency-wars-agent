@@ -256,14 +256,17 @@ def test_ready_transition_ignores_residual_prepare_screen(tmp_path, monkeypatch)
         "prepare": [("备战阶段", 0.24, 0.04), ("2-7", 0.24, 0.07),
                     ("商店", 0.845, 0.909), ("出战", 0.946, 0.694)],
         "battle": [("总伤害", 0.96, 0.09), ("2-7 0%", 0.38, 0.025)],
+        "fade": [],
     }
-    sim = Sim(pages, "prepare", lambda *_: None)
+    # 点出战后「备战阶段」先不见(出战过场),之后又读回残留的备战画面
+    sim = Sim(pages, "prepare", lambda s, a: "fade" if a == ("click", 0.946, 0.694) else None)
     brain = FakeBrain({})
     ocr = FakeOcr(sim)
     runner = Runner(sim, brain, Trace(tmp_path / "run"), ocr=ocr, log=lambda _: None, settle=False)
     runner._node = "2-7"
     runner._finish_prepare({"step": 1}, [Action(type="ready")], ocr(sim.grab().image), set(), "prepare")
-    assert sim.actions == [("click", 0.946, 0.694)]
+    assert sim.actions == [("click", 0.946, 0.694)] and runner._ready_at
+    sim.state = "prepare"
     assert runner.step(2) == "prepare"
     assert sim.actions == [("click", 0.946, 0.694)] and not brain.calls
     monkeypatch.setattr(runner, "watch_battle", lambda *_: "battle")
@@ -277,8 +280,9 @@ def test_ready_facts_use_the_board_seen_right_before_ready(tmp_path):
     from cwagent.vision.board import Slot
     from cwagent.vision.hud import Hud
 
-    pages = {"prepare": [("备战阶段", 0.24, 0.04), ("1-1", 0.24, 0.07), ("商店", 0.845, 0.909), ("出战", 0.946, 0.694)]}
-    sim = Sim(pages, "prepare", lambda *_: None)
+    pages = {"prepare": [("备战阶段", 0.24, 0.04), ("1-1", 0.24, 0.07), ("商店", 0.845, 0.909), ("出战", 0.946, 0.694)],
+             "fade": []}
+    sim = Sim(pages, "prepare", lambda s, a: "fade" if a == ("click", 0.946, 0.694) else None)
     ocr = FakeOcr(sim)
     runner = Runner(sim, FakeBrain({}), Trace(tmp_path / "run"), ocr=ocr, log=lambda _: None, settle=False)
     runner._node = "1-1"
