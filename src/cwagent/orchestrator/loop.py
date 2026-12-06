@@ -44,7 +44,7 @@ from ..vision.cards import FIXED_UNITS
 from ..vision.supply import describe as describe_supply
 from ..vision.supply import read_supply
 from ..vision.supply import required as supply_required
-from ..vision.shop import format_shop, read_prices, read_shop, reread_names, shop_state, trial_slots, two_star
+from ..vision.shop import format_shop, free_refreshes, read_prices, read_shop, reread_names, shop_state, trial_slots, two_star
 from ..vision.annotate import annotate, legend, save_image
 from ..llm.base import ImageInput
 from . import difficulty as difficulty_select
@@ -396,6 +396,7 @@ class Runner:
         self._ready_at = 0.0                                   # 上一次点出战的时间(之后的过场不问模型)
         self._opens: dict[str, int] = {}                       # 每个节点开过几次备战回合
         self._hud_seen: tuple[str | None, int | None] = (None, None)   # (节点, 生命值):商店收起时读到的
+        self._free_refresh: tuple[str | None, int | None] = (None, None)  # (节点, 免费刷新次数):商店展开时读到的(跨节点保留)
         self._details: dict[str, int] = {}                     # 每个节点点开看过几张认不出的卡
         self._costs: dict[str, set[int]] | None = None         # 角色名 → 费用(星神★阿哈有 4、5、7 费三个版本)
         self._rail: dict[str, int] = {}                        # 每个节点在开拓商店界面停了几步
@@ -806,8 +807,19 @@ class Runner:
             lines[0] += f",{self.insurance_text()}"
         names: list[str] = []
         shop = self.prepare.shop_now(boxes)
+        free_refresh: int | None = None
+        free_refresh_stale = False
         cards: list = []
         if shop:
+            free = free_refreshes(boxes)
+            if free is not None:
+                self._free_refresh = (node, free)
+                free_refresh = free
+            else:
+                seen_node, seen_free = self._free_refresh
+                if seen_free is not None:
+                    free_refresh = seen_free
+                    free_refresh_stale = seen_node != node
             cards = read_shop(boxes)
             known = set(self._role_costs()) | {"开拓者"}
             if known and any(name and name not in known for _, name, _ in cards):
@@ -828,6 +840,13 @@ class Runner:
             self._note_roster({name: i in trial for i, name, _ in cards if name})
             lines.append("商店(从左到右;「2星」是价格为费用 3 倍的二星卡;[试用] 是账号里没有、给的试用版):"
                          + format_shop(cards, self._role_costs(), trial))
+        else:
+            seen_node, seen_free = self._free_refresh
+            if seen_free is not None and seen_free > 0:
+                free_refresh = seen_free
+                free_refresh_stale = seen_node != node
+        if free_refresh is not None and free_refresh > 0:
+            state["free_refreshes"] = free_refresh
         before, self._board = self._board, None
         if self.portraits is not None:
             if shop:
@@ -888,7 +907,8 @@ class Runner:
             two = {slot for slot, name, price in cards if name and two_star(name, price, costs)}
             facts = situation.render(board=self._board, hud=hud, shop=cards, two_star=two, facts=self._role_facts(),
                                      front_slots=(self.prepare.counts or {}).get("front", 4),
-                                     trial=self._trial, equipped=self.ledger.equipped)
+                                     trial=self._trial, equipped=self.ledger.equipped,
+                                     free_refresh=free_refresh, free_refresh_stale=free_refresh_stale)
             if facts:
                 lines.append(facts)
         except Exception as e:  # noqa: BLE001 - 局面要点算错不影响模型照常决策
@@ -1916,6 +1936,8 @@ class Runner:
         self._marks = []
         ep = self.episode
         result = self.prepare.run(actions, boxes, self._board, final=ep is not None and ep.turns >= ep.max_turns)
+        if any(a.type in ("refresh", "roll") for a in actions) and not self.prepare.shop:
+            self._free_refresh = (None, None)
         self._action_times += result.timings
         if (ep is not None and result.observe and not result.ready and ep.turns >= ep.max_turns
                 and ep.grace < GRACE_TURNS):

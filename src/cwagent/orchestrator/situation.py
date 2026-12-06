@@ -97,22 +97,28 @@ def _deployed(text: str | None) -> tuple[int, int] | None:
     return (int(m.group(1)), int(m.group(2))) if m else None
 
 
-def economy(gold: int | None, exp: str | None) -> str:
-    """利息、闲置金币、升级还差几次经验。"""
-    if gold is None:
-        return ""
-    parts = [f"金币 {gold}:下个节点利息 {min(gold // INTEREST_STEP, INTEREST_CAP)}"]
-    if gold > INTEREST_STEP * INTEREST_CAP:
-        parts.append(f"超过 {INTEREST_STEP * INTEREST_CAP} 的 {gold - INTEREST_STEP * INTEREST_CAP} 金币不产生利息")
-    else:
-        to_next = INTEREST_STEP - gold % INTEREST_STEP
-        if gold // INTEREST_STEP < INTEREST_CAP:
-            parts.append(f"再攒 {to_next} 金币利息 +1")
-    m = re.fullmatch(r"(\d+)/(\d+)", exp or "")
-    if m and int(m.group(2)) > int(m.group(1)):
-        need = int(m.group(2)) - int(m.group(1))
-        times = math.ceil(need / EXP_PER_BUY)
-        parts.append(f"升下一级还差 {need} 经验(买 {times} 次,{times * EXP_PER_BUY} 金币)")
+def economy(gold: int | None, exp: str | None, *, free_refresh: int | None = None,
+            free_refresh_stale: bool = False) -> str:
+    """利息、闲置金币、升级还差几次经验,以及剩余免费刷新次数(可跨节点保留)。"""
+    parts = []
+    if gold is not None:
+        parts.append(f"金币 {gold}:下个节点利息 {min(gold // INTEREST_STEP, INTEREST_CAP)}")
+        if gold > INTEREST_STEP * INTEREST_CAP:
+            parts.append(f"超过 {INTEREST_STEP * INTEREST_CAP} 的 {gold - INTEREST_STEP * INTEREST_CAP} 金币不产生利息")
+        else:
+            to_next = INTEREST_STEP - gold % INTEREST_STEP
+            if gold // INTEREST_STEP < INTEREST_CAP:
+                parts.append(f"再攒 {to_next} 金币利息 +1")
+        m = re.fullmatch(r"(\d+)/(\d+)", exp or "")
+        if m and int(m.group(2)) > int(m.group(1)):
+            need = int(m.group(2)) - int(m.group(1))
+            times = math.ceil(need / EXP_PER_BUY)
+            parts.append(f"升下一级还差 {need} 经验(买 {times} 次,{times * EXP_PER_BUY} 金币)")
+    if free_refresh is not None and free_refresh > 0:
+        if free_refresh_stale:
+            parts.append(f"免费刷新至少 {free_refresh} 次(上节点留存,商店收起)")
+        else:
+            parts.append(f"免费刷新 {free_refresh} 次")
     return ";".join(parts)
 
 
@@ -259,10 +265,11 @@ def traits(board: list, facts: RoleFacts, equipped: dict[str, list[str]] | None 
 
 def render(*, board: list | None, hud, shop: list | None, two_star: set[int], facts: RoleFacts | None,
            front_slots: int = 4, trial: dict[str, bool] | None = None,
-           equipped: dict[str, list[str]] | None = None) -> str:
+           equipped: dict[str, list[str]] | None = None, free_refresh: int | None = None,
+           free_refresh_stale: bool = False) -> str:
     """「局面要点」整块。各项读不出时省略。equipped:程序记下的穿戴(角色 → 装备),用来把星徽算进羁绊。"""
     parts = []
-    eco = economy(hud.gold, hud.exp)
+    eco = economy(hud.gold, hud.exp, free_refresh=free_refresh, free_refresh_stale=free_refresh_stale)
     if eco:
         parts.append("- 经济:" + eco)
     if board:

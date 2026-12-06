@@ -112,9 +112,11 @@ def test_plane_gating_stops_early_memories_in_late_planes(tmp_path):
     怪物词条整局都在,按词条触发的经验不限位面(维护者 2026-12-06)。"""
     memories = MemoryStore(local_path=tmp_path / "memory.sqlite").public()
     p1 = {r.memory.id for r in recall(memories, Cues(entities={"正当防卫", "能量逃逸"}, screen="prepare", layer="战术", plane=1))}
+    p2 = {r.memory.id for r in recall(memories, Cues(entities={"正当防卫", "能量逃逸"}, screen="prepare", layer="战术", plane=2))}
     p3 = {r.memory.id for r in recall(memories, Cues(entities={"正当防卫", "能量逃逸"}, screen="prepare", layer="战术", plane=3))}
     intro = {r.memory.id for r in recall(memories, Cues(entities={"正当防卫", "能量逃逸"}, screen="environment_choice", layer="战略", plane=None))}
     assert {"m-20261120-early-transition", "m-20261120-affix-counter-synergy", "m-20261114-energy-escape"} <= p1
+    assert "m-20261120-early-transition" in p2
     assert {"m-20261120-affix-counter-synergy", "m-20261114-energy-escape", "m-20261120-invest-econ-and-check"} <= intro
     assert "m-20261120-early-transition" not in p3
     assert {"m-20261120-affix-counter-synergy", "m-20261114-energy-escape"} <= p3

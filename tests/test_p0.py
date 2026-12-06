@@ -607,3 +607,58 @@ def test_node_report_external_agent_has_no_token_count(tmp_path):
     (tmp_path / "meta.json").write_text(json.dumps({"profile": "外部 agent"}, ensure_ascii=False), encoding="utf-8")
     text = report.render(tmp_path)
     assert "token 用量程序看不到" in text and "输入 0 token" not in text and text.rstrip().endswith("| 1 | - |  |")
+
+
+def test_free_refreshes_parsed_and_carried_across_nodes(tmp_path):
+    """商店展开时读免费刷新次数(普通刷新返回 0、收起返回 None),并在同节点/跨节点收起商店时保留(可跨节点保存)。"""
+    from cwagent.vision.ocr import TextBox
+    from cwagent.vision.shop import free_refreshes
+
+    def tb(text, x, y):
+        return TextBox(text=text, x=x, y=y, w=0.04, h=0.03, score=0.99)
+
+    assert free_refreshes([tb("刷新", 0.843, 0.451), tb("2", 0.852, 0.493)]) == 0
+    assert free_refreshes([tb("免费刷新", 0.842, 0.450), tb("4", 0.842, 0.494)]) == 4
+    assert free_refreshes([tb("免费刷新6", 0.842, 0.450)]) == 6
+    assert free_refreshes([tb("免费刷新", 0.842, 0.450)]) is None
+    assert free_refreshes([tb("商店", 0.845, 0.909)]) is None
+
+    assert "免费刷新 4 次" in situation.economy(42, "8/52", free_refresh=4)
+    assert "免费刷新至少 4 次(上节点留存,商店收起)" in situation.economy(42, "8/52", free_refresh=4, free_refresh_stale=True)
+    assert "免费刷新" not in situation.economy(42, "8/52", free_refresh=0)
+    assert situation.economy(None, None, free_refresh=3) == "免费刷新 3 次"
+
+    pages = {
+        "open4": [("备战阶段", 0.149, 0.065), ("2-5", 0.149, 0.100), ("免费刷新", 0.842, 0.450),
+                  ("4", 0.842, 0.494), ("收起", 0.845, 0.909)],
+        "closed": [("备战阶段", 0.245, 0.043), ("2-5", 0.245, 0.072), ("商店", 0.845, 0.909)],
+        "open6": [("备战阶段", 0.149, 0.065), ("2-7", 0.149, 0.100), ("免费刷新", 0.842, 0.450),
+                  ("6", 0.842, 0.494), ("收起", 0.845, 0.909)],
+        "paid": [("备战阶段", 0.149, 0.065), ("2-7", 0.149, 0.100), ("刷新", 0.843, 0.451),
+                 ("2", 0.852, 0.493), ("收起", 0.845, 0.909)],
+    }
+    sim = Sim(pages, "open4", lambda s, a: None)
+    r = runner_for(sim, tmp_path)
+
+    def read(state, node):
+        sim.state = state
+        img = sim.grab().image
+        return r.perceive(img, FakeOcr(sim)(img), node)
+
+    text, st, _ = read("open4", "2-5")
+    assert "免费刷新 4 次" in text and st["free_refreshes"] == 4
+
+    text, st, _ = read("closed", "2-5")
+    assert "免费刷新 4 次" in text and "上节点留存" not in text and st["free_refreshes"] == 4
+
+    # 跨节点商店收起时仍保留上节点留存的免费刷新提示
+    text, st, _ = read("closed", "2-6")
+    assert "免费刷新至少 4 次(上节点留存,商店收起)" in text and st["free_refreshes"] == 4
+
+    # 新节点商店展开后立刻刷新为当前准确值
+    text, st, _ = read("open6", "2-7")
+    assert "免费刷新 6 次" in text and st["free_refreshes"] == 6
+
+    # 免费刷新用完变成收费「刷新」后清除
+    text, st, _ = read("paid", "2-7")
+    assert "免费刷新" not in text and "free_refreshes" not in st

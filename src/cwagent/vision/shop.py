@@ -24,6 +24,8 @@ NAME = r"[\u3400-\u9fffA-Za-z&＆·•.★☆]{2,18}(?:\d{1,3})?"   # M7A 的角
 # 商店明明开着却被当成收起着,出战/选择主角就点在了商店面板上(2026-11-16 实机,1-9 连着 4 轮推进不了)。
 # M7A 的 SHOP_REFRESH_LABELS 也是这两个:'刷新'、'免费刷新'。
 REFRESH_LABEL = "刷新"
+REFRESH_REGION = (0.78, 0.40, 0.12, 0.10)          # 右侧「刷新」/「免费刷新」按钮
+REFRESH_COUNT_REGION = (0.80, 0.455, 0.10, 0.075)  # 按钮下方的次数(免费刷新)或价格(收费刷新)
 
 
 def shop_state(boxes: list[TextBox]) -> bool | None:
@@ -33,7 +35,7 @@ def shop_state(boxes: list[TextBox]) -> bool | None:
     只认到一半时宁可算展开(多收一次没损失),漏判会把点击打在商店面板上。
     """
     folded = find(boxes, "^收起$", region=(0.78, 0.86, 0.14, 0.08))          # 右下角按钮
-    refresh = find(boxes, REFRESH_LABEL, region=(0.78, 0.40, 0.12, 0.10))     # 右侧「刷新」/「免费刷新」
+    refresh = find(boxes, REFRESH_LABEL, region=REFRESH_REGION)              # 右侧「刷新」/「免费刷新」
     if folded is not None and refresh is not None:
         return True
     if find(boxes, "^商店$", region=(0.78, 0.86, 0.14, 0.08)):
@@ -44,6 +46,24 @@ def shop_state(boxes: list[TextBox]) -> bool | None:
     if sum(1 for b in boxes if 0.33 <= b.y <= 0.39 and 0.45 <= b.x <= 0.75 and re.fullmatch(r"\d{1,2}%", b.text)) >= 3:
         return True
     return None
+
+
+def free_refreshes(boxes: list[TextBox]) -> int | None:
+    """商店展开时读右侧刷新按钮的免费刷新次数。
+
+    显示「免费刷新」时读下方数字(或紧跟在文字后的数字);显示普通「刷新」时返回 0;
+    商店收起、被遮挡或数字漏读时返回 None。免费刷新可跨节点保留。
+    """
+    label = find(boxes, REFRESH_LABEL, region=REFRESH_REGION)
+    if label is None:
+        return None
+    if "免费" not in label.text:
+        return 0
+    m = re.search(r"(\d{1,3})$", label.text.strip())
+    if m:
+        return int(m.group(1))
+    num = find(boxes, r"^\d{1,3}$", region=REFRESH_COUNT_REGION)
+    return int(num.text) if num is not None else None
 
 
 def off_shop(boxes: list[TextBox]) -> list[TextBox]:
