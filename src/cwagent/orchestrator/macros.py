@@ -602,14 +602,14 @@ def _bar_height(image: Image.Image, cx: float) -> int:
 
 
 def damage_cards(image: Image.Image) -> list[tuple[int, int]]:
-    """面板里每张头像卡的左右像素边界(按 1920 宽)。卡底部有一条彩色色条,背景是深灰。"""
+    """面板里每张头像卡的左右像素边界(按 1920 宽)。卡底部有一条按费用上色的色条,背景是深灰。
+    只看亮度不看饱和度:1 费卡的色条是灰色的(约 (128,130,145),2026-12-06 那局 1-1 三张 1 费卡一张都没找到)。"""
     img = image.convert("RGB")
     if img.size != (1920, 1080):
         img = img.resize((1920, 1080))
     left, right = DAMAGE_INNER
     strip = cv2.cvtColor(np.asarray(img)[DAMAGE_STRIP[0]:DAMAGE_STRIP[1], left:right], cv2.COLOR_RGB2HSV)
-    on = (strip[..., 1] > 80).mean(axis=0) > 0.6
-    on &= (strip[..., 2] > 90).mean(axis=0) > 0.6
+    on = (strip[..., 2] > 90).mean(axis=0) > 0.6
     cards, start = [], None
     for i, v in enumerate(list(on) + [False]):
         if v and start is None:

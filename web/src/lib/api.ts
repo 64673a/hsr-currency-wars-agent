@@ -360,6 +360,9 @@ export interface StepRecord {
   plane_nodes?: string;
   affixes?: { name: string; desc: string }[];
   companions?: { name: string; text: string }[];
+  outcome?: { result: string | null; hp: number | null };
+  hp_detail?: { name: string; delta: number | null; raw?: string }[];
+  damage_text?: string;
   note?: string;
   error?: string;
 }

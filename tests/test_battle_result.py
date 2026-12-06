@@ -187,6 +187,7 @@ def test_win_skips_hp_detail_but_reads_damage(tmp_path, monkeypatch):
     assert r.ledger.history == ["[2-1 战斗] 胜,小队生命 1 → 3(+2);伤害占比 云璃 100%,其余 1 人不到 1%;"
                                 "进度 0% → 100%;剩余行动值 开打 125,赢时约剩 48;无阵亡"]
     assert record["damage"] == [{"name": "云璃", "value": 9e7}, {"name": "藿藿", "value": 0.0}]
+    assert record["damage_text"] == "云璃 100%,其余 1 人不到 1%"
 
 
 def test_loss_keeps_the_last_action_value_reading():
@@ -228,6 +229,18 @@ def test_damage_panel_reads_every_column():
     rows = damage_stats(image, missed, ocr)
     assert [r.value for r in rows][2:4] == pytest.approx([1070000, 0])
     assert damage_stats(image, LOSS_RESULT, ocr) is None            # 面板没打开
+
+
+def test_damage_panel_with_one_cost_cards():
+    """1 费卡底部的色条是灰色的(2026-12-06 那局 1-1:忘归人、波提欧、试用 1 费),原来按饱和度找列一张都没找到。"""
+    from cwagent.orchestrator.macros import DAMAGE_OCR
+    from cwagent.vision.ocr import Ocr
+
+    image = Image.open(FIXTURES / "damage-1-1-grey.jpg")
+    ocr = Ocr()
+    rows = damage_stats(image, ocr(image, DAMAGE_OCR), ocr, OrderPortraits(["忘归人", "波提欧"]))
+    assert [(r.name, r.value) for r in rows] == [("忘归人", 47000), ("波提欧", 21000), (None, 0)]
+    assert damage_text(rows) == "忘归人 69%、波提欧 31%,其余 1 人不到 1%"
 
 
 def test_damage_values_and_text():

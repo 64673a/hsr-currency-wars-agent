@@ -47,6 +47,10 @@ export function screenName(screen?: string) {
 
 const ROLES: Record<string, string> = { tactical: '备战', strategic: '战略', chooser: '三选一', navigator: '导航' };
 
+function hpChange(r: { name: string; delta: number | null }) {
+  return r.delta == null ? `${r.name} 没读出` : `${r.name} ${r.delta > 0 ? '+' : ''}${r.delta}`;
+}
+
 function tokens(n?: number) {
   if (!n) return '0';
   return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
@@ -200,6 +204,17 @@ export function StepDetail({ step, notes, run }: { step: StepRecord; notes: stri
           <p className={styles.analysis}>{step.battle_summary}</p>
         </section>
       )}
+      {step.hp_detail?.length || step.damage_text ? (
+        <section className={styles.block}>
+          <h2 className={styles.blockTitle}>结算</h2>
+          {step.hp_detail?.length ? (
+            <p className={styles.analysis}>
+              {`小队生命${step.outcome?.hp != null ? ` ${step.outcome.hp}` : ''}（${step.hp_detail.map(hpChange).join('、')}）`}
+            </p>
+          ) : null}
+          {step.damage_text && <p className={styles.analysis}>{`伤害占比 ${step.damage_text}`}</p>}
+        </section>
+      ) : null}
       {step.plane_nodes && (
         <section className={styles.block}>
           <h2 className={styles.blockTitle}>本位面节点</h2>
