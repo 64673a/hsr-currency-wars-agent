@@ -23,6 +23,7 @@ class Triggers(BaseModel):
     entities: list[str] = Field(default_factory=list)  # 局面里出现这些名字时想起
     nodes: list[str] = Field(default_factory=list)     # 当前或下一个节点类型,如 reward、battle、boss
     screens: list[str] = Field(default_factory=list)   # 当前界面,如 prepare、environment_choice
+    planes: list[int] = Field(default_factory=list)    # 仅在这些位面(1/2/3)触发;空表示不限位面
 
     def empty(self) -> bool:
         return not (self.entities or self.nodes or self.screens)

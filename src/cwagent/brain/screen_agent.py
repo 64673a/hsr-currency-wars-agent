@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 import time
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -381,9 +382,13 @@ class ScreenAgent:
         episode.seen.update(e.name for e in found)
         return (format_entities(found) if found else ""), {e.name for e in found}
 
-    def _relevant(self, book, boxes: list[TextBox], names: list[str] | None) -> list[str]:
+    def _relevant(self, book, boxes: list[TextBox], names: list[str] | None, *,
+                  plane: int | None = None) -> list[str]:
         """当前相关的条目(设计文档第 20.4 节,2026-11-18):界面上的(场上、备战席、商店、选项)、场上和备战席角色的羁绊、
-        选的投资和光环、身上的装备和道具、笔记里提到的。不在里面的说明留在档案里,不再自动发。"""
+        选的投资和光环、身上的装备和道具、笔记里提到的。不在里面的说明留在档案里,不再自动发。
+
+        位面 2 起(阵容已有雏形),场上 + 备战席连最低激活档都凑不齐的边角羁绊不再自动展开全文(模型要看可 lookup);
+        位面 1 仍在定方向,全部展开。"""
         get = getattr(self.index, "get", lambda name: [])
         out: list[str] = []
 
@@ -392,7 +397,15 @@ class ScreenAgent:
             if e.name not in out:
                 out.append(e.name)
 
-        board = {e.name for e in self.index.link(names or [])}
+        board_roles = [e for e in self.index.link(names or []) if e.kind == "roles"]
+        board = {e.name for e in board_roles}
+        trait_counts: Counter = Counter(t for e in board_roles for t in getattr(e, "links", ()))
+        for items in (getattr(book, "equipped", None) or {}).values():
+            for item in items:
+                for ent in get(item):
+                    m = re.search(r"装备者加入【(.+?)】羁绊", ent.text)
+                    if m:
+                        trait_counts[m.group(1)] += 1
         for e in self.index.link([b.text for b in boxes] + (names or [])):
             # 羁绊跟着角色走:界面上的羁绊名多是商店卡面上的标签,只带场上和备战席角色的(下面展开)和笔记里提到的
             if e.kind == "traits":
@@ -401,6 +414,9 @@ class ScreenAgent:
             if e.name in board:                   # 商店里的角色不展开羁绊,买了再说
                 for trait in getattr(e, "links", ()):
                     for t in get(trait):
+                        need = getattr(t, "min_tier", 0)
+                        if plane is not None and plane >= 2 and need > 1 and trait_counts[t.name] < need:
+                            continue
                         take(t)
         for name in book.kept():
             if name in book.entries and name not in out:
@@ -411,6 +427,11 @@ class ScreenAgent:
             take(e)
         return out
 
+    @staticmethod
+    def _plane(node: str | None) -> int | None:
+        m = re.match(r"^(\d+)-", node or "")
+        return int(m.group(1)) if m else None
+
     def opening(self, episode: Episode, boxes: list[TextBox], *, ledger, hints: str = "",
                 names: list[str] | None = None, nodes: set[str] | None = None) -> tuple[str, list[str]]:
         """回合的第一条消息:本局档案 + 当前界面。nodes 是当前和下一个节点的类型(经验按它触发)。
@@ -420,6 +441,7 @@ class ScreenAgent:
         档案渲染出来就带着当前相关、当前适用的那部分。ledger 是字符串时把条目和经验放在当前界面后面。"""
         book = ledger if hasattr(ledger, "render") else None
         external = self.endpoint(episode.role).format == "external"
+        plane = self._plane(episode.node)
         # 想起经验的线索不看商店卡面:卡面上的角色和羁绊标签(星期日的「开拓银轨」、遐蝶的「黄金大饭店」)
         # 会把场上没有的东西的经验叫出来(2026-11-20 那局每回合都附上开拓商店、黄金大饭店的经验)。条目说明照旧带商店的
         texts = [b.text for b in off_shop(boxes)]
@@ -427,7 +449,7 @@ class ScreenAgent:
         shop_only = {e.name for e in self.index.link([b.text for b in boxes])} - present
         if book is not None:
             episode.book = book
-            book.relevant = self._relevant(book, boxes, names)
+            book.relevant = self._relevant(book, boxes, names, plane=plane)
             # 这段对话里给过说明的:API 每个回合是新对话,就是这次开场带上的当前相关条目;
             # 外部 agent 保留整局对话,收到过的都算(和档案共用一份,回合中途新给的也记进去)
             episode.seen = book.delivered_entries if external else set(book.relevant)
@@ -437,7 +459,7 @@ class ScreenAgent:
         else:
             described, _ = self._entities(boxes, names, episode)
         hits = self.recall(Cues(entities=present, texts=[t for t in texts if t], nodes=set(nodes or ()),
-                                screen=episode.screen, layer=LAYERS.get(episode.role)))
+                                screen=episode.screen, layer=LAYERS.get(episode.role), plane=plane))
         if book is not None:
             # 每个回合开场都按这一刻的局面重新判断适用的经验,不再适用的退出当前输入(档案里留着)
             for code, m in hits:
@@ -445,9 +467,11 @@ class ScreenAgent:
             book.active = [code for code, _ in hits]
             episode.lessons = book.lessons_sent if external else set(book.active)
             episode.cache_at = book.stable_len()
-            full = book.render()
+            # 选策略、遭遇、主角光环界面不买新角色,角色条目保留技能说明但省掉攻略统计
+            with_stats = episode.screen in ("prepare", "supply", "environment_choice", "rail_shop", "black_market")
+            full = book.render(with_stats=with_stats)
             head = [book.render_delta() if external else full]
-            episode.snapshot = full
+            episode.snapshot = book.render()
         else:
             episode.lessons = {code for code, _ in hits}
             head = [ledger]
@@ -486,7 +510,8 @@ class ScreenAgent:
             parts.append("## 新出现的条目\n" + described)
         # 商店刷新出来的角色给说明,但不拿来想起经验(同 opening)
         new &= {e.name for e in self.index.link([b.text for b in off_shop(boxes)] + (names or []))}
-        hits = [(c, m) for c, m in self.recall(Cues(entities=new, layer=LAYERS.get(episode.role)))
+        hits = [(c, m) for c, m in self.recall(Cues(entities=new, layer=LAYERS.get(episode.role),
+                                                    plane=self._plane(episode.node)))
                 if c not in episode.lessons] if new else []
         if hits:
             parts.append(LESSONS_TITLE.replace("## 相关经验", "## 新对上的经验") + "\n"

@@ -304,8 +304,8 @@ def test_role_description_has_position_and_carry_stats(tmp_path):
     con.commit()
     con.close()
     text = NameIndex(path).link(["开拓者"])[0].text
-    assert "定位 辅助" in text and "「人气主播」〔辅助〕" in text and "最终阵容 1 篇有这个角色,其中 0 篇当主 C" in text
-    assert "攻略统计" not in NameIndex(path, guide_stats=False).link(["开拓者"])[0].text   # 关掉攻略时不带
+    assert "定位 辅助" in text and "「人气主播」〔辅助〕" in text and "攻略:终阵1篇(0主C),全前台" in text
+    assert "攻略:" not in NameIndex(path, guide_stats=False).link(["开拓者"])[0].text   # 关掉攻略时不带
 
 
 def test_role_stats_strength_position_and_partners():
@@ -325,15 +325,14 @@ def test_role_stats_strength_position_and_partners():
     guide(100, ["那刻夏", "花火"], ["刻律德菈"], ["那刻夏"])
     guide(0, ["黄泉", "花火"], ["星期日"], ["黄泉"], early=["桂乃芬"])
     stats = role_stats(con)
-    assert stats["那刻夏"].startswith("攻略统计:最终阵容 2 篇有这个角色,其中 2 篇当主 C;这些攻略的使用次数占全部的 100%,"
-                                      "在 4 个角色里排第 1")
-    assert "当主 C 时常配的辅助 花火、星期日、刻律德菈" in stats["那刻夏"] and "当辅助时" not in stats["那刻夏"]
-    assert "放前台 3 篇、后台 0 篇" in stats["花火"] and "当辅助时常配的主 C 那刻夏、黄泉" in stats["花火"]
-    assert "排第 1" in stats["花火"] and "排第 3" in stats["星期日"]               # 使用次数一样的并列
-    assert "当主 C" not in stats["花火"].split(";", 1)[1]
-    assert stats["黄泉"].startswith("攻略统计:最终阵容 1 篇有这个角色,其中 1 篇当主 C;最终阵容里")   # 使用次数 0 不算占比
-    assert "当主 C 时常配" not in stats["黄泉"]                         # 只有 1 篇,不够列搭配
-    assert stats["桂乃芬"] == "前中期阵容 1 篇(只在前中期出现,多是过渡)"
+    assert stats["那刻夏"].startswith("攻略:终阵2篇(2主C),热度100%(#1/4),全前台")
+    assert "主C配花火/星期日/刻律德菈" in stats["那刻夏"] and "辅助配" not in stats["那刻夏"]
+    assert "全前台" in stats["花火"] and "辅助配那刻夏/黄泉" in stats["花火"]
+    assert "#1/4" in stats["花火"] and "#3/4" in stats["星期日"]                 # 使用次数一样的并列
+    assert "主C配" not in stats["花火"]
+    assert stats["黄泉"].startswith("攻略:终阵1篇(1主C),全前台")                  # 使用次数 0 不算占比
+    assert "主C配" not in stats["黄泉"]                                           # 只有 1 篇,不够列搭配
+    assert stats["桂乃芬"] == "攻略:前中1篇(仅过渡)"
 
 
 def test_privilege_detected_by_v_shape_not_bright_pixels():

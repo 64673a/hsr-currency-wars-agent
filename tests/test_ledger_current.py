@@ -116,3 +116,76 @@ def test_observation_sends_only_changed_lines():
     assert "(和上一轮相同,没再列出:前台、装备栏、截图标号)" in text
     assert "1号 银狼" in ep.snapshot and "1=出战" in ep.snapshot                # 压缩后恢复要完整的
     assert view_delta("", "a\nb") == "a\nb"                                    # 回合第一轮原样
+
+
+def test_denoise_entries_plane2_traits_facts_dedup_and_choice_stats():
+    """无损降噪:位面 2+ 不展开凑不齐最低档的边角羁绊;整局事实已带完整描述的策略/光环不重复贴;选策略界面省略攻略统计。"""
+    rich = {
+        "桂乃芬": Entity("roles", "桂乃芬", "1费 前后台。技能A(攻略:终阵10篇(0主C),全后台)", links=("持续伤害", "仙舟舰队")),
+        "黑天鹅": Entity("roles", "黑天鹅", "1费 后台。技能B(攻略:终阵9篇(0主C),全后台)", links=("持续伤害", "梦境交织")),
+        "海瑟音": Entity("roles", "海瑟音", "2费 前后台。技能C(攻略:终阵12篇(6主C),全前台)", links=("持续伤害",)),
+        "希露瓦": Entity("roles", "希露瓦", "4费 前台。技能D(攻略:终阵6篇(4主C),全前台)", links=("少女乐队",)),
+        "持续伤害": Entity("traits", "持续伤害", "深红荆棘", min_tier=3),
+        "仙舟舰队": Entity("traits", "仙舟舰队", "星槎", min_tier=2),
+        "梦境交织": Entity("traits", "梦境交织", "共舞者", min_tier=2),
+        "少女乐队": Entity("traits", "少女乐队", "独奏", min_tier=1),
+        "公司严选": Entity("augments", "公司严选", "棱彩投资策略。开 4 费商店+3 金"),
+        "榜样的力量": Entity("augments", "榜样的力量", "棱彩投资策略。伤害第一 +70% 强度"),
+    }
+
+    class RichIndex:
+        def link(self, texts):
+            return [rich[t] for t in dict.fromkeys(texts) if t in rich]
+
+        def get(self, name):
+            return [rich[name]] if name in rich else []
+
+        def mentions(self, text):
+            return [e for n, e in rich.items() if n in text]
+
+    brain = ScreenAgent(ModelEndpoint(name="m", format="openai"), RichIndex(), [], "")
+    book = RunLedger(difficulty="A8-20")
+    book.strategies.append("公司严选")
+    book.add_fact("投资策略 公司严选(1-3 拿到):棱彩投资策略。开 4 费商店+3 金")
+    # 开局界面重复 OCR 行按前缀覆盖,不重复追加
+    book.add_fact("开局界面:阵蕾 敌人难度89", replace_prefix="开局界面:")
+    book.add_fact("开局界面:阵营 敌人难度89 能量逃逸", replace_prefix="开局界面:")
+    assert sum(f.startswith("开局界面:") for f in book.facts) == 1 and "阵营" in book.facts[-1]
+
+    # 位面 2 备战:持续伤害 3/3、少女乐队 1/1 保留;仙舟 1/2、梦境 1/2 凑不齐最低档不展开;公司严选已在事实里不重复贴
+    ep2 = Episode(id=1, key=("prepare", 1), screen="prepare", node="2-4", role="tactical", max_turns=4)
+    text, _ = brain.opening(ep2, boxes(), ledger=book, names=["桂乃芬", "黑天鹅", "海瑟音", "希露瓦"])
+    entries_block = text.split("## 条目说明")[1].split("## 当前状态")[0]
+    assert "深红荆棘" in entries_block and "独奏" in entries_block
+    assert "星槎" not in entries_block and "共舞者" not in entries_block
+    assert "公司严选" not in entries_block and "公司严选" in text              # 整局事实里仍有完整说明
+    assert "(攻略:终阵10篇" in entries_block                                   # 备战界面保留紧凑攻略统计
+
+    # 选投资策略界面:保留角色技能,省掉攻略统计;新选项榜样的力量保留完整说明
+    ep3 = Episode(id=2, key=("strategy_choice", 2), screen="strategy_choice", node="3-2", role="strategic", max_turns=4)
+    choice, _ = brain.opening(ep3, boxes("榜样的力量"), ledger=book, names=["桂乃芬", "希露瓦"])
+    choice_entries = choice.split("## 条目说明")[1].split("## 当前状态")[0]
+    assert "技能A" in choice_entries and "伤害第一 +70% 强度" in choice_entries
+    assert "(攻略:" not in choice_entries
+
+
+def test_mentions_ignores_affix_names(tmp_path):
+    """笔记里写「能量逃逸」不能误把「能量」羁绊拉进条目说明。"""
+    import json
+    import sqlite3
+
+    from cwagent.knowledge.index import NameIndex
+
+    path = tmp_path / "k.sqlite"
+    con = sqlite3.connect(path)
+    for kind in ("portals", "augments", "spotlights", "companions", "equipment", "roles"):
+        con.execute(f"CREATE TABLE {kind} (name TEXT, data TEXT)")
+    con.execute("CREATE TABLE traits (name TEXT, data TEXT)")
+    con.execute("CREATE TABLE affixes (name TEXT, data TEXT)")
+    con.execute("INSERT INTO traits VALUES ('能量', ?)", (json.dumps({"type": "流派", "desc": "充能", "layers": [{"count": 2, "desc": "2人"}]}),))
+    con.execute("INSERT INTO affixes VALUES ('能量逃逸', '{}')")
+    con.commit()
+    con.close()
+    idx = NameIndex(path)
+    assert idx.mentions("词条:能量逃逸/正当防卫") == []
+    assert [e.name for e in idx.mentions("词条:能量逃逸;后期凑6能量")] == ["能量"]

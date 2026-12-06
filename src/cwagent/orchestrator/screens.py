@@ -411,6 +411,7 @@ def investment_hint(boxes: list[TextBox], screen: str, env_left: int = ENV_REFRE
                   else f"{'左侧' if i == 0 else '右侧'}刷新次数没读出" for i, g in enumerate(info["groups"])]
         return ("投资策略是组合布局:左边「选择一个」选 1 张;右边「两个都带走」两张一起拿。"
                 "刷新不花金币。右侧两张共用刷新,刷新右侧会一起更换这两张,左侧不变;左侧刷新只换左侧一张,右侧不变。"
+                "刷新逐次生效,每个位置每次只点一次刷新、看清换出的新卡再决定是否继续刷;同一轮对同一位置连点多次会直接覆盖掉中间刷出的卡。"
                 + "、".join(counts) + "。")
     if screen == "strategy_choice":
         left = [f"第{i + 1}张还剩 {n} 次" for i, n in enumerate(info["cards"]) if n]
@@ -418,6 +419,7 @@ def investment_hint(boxes: list[TextBox], screen: str, env_left: int = ENV_REFRE
             return ""
         return ("刷新:每张卡各自独立," + "、".join(left) + ";刷新不花金币,**只换被刷新的这一张**,"
                 "其它两张(包括想选的那张)原样留着(和开局投资环境一刷三张全换不同)。"
+                "刷新逐次生效,对同一张卡每次只点一次刷新、看清换出的新卡再决定是否继续刷;同一轮对同一张卡连点多次会直接覆盖掉中间刷出的卡。"
                 "每次进入选投资策略界面时次数重新计算,不会留到下一次。")
     return ""
 

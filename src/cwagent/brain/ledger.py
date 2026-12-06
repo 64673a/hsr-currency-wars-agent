@@ -17,6 +17,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from ..knowledge.index import strip_guide_stats
+
 from ..vision.equipment import HACK_MOD
 
 MAX_LINE = 600       # 本局经历每条最长
@@ -106,10 +108,19 @@ class RunLedger:
         if text:
             self.history.append(text[:MAX_LINE])
 
-    def add_fact(self, text: str) -> bool:
-        """整局已知事实追加一条(和已有的完全相同就不加)。返回是否加了。"""
+    def add_fact(self, text: str, *, replace_prefix: str = "") -> bool:
+        """整局已知事实追加一条(和已有的完全相同就不加)。replace_prefix 非空时覆盖同前缀的旧行(如开局界面重复 OCR)。"""
         text = text.strip()[:MAX_LINE * 2]
-        if not text or text in self.facts:
+        if not text:
+            return False
+        if replace_prefix:
+            for i, old in enumerate(self.facts):
+                if old.startswith(replace_prefix):
+                    if old == text:
+                        return False
+                    self.facts[i] = text
+                    return True
+        if text in self.facts:
             return False
         self.facts.append(text)
         return True
@@ -218,18 +229,33 @@ class RunLedger:
     def render_state(self) -> str:
         return "## 当前状态\n" + "\n\n".join(f"### {t}\n{c}" for t, c in self.state_sections())
 
-    def render_entries(self) -> str:
-        current = [self.entries[n] for n in self.relevant if n in self.entries]
+    def fact_described(self, name: str) -> bool:
+        """投资环境、投资策略、主角光环在「整局已知事实」里已经带完整官方描述时,不在「条目说明」里重复贴一遍。"""
+        entry = self.entries.get(name, "")
+        if not entry.startswith(("- [投资环境] ", "- [投资策略] ", "- [主角光环] ")):
+            return False
+        prefix = f"{name}:"
+        pos = entry.find(prefix)
+        body = entry[pos + len(prefix):].strip() if pos >= 0 else ""
+        return bool(body) and any(name in f and body in f for f in self.facts)
+
+    def render_entries(self, *, with_stats: bool = True) -> str:
+        current = []
+        for n in self.relevant:
+            if n not in self.entries or self.fact_described(n):
+                continue
+            text = self.entries[n]
+            current.append(text if with_stats else strip_guide_stats(text))
         return "## 条目说明(和当前局面相关的官方描述)\n" + "\n".join(current) if current else ""
 
     def render_lessons(self) -> str:
         current = [self.lessons[c] for c in self.active if c in self.lessons]
         return (LESSONS_TITLE + "\n" + "\n".join(current)) if current else ""
 
-    def render(self) -> str:
+    def render(self, *, with_stats: bool = True) -> str:
         """从稳定到易变:本局经历(只追加)、整局已知事实(偶尔追加)、当前相关的条目说明和经验、当前状态。"""
-        parts = [self.render_history(), self.render_facts(), self.render_entries(), self.render_lessons(),
-                 self.render_state()]
+        parts = [self.render_history(), self.render_facts(), self.render_entries(with_stats=with_stats),
+                 self.render_lessons(), self.render_state()]
         return "\n\n".join(p for p in parts if p)
 
     def render_delta(self) -> str:

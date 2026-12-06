@@ -220,21 +220,24 @@ def read_companions(device, ocr: Ocr, log: Callable[[str], None], debug: Path | 
         log("读奇遇伙伴:没有打开详情页,放弃")
         return None
     lines: list[str] = []
+    seen_norm: set[str] = set()
     misses = 0
     for i in range(COMPANION_SLOTS):
         device.move(COMPANION_FIRST_X + i * COMPANION_STEP, COMPANION_Y)
         time.sleep(0.7)
         shot = device.grab()
         text = _bubble(ocr, shot.image)
-        if text and text not in lines and debug is not None:   # 每个伙伴的气泡存一张,核对读得对不对
+        norm = re.sub(r"[\s:：,，.。]+", "", text) if text else ""
+        if text and norm not in seen_norm and debug is not None:   # 每个伙伴的气泡存一张,核对读得对不对
             debug.mkdir(parents=True, exist_ok=True)
             shot.image.convert("RGB").save(debug / f"{time.strftime('%H%M%S')}-奇遇伙伴-{len(lines) + 1}.jpg", quality=80)
-        if not text or text in lines:
+        if not text or norm in seen_norm:
             misses += 1
             if misses >= 2:      # 连续两个位置读不到就认为没有更多伙伴
                 break
             continue
         misses = 0
+        seen_norm.add(norm)
         lines.append(text)
     device.click(*COMPANION_CLOSE)
     time.sleep(0.8)

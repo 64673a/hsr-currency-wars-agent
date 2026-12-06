@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import sqlite3
 from collections import Counter
 from dataclasses import dataclass, field
@@ -13,6 +14,7 @@ from .build import KIND_NAMES
 
 LINK_KINDS = ("portals", "augments", "spotlights", "companions", "equipment", "roles", "traits")
 PARTNERS = 4          # 搭配最多列几个
+_GUIDE_STATS_RE = re.compile(r"\(攻略:[^\n]+\)$")
 
 
 @dataclass(frozen=True)
@@ -21,6 +23,12 @@ class Entity:
     name: str
     text: str  # 给模型看的一段说明
     links: tuple[str, ...] = ()   # 相关条目:角色的羁绊(当前相关的条目说明要带上场上角色的羁绊)
+    min_tier: int = 0             # 羁绊的最低激活档位人数(非羁绊为 0)
+
+
+def strip_guide_stats(text: str) -> str:
+    """去掉角色条目说明末尾的「(攻略:...)」紧凑统计(非买牌/选人界面省略,保留全部技能描述)。"""
+    return _GUIDE_STATS_RE.sub("", text)
 
 
 def _describe(kind: str, d: dict, stats: str = "") -> str:
@@ -111,21 +119,26 @@ def role_stats(con) -> dict[str, str]:
     for name, t in tally.items():
         parts = []
         if t.final:
-            head = f"攻略统计:最终阵容 {t.final} 篇有这个角色,其中 {t.carry} 篇当主 C"
+            head = f"终阵{t.final}篇({t.carry}主C)"
             if t.use and total:
                 pct = 100 * t.use / total
-                head += f";这些攻略的使用次数占全部的 {pct:.0f}%" if pct >= 1 else ";这些攻略的使用次数占全部的不到 1%"
-                head += f",在 {len(rank)} 个角色里排第 {rank[name]}"
+                head += f",热度{pct:.0f}%" if pct >= 1 else ",热度<1%"
+                head += f"(#{rank[name]}/{len(rank)})"
             parts.append(head)
-            parts.append(f"最终阵容里放前台 {t.front} 篇、后台 {t.back} 篇")
+            if t.front and t.back:
+                parts.append(f"前{t.front}/后{t.back}")
+            elif t.front:
+                parts.append("全前台")
+            elif t.back:
+                parts.append("全后台")
         if t.early:
-            parts.append(f"前中期阵容 {t.early} 篇" + ("(只在前中期出现,多是过渡)" if not t.final else ""))
+            parts.append(f"前中{t.early}篇" + ("(仅过渡)" if not t.final else ""))
         # 只在这种身份够常见时列搭配:风堇 110 篇里只有 6 篇当主 C,列「当主 C 时配谁」会让模型以为它是主 C
         if t.supports and t.carry >= max(2, t.final / 4):
-            parts.append("当主 C 时常配的辅助 " + "、".join(n for n, _ in t.supports.most_common(PARTNERS)))
+            parts.append("主C配" + "/".join(n for n, _ in t.supports.most_common(PARTNERS)))
         if t.carries and t.final - t.carry >= max(2, t.final / 4):
-            parts.append("当辅助时常配的主 C " + "、".join(n for n, _ in t.carries.most_common(PARTNERS)))
-        out[name] = ";".join(parts)
+            parts.append("辅助配" + "/".join(n for n, _ in t.carries.most_common(PARTNERS)))
+        out[name] = "攻略:" + ",".join(parts) if parts else ""
     return out
 
 
@@ -134,6 +147,7 @@ class NameIndex:
         """guide_stats:角色说明里带攻略统计(关掉攻略 use_guides 时不带,对比实验不漏攻略信息)。"""
         self.by_name: dict[str, list[Entity]] = {}
         self._names: list[str] = []
+        self._ignore: list[str] = []  # 词条名等容易误命中短羁绊名的长词(如「能量逃逸」不能算提到「能量」羁绊)
         if not db_path.exists():
             return
         con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
@@ -142,10 +156,18 @@ class NameIndex:
             for kind in LINK_KINDS:
                 for name, data in con.execute(f"SELECT name, data FROM {kind}"):
                     d = json.loads(data)
+                    min_tier = (min((int(l["count"]) for l in d.get("layers") or [] if l.get("count")), default=0)
+                                if kind == "traits" else 0)
                     ent = Entity(kind=kind, name=name, text=_describe(kind, d, stats.get(name, "") if kind == "roles" else ""),
-                                 links=tuple(t["name"] for t in d.get("traits") or []) if kind == "roles" else ())
+                                 links=tuple(t["name"] for t in d.get("traits") or []) if kind == "roles" else (),
+                                 min_tier=min_tier)
                     if not any(e.kind == kind for e in self.by_name.get(name, [])):
                         self.by_name.setdefault(name, []).append(ent)
+            try:
+                affixes = [r[0] for r in con.execute("SELECT name FROM affixes") if r[0]]
+                self._ignore = sorted({a for a in affixes if len(a) >= 3}, key=len, reverse=True)
+            except sqlite3.Error:
+                pass
         finally:
             con.close()
         # 长名字优先匹配,避免「特战资金」被「资金」之类的短名字抢先
@@ -170,6 +192,9 @@ class NameIndex:
 
     def mentions(self, text: str) -> list[Entity]:
         """一段自由文字(模型的笔记)里提到的所有条目;link 每段文字只认一个,这里全找出来。"""
+        for ignore in self._ignore:
+            if ignore in text and ignore not in self.by_name:
+                text = text.replace(ignore, " ")    # 先遮掉词条名(如「能量逃逸」),避免误命中「能量」羁绊
         found: dict[tuple[str, str], Entity] = {}
         for name in self._names:
             if len(name) >= 2 and name in text:

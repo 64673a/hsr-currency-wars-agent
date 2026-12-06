@@ -168,7 +168,7 @@ def _str(dumper: yaml.SafeDumper, value: str) -> yaml.Node:
 
 
 def _seq(dumper: yaml.SafeDumper, value: list) -> yaml.Node:
-    flow = all(isinstance(x, str) and "\n" not in x for x in value) and sum(len(x) for x in value) <= 60
+    flow = all(isinstance(x, (str, int)) and "\n" not in str(x) for x in value) and sum(len(str(x)) for x in value) <= 60
     return dumper.represent_sequence("tag:yaml.org,2002:seq", value, flow_style=flow)
 
 

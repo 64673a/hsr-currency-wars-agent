@@ -566,11 +566,15 @@ def create_app(*, config_store: ConfigStore | None = None, knowledge_path: Path 
 
     @app.put("/api/memories/{memory_id}")
     def memory_update(memory_id: str, body: dict[str, Any]) -> dict[str, Any]:
-        memory = memory_in(body)
-        if memories.get(memory_id) is None:
+        old = memories.get(memory_id)
+        if old is None:
             raise HTTPException(404, f"记忆 {memory_id} 不存在")
+        memory = memory_in(body)
         if memory.id != memory_id:
             raise HTTPException(400, "不能修改记忆的 id")
+        if old.triggers.planes and "planes" not in (body.get("triggers") or {}):
+            memory = memory.model_copy(update={"triggers": memory.triggers.model_copy(
+                update={"planes": list(old.triggers.planes)})})
         return memory_out(memories.save(memory), "本机")
 
     @app.post("/api/memories/{memory_id}/status")

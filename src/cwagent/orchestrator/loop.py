@@ -1387,7 +1387,7 @@ class Runner:
                 intro = intro_text(boxes)[:600]
                 if intro and intro != self.ledger.intro:
                     self.ledger.intro = intro
-                    self.ledger.add_fact("开局界面:" + intro.replace("\n", " "))
+                    self.ledger.add_fact("开局界面:" + intro.replace("\n", " "), replace_prefix="开局界面:")
                 return [Action(type="click_text", text="下一步", reason="开局介绍")]
             case "home":
                 return [Action(type="click_text", text="开始「货币战争」")]

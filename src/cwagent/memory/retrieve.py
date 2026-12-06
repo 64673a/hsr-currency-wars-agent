@@ -20,6 +20,7 @@ class Cues:
     nodes: set[str] = field(default_factory=set)      # 当前和下一个节点类型
     screen: str | None = None
     layer: str | None = None                          # 战略 / 战术 / 选择 / 事件
+    plane: int | None = None                          # 当前位面(1/2/3);None 表示开局尚未进位面或未指定
 
 
 @dataclass
@@ -35,6 +36,8 @@ def score(memory: Memory, cues: Cues, *, include_draft: bool = False) -> Recalle
     if memory.scope and cues.layer and cues.layer not in memory.scope:
         return None
     t = memory.triggers
+    if t.planes and cues.plane is not None and cues.plane not in t.planes:
+        return None
     reasons: list[str] = []
     total = 0.0
     for name in t.entities:
