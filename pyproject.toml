@@ -1,6 +1,6 @@
 [project]
 name = "cwagent"
-version = "0.4.0"
+version = "0.5.0"
 description = "LLM agent that plays Honkai: Star Rail's Currency Wars mode"
 readme = "README.md"
 requires-python = ">=3.11"
