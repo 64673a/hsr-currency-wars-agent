@@ -1347,9 +1347,14 @@ class Runner:
                 # 程序选最多试 2 次;再不行交给模型,模型也调了 DIFFICULTY_LLM_STEPS 步还没开局就暂停请人处理
                 if self._difficulty_tries < 2:
                     self._difficulty_tries += 1
-                    if difficulty_select.select(self.device, self.ocr, self.difficulty, self.log):
-                        record["note"] = f"难度 {self.difficulty}"
-                        return [Action(type="click_text", text="开始对局", reason=f"难度已调到 {self.difficulty}")]
+                    actual = difficulty_select.select(self.device, self.ocr, self.difficulty, self.log)
+                    if actual:
+                        # 记实际开局的难度(目标是「最高职级」或还没解锁时和设置的不一样),设置的另记一项
+                        self.ledger.difficulty = actual
+                        self.trace.meta(difficulty=actual,
+                                        **({"difficulty_target": self.difficulty} if actual != self.difficulty else {}))
+                        record["note"] = f"难度 {actual}"
+                        return [Action(type="click_text", text="开始对局", reason=f"难度已调到 {actual}")]
                     self.log("难度没能自动选好" + (",再试一次" if self._difficulty_tries < 2 else ",交给模型"))
                     if self._difficulty_tries < 2:
                         return [Action(type="wait", seconds=0.5, reason="重试选难度")]

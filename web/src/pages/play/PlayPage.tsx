@@ -26,6 +26,12 @@ const POLL_MS = 2000;
 /** 开局时不改思考强度,用模型档案里的设置 */
 const PROFILE_EFFORT = 'profile';
 
+/** 难度:账号的最高职级,或指定职级加层数(还没解锁时后端按最高职级开局) */
+const HIGHEST = '最高职级';
+const PICK_RANK = 'rank';
+const DIFFICULTY_MODES = [{ value: HIGHEST, label: '最高职级' }, { value: PICK_RANK, label: '指定职级' }];
+const RANK = /^A[0-8]-\d{1,2}$/i;
+
 /** 开局表单上次改过的值,存在后端:刷新、换浏览器、打完一局后照旧,外部 agent 用 start_run 开局时也按其中的录像和攻略;
  *  只记用户改过的项,没改的跟着配置走 */
 const PREFS = '/api/play/prefs';
@@ -140,6 +146,7 @@ function StartForm({ onChange }: { onChange: () => void }) {
   const [model, setModel] = useState('');
   const [effort, setEffort] = useState(PROFILE_EFFORT);
   const [difficulty, setDifficulty] = useState('');
+  const [lastRank, setLastRank] = useState('A8-1');   // 切到最高职级再切回来,还是原来填的职级
   const [rounds, setRounds] = useState(1);
   const [guides, setGuides] = useState<GuideOption[]>([]);
   const [guide, setGuide] = useState('');
@@ -158,7 +165,9 @@ function StartForm({ onChange }: { onChange: () => void }) {
         const efforts: string[] = [PROFILE_EFFORT, ...EFFORTS.map((e) => e.value)];
         setModel(saved.model && names.includes(saved.model) ? saved.model : (cfg.roles.tactical ?? cfg.roles.default ?? ms[0]?.name ?? EXTERNAL_AGENT));
         setEffort(saved.effort && efforts.includes(saved.effort) ? saved.effort : PROFILE_EFFORT);
-        setDifficulty(typeof saved.difficulty === 'string' ? saved.difficulty : cfg.agent.difficulty);
+        const d = typeof saved.difficulty === 'string' ? saved.difficulty : cfg.agent.difficulty;
+        setDifficulty(d);
+        if (RANK.test(d.trim())) setLastRank(d.trim());
         setRounds(Number.isInteger(saved.rounds) && saved.rounds! >= 1 && saved.rounds! <= 50 ? saved.rounds! : 1);
         setRecord(saved.record === true);
       })
@@ -185,8 +194,10 @@ function StartForm({ onChange }: { onChange: () => void }) {
   };
   const pickDifficulty = (v: string) => {
     setDifficulty(v);
+    if (RANK.test(v.trim())) setLastRank(v.trim());
     save({ difficulty: v });
   };
+  const pickDifficultyMode = (v: string) => pickDifficulty(v === HIGHEST ? HIGHEST : lastRank);
   const pickRounds = (v: number) => {
     setRounds(v);
     save({ rounds: v });
@@ -200,6 +211,8 @@ function StartForm({ onChange }: { onChange: () => void }) {
     save({ record: v });
   };
 
+  const highest = difficulty.trim() === HIGHEST || difficulty.trim() === 'highest';
+  const rankError = !highest && difficulty.trim() && !RANK.test(difficulty.trim()) ? '写成 A8-1 这样' : undefined;
   const profileEffort = effortName(models.find((m) => m.name === model)?.reasoning_effort);
   const mcp = `${window.location.origin}/mcp`;
 
@@ -241,8 +254,11 @@ function StartForm({ onChange }: { onChange: () => void }) {
           options={guides.map((g) => ({ value: g.id, label: `${g.code} ${g.title}`, keywords: [...g.carries, ...g.traits] }))} />
       )}
       <div className={page.fields2}>
-        <Input label="难度" placeholder="A8-1" value={difficulty} onChange={(e) => pickDifficulty(e.target.value)} />
+        <Select label="难度" options={DIFFICULTY_MODES} value={highest ? HIGHEST : PICK_RANK} onValueChange={pickDifficultyMode} />
         <NumberField label="局数" min={1} max={50} value={rounds} onValueChange={pickRounds} />
+        {!highest && (
+          <Input label="职级" placeholder="A8-1" value={difficulty} error={rankError} onChange={(e) => pickDifficulty(e.target.value)} />
+        )}
       </div>
       <Checkbox label="录像" checked={record} onCheckedChange={(v) => pickRecord(v === true)} />
       {saveError && <Alert tone="danger" title="选项没有保存">{saveError}</Alert>}

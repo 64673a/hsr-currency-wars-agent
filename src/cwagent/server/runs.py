@@ -269,6 +269,7 @@ class PlayController:
     def start(self, *, model: str | None = None, effort: str | None = None, difficulty: str | None = None,
               max_steps: int = 700, rounds: int = 1, guide: str | None = None, record: bool = False) -> dict[str, Any]:
         """连续打 rounds 局(每局一个记录目录),中途可以停止。record 时每局各录一个 video.mp4。"""
+        from ..orchestrator.difficulty import HIGHEST, parse_target
         from ..orchestrator.loop import RunOptions
         from ..orchestrator.session import build_runner, find_guide, run_session
 
@@ -281,6 +282,8 @@ class PlayController:
         cfg = self.store.load()
         if difficulty:
             cfg = cfg.model_copy(update={"agent": cfg.agent.model_copy(update={"difficulty": difficulty})})
+        if parse_target(cfg.agent.difficulty) is None:
+            raise RuntimeError(f"难度「{cfg.agent.difficulty}」看不懂:写成 A8-1 这样的职级加层数,或「{HIGHEST}」")
         external = model == EXTERNAL
         if not external:
             cfg.endpoint(model) if model else cfg.role_endpoint("tactical")   # 模型配置有误时在这里就报错

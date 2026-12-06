@@ -68,7 +68,7 @@ TOOLS = [
     Tool(name="rules", description="读取玩法、规则和操作说明。开始前读一次,上下文被压缩后再读。", input_schema=_EMPTY),
     Tool(name="start_run", description="开始一局对局,等到第一个需要你判断的局面后返回它。",
          input_schema={"type": "object", "properties": {
-             "difficulty": {"type": "string", "description": "难度,如 A8-1;不填用设置里的"}}}),
+             "difficulty": {"type": "string", "description": "难度:如 A8-1(职级加层数),或「最高职级」;还没解锁时按最高职级开局。不填用设置里的"}}}),
     Tool(name="wait", description="等下一个需要你判断的局面并返回它。返回「还在等待」时再调用一次。", input_schema=_EMPTY),
     Tool(name="act", description=ACT_TOOL.description + "执行完后返回执行结果和下一个需要判断的局面。",
          input_schema=ACT_TOOL.parameters),
