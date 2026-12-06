@@ -120,7 +120,7 @@ STABLE_GAP = 0.3      # 判断画面是否稳定:隔这么久再截一张比较
 STABLE_TRIES = 6      # 最多比几次(约 2 秒),还在动就用最后一帧
 STABLE_DIFF = 3.0     # 缩略灰度图整屏逐像素平均差(0~255)低于这个值算稳定
 RECHECK_WAIT = 1.0    # 模型要求复查时先等这么久(动画放完)再重新截图识别
-OTHER_TURNS = 4       # 备战以外的回合最多问几轮,超过就重新开一个回合(清掉对话)
+OTHER_TURNS = 8       # 备战以外的回合最多问几轮,超过就重新开一个回合(清掉对话;投资策略/光环多次刷新与开拓商店常到 4~5 轮)
 STUCK_WARN = 3        # 同一节点第几次开备战回合时提醒模型前面没推进
 STUCK_PAUSE = 5       # 同一节点开到第几次备战回合就暂停,请人处理
 DIFFICULTY_LLM_STEPS = 8   # 难度交给模型后最多调几步
@@ -331,7 +331,7 @@ class Trace:
 class Runner:
     def __init__(self, device, brain: ScreenAgent, trace: Trace, *, ocr: Ocr | None = None,
                  on_companion: Callable[[str, str], None] | None = None, log: Callable[[str], None] = print,
-                 difficulty: str = "A8-1", portraits: Portraits | None = None, prepare_turns: int = 3,
+                 difficulty: str = "A8-1", portraits: Portraits | None = None, prepare_turns: int = 8,
                  settle: bool = True, equipment: EquipmentBook | None = None, guides: GuideAdvisor | None = None,
                  trailblazer: str = "", guide: Guide | None = None):
         self.device = device
