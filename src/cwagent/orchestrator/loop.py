@@ -131,7 +131,7 @@ BOSS_PREP_BUTTON = r"^(选择主角|出战)$"
 BOSS_PREP_BUTTON_AREA = (0.86, 0.60, 0.14, 0.15)
 SPOTLIGHT_INFO_CLOSE = (0.970, 0.060)   # 「主角光环与奇遇详情」右上角的 X(实机关掉过;M7A 也点这里)
 CHOICE_SCREENS = {"supply", "strategy_choice", "environment_choice", "encounter_choice", "spotlight_choice",
-                  "spotlight_info", "ranger", "dance", "garden", "hack", "tea_break", "clara_mod", "mentor",
+                  "spotlight_info", "ranger", "dance", "garden", "hack", "tea_break", "clara_mod", "mentor", "dragon_bond",
                   "equipment_reward", "privilege_choice"}
 CRYSTAL_TRIES = 2          # 同一节点开晶矿连续几次没开成就放过这个节点
 # 待选择的弹窗(奇兽花园等)点「收起」后,备战界面左上出现的「展开」(M7A 的 PREP_EXPAND:1920 宽下 460~670, 38~126)

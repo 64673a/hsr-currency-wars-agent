@@ -83,8 +83,8 @@ REST = (0.006, 0.011)
 # 巡海游侠任命……)、开拓银轨盖上的开拓商店、奇遇伙伴横幅等。它们出来以后,后面的拖动、装备、点击都落在弹窗上:
 # 2026-11-16~21 的对局里 30 多次,装备报「装备栏没有变化」、合成报「没有出现合成确认」、拿武装箱读到的是
 # 骇入效果的选项、出战报了成功其实没出战(弹窗盖住了左上角「备战阶段」)
-POPUPS = {"dance", "hack", "garden", "ranger", "clara_mod", "mentor", "rail_shop", "black_market", "equipment_reward",
-          "privilege_choice", "spotlight_replace", "spotlight_info", "spotlight_choice", "tap_continue", "tap_close",
+POPUPS = {"dance", "hack", "garden", "ranger", "clara_mod", "mentor", "dragon_bond", "rail_shop", "black_market",
+          "equipment_reward", "privilege_choice", "spotlight_replace", "spotlight_info", "spotlight_choice", "tap_continue", "tap_close",
           "reward_limit", "empty_front", "quit_dialog"}
 POPUP_NAMES = {"tap_continue": "点击空白处继续(奇遇伙伴横幅等)", "tap_close": "点击空白处关闭的面板",
                "reward_limit": "助燃券到上限的提示", "empty_front": "前台无角色的提示", "quit_dialog": "是否中断挑战"}

@@ -83,6 +83,11 @@ def companion_banner(boxes: list[TextBox]) -> tuple[float, float] | None:
     return (float(hint.x), float(hint.y)) if hint is not None else (0.5, 0.655)
 
 
+# 双龙吟弹窗:选 1 个羁绊加入(见 classify)
+DRAGON_BOND_PROMPT = "请选择[1一]个羁绊加入"
+DRAGON_BONDS = ("召唤", "治疗", "连击", "反击")
+
+
 def classify(boxes: list[TextBox]) -> str:
     # 断线提示盖在任何界面上面(M7A S2 资料)
     if has(boxes, "失去网络连接") and has(boxes, "是否尝试重新连接"):
@@ -140,6 +145,13 @@ def classify(boxes: list[TextBox]) -> str:
         return "garden"
     if has(boxes, "骇入效果") and (find(boxes, "^确认选择$|^确认更换$") or find(boxes, "^详情$")):
         return "hack"
+    # 双龙吟:选 1 个羁绊加入(M7A v2026.12.4 的 DRAGON_BOND;2026-12-06 外部用户那局 2-7 实机见过,原来认成备战界面,
+    # 前台全读成「认不出」,模型在弹窗上换人、出战)。左侧羁绊列表里也有「双龙吟」,标题按位置认
+    if find(boxes, DRAGON_BOND_PROMPT) and (find(boxes, "^双龙吟$", region=(0.45, 0.03, 0.20, 0.09))
+                                           or find(boxes, "^确认选择$")):
+        return "dragon_bond"
+    if find(boxes, "^确认选择$") and all(find(boxes, f"^{n}$", region=(0.30, 0.29, 0.50, 0.08)) for n in DRAGON_BONDS):
+        return "dragon_bond"
     # 以下三个界面取自 M7A v2026.11.18(local/ref/m7a-2026.11.18.md),还没实机核对;原来都落到 other 交给导航层
     if find(boxes, "机心巧匠", region=(0.45, 0.04, 0.17, 0.07)) and (
             has(boxes, "请选择1个强化效果|请选择一个强化效果") or find(boxes, "^确认选择$")):
@@ -192,6 +204,7 @@ ROLES = {
     "encounter_choice": "chooser", "supply": "chooser", "tea_break": "chooser",
     "rail_shop": "chooser", "black_market": "chooser", "ranger": "chooser", "dance": "chooser", "garden": "chooser",
     "hack": "chooser", "clara_mod": "strategic", "equipment_reward": "chooser", "mentor": "strategic",
+    "dragon_bond": "chooser",
 }
 
 
@@ -203,7 +216,7 @@ SCREEN_NAMES = {
     "prepare": "备战", "environment_choice": "投资环境", "strategy_choice": "投资策略", "spotlight_choice": "主角光环",
     "encounter_choice": "遭遇节点", "supply": "补给", "tea_break": "幕后茶歇", "difficulty": "难度选择",
     "spotlight_info": "主角光环与奇遇详情", "spotlight_replace": "替换主角光环", "rail_shop": "开拓商店", "black_market": "黑市商店", "ranger": "巡海游侠任命",
-    "dance": "梦境交织共舞", "garden": "奇兽花园", "hack": "骇入效果",
+    "dance": "梦境交织共舞", "garden": "奇兽花园", "hack": "骇入效果", "dragon_bond": "双龙吟",
     "clara_mod": "机心巧匠改装", "mentor": "从师", "equipment_reward": "选择装备", "privilege_choice": "特权赋予卡",
     "mode_resume": "继续已有对局",
     "other": "其他界面",
@@ -308,6 +321,9 @@ OVERLAY_HINTS = {
     "hack": """骇入效果:二选一。
 - 两列中心约 x 0.41 / 0.68,名字约 y 0.375,上方是效果说明。点名字选中,再点「确认选择」(约 0.777, 0.555);
   已经选过、改选时这个按钮是「确认更换」。""",
+    "dragon_bond": """双龙吟:从召唤、治疗、连击、反击四个羁绊里选 1 个加入。
+- 四张卡中心约 x 0.36 / 0.49 / 0.61 / 0.74,羁绊名约 y 0.33,下方「详情」(约 y 0.37)可看说明。
+  点卡片选中(选中的卡面变成金色),再点「确认选择」(约 0.78, 0.55),之后回到备战界面。""",
     "spotlight_info": """主角光环与奇遇详情:展示已选的主角光环和本局奇遇伙伴。
 - 顶部右侧是剩余重选次数;有剩余次数时,点某张已选光环卡下方的「重选主角」会消耗 1 次次数,同时重选该槽位的主角角色和光环(若出现「前往重选」引导提示,先点击引导文字收起)。
 - 不重选就点右上角关闭图标 (0.970, 0.060) 返回备战界面。""",
