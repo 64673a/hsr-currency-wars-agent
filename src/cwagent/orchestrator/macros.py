@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -592,7 +592,8 @@ class Damage:
 # 会自己打伤害、会出现在伤害统计里的羁绊(维护者 2026-12-06:只认这几个)。
 # 仙舟舰队的星槎、持续伤害的深红荆棘、云上五骁的五骁连携(羁绊说明写着「攻击敌方全体」),开拓银轨的列车、
 # 双龙吟的合击、追击的斩杀(维护者);梦境交织的共舞、击破的额外击破伤害不单独成格(维护者)。
-DAMAGE_TRAITS = ("仙舟舰队", "持续伤害", "开拓银轨", "云上五骁", "双龙吟", "追击")
+# 群攻的【灵魂】转移的伤害也单独成格(2026-12-07 那局录像:1-1 起每场都有,原来按角色认成了灵砂)。
+DAMAGE_TRAITS = ("仙舟舰队", "持续伤害", "开拓银轨", "云上五骁", "双龙吟", "追击", "群攻")
 
 _TRAIT_ICONS: list[tuple[str, np.ndarray]] | None = None
 
@@ -707,22 +708,42 @@ def _column_number(image: Image.Image, cx: float, ocr: Ocr) -> str:
     return ocr.line(image.crop(box), min_score=0.5)
 
 
+def _split_numbers(boxes: list[TextBox]) -> list[TextBox]:
+    """相邻两列的数字挨得近时会识别成一个框(2026-12-07 那局 2-7:「1572.2万 860.1万」,后一列就漏了):
+    按空格拆开,横坐标按字数在框里分。"""
+    out = []
+    for b in boxes:
+        parts = b.text.split()
+        if len(parts) < 2 or any(damage_value(p) is None for p in parts):
+            out.append(b)
+            continue
+        left, step, at = b.x - b.w / 2, b.w / len(b.text), 0
+        for part in parts:
+            start = b.text.index(part, at)
+            at = start + len(part)
+            out.append(TextBox(part, left + step * (start + at) / 2, b.y, step * len(part), b.h, b.score))
+    return out
+
+
 def damage_stats(image: Image.Image, boxes: list[TextBox], ocr: Ocr, portraits=None,
-                 traits: list[tuple[str, np.ndarray]] | None = None) -> list[Damage] | None:
+                 traits: list[tuple[str, np.ndarray]] | None = None,
+                 lineup: Collection[str] | None = None) -> list[Damage] | None:
     """读开着的「数据统计」面板;没打开返回 None。数字按列配给头像,头像用阵容的头像库认。
 
     只认带「万」「亿」的数,其余按 0(维护者 2026-12-06,加快识别):单独的「0」「1」整屏检测常漏,不去补读;
     只有柱子看得出来(够 1% 的量)、整屏又没读到带「万」的数时,才在那一列里补读一次。
     头像只给会点名的人认(占比到 1% 的,见 damage_text),认头像比识别文字慢。
     羁绊格底下没有色条,找不到卡:上方有带「万」的数、下方没有角色卡的列,先按羁绊图标认,认不出再按角色认
-    (2026-12-06 那局 1-5~1-7 三场都漏了仙舟舰队这一列,1-7 它是伤害第一)。traits 不给时用知识库的羁绊图标。"""
+    (2026-12-06 那局 1-5~1-7 三场都漏了仙舟舰队这一列,1-7 它是伤害第一)。traits 不给时用知识库的羁绊图标。
+    lineup:这场出战的角色名。面板里的卡比棋盘上的小,头像分数普遍偏低,先在出战的人里认,认不出再在全部角色里认
+    (2026-12-07 那局试用的千冶•刃每场都认成了没上场的灵砂:灵砂 0.77、千冶•刃 0.75)。"""
     if find(boxes, "^数据统计$", region=DAMAGE_PANEL_TITLE) is None:
         return None
     big = image.convert("RGB")
     if big.size != (1920, 1080):
         big = big.resize((1920, 1080))
     rgb = np.asarray(big)
-    numbers = [b for b in boxes if DAMAGE_NUMBERS[0] <= b.y <= DAMAGE_NUMBERS[1] and damage_value(b.text)]
+    numbers = [b for b in _split_numbers(boxes) if DAMAGE_NUMBERS[0] <= b.y <= DAMAGE_NUMBERS[1] and damage_value(b.text)]
     cards = damage_cards(big)
     found: dict[tuple[int, int], str | None] = {}     # 羁绊格 → 认出的羁绊名
     for b in numbers:
@@ -750,7 +771,7 @@ def damage_stats(image: Image.Image, boxes: list[TextBox], ocr: Ocr, portraits=N
             if r.trait:
                 continue
             if r.value is None or r.value / total >= NAMED_SHARE:
-                rid, _ = portraits.identify(bgr[DAMAGE_CARD_TOP:DAMAGE_STRIP[1], x0:x1])
+                rid, _ = portraits.identify(bgr[DAMAGE_CARD_TOP:DAMAGE_STRIP[1], x0:x1], only=lineup)
                 r.name = portraits.names.get(rid) if rid else None
     return out
 
@@ -774,15 +795,15 @@ def damage_text(rows: list[Damage]) -> str:
 
 
 def read_damage(device, ocr: Ocr, log: Callable[[str], None], boxes: list[TextBox], portraits=None,
-                debug: Path | None = None) -> list[Damage] | None:
-    """在节点结算页点开「数据统计」面板读每个人的伤害,再点 X 关掉。打不开返回 None。"""
+                debug: Path | None = None, lineup: Collection[str] | None = None) -> list[Damage] | None:
+    """在节点结算页点开「数据统计」面板读每个人的伤害,再点 X 关掉。打不开返回 None。lineup:这场出战的角色名。"""
     header = find(boxes, "^数据统计$", region=(0.5, 0.45, 0.3, 0.15))
     device.click(*((float(header.x) + DAMAGE_BUTTON_DX, float(header.y)) if header is not None else DAMAGE_BUTTON_DEFAULT))
     shot, rows = None, None
     for wait in (0.8, 0.8):
         time.sleep(wait)
         shot = device.grab()
-        rows = damage_stats(shot.image, ocr(shot.image, DAMAGE_OCR), ocr, portraits)
+        rows = damage_stats(shot.image, ocr(shot.image, DAMAGE_OCR), ocr, portraits, lineup=lineup)
         if rows is not None:
             break
     if rows is None:

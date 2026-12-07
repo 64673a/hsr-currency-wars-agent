@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -308,7 +309,7 @@ class Portraits:
             best = max(best, float(cv2.matchTemplate(art, qq, cv2.TM_CCOEFF_NORMED).max()))
         return best
 
-    def _score_avatars(self, card: np.ndarray) -> dict[str, float]:
+    def _score_avatars(self, card: np.ndarray, rids: set[str] | None = None) -> dict[str, float]:
         h, w = card.shape[:2]
         if w not in self._scaled:
             self._scaled[w] = [(rid, [cv2.resize(t, None, fx=w * AVATAR_SCALE * f, fy=w * AVATAR_SCALE * f,
@@ -324,17 +325,28 @@ class Portraits:
                 return -1.0
             return float(cv2.matchTemplate(window, t, cv2.TM_CCOEFF_NORMED).max())
 
-        first = [match(ts[0]) for _, ts in self._scaled[w]]
+        scaled = [(rid, ts) for rid, ts in self._scaled[w] if rids is None or rid in rids]
+        first = [match(ts[0]) for _, ts in scaled]
         top = sorted(range(len(first)), key=first.__getitem__, reverse=True)[:AVATAR_REFINE]
         scores: dict[str, float] = {}
-        for i, (rid, ts) in enumerate(self._scaled[w]):
+        for i, (rid, ts) in enumerate(scaled):
             s = max([first[i]] + [match(t) for t in ts[1:]]) if i in top else first[i]
             scores[rid] = max(scores.get(rid, -1.0), s)
         return scores
 
-    def identify(self, card: np.ndarray) -> tuple[str | None, float]:
+    def identify(self, card: np.ndarray, only: Collection[str] | None = None) -> tuple[str | None, float]:
+        """认卡面上的角色,返回 (role_id, 分数)。only:先只在这些角色(名字)里认,认不出再在全部角色里认
+        (知道范围时用,比如结算页数据统计面板里只会有这场出战的人)。"""
+        rids = {self.ids[n] for n in only or () if n in self.ids}
+        if rids:
+            rid, score = self._identify(card, rids)
+            if rid is not None:
+                return rid, score
+        return self._identify(card, None)
+
+    def _identify(self, card: np.ndarray, rids: set[str] | None) -> tuple[str | None, float]:
         if self.avatars:
-            scores = self._score_avatars(card)
+            scores = self._score_avatars(card, rids)
             if scores:
                 rid = max(scores, key=scores.__getitem__)
                 if scores[rid] >= AVATAR_MIN:
@@ -343,9 +355,11 @@ class Portraits:
         w = card.shape[1]
         scores: dict[str, float] = {}
         for rid, t in self.icons.items():
-            scores[rid] = self._score_icon(q, w, t)
+            if rids is None or rid in rids:
+                scores[rid] = self._score_icon(q, w, t)
         for rid, art in self.cards.items():
-            scores[rid] = max(scores.get(rid, -1.0), self._score_card(q, art))
+            if rids is None or rid in rids:
+                scores[rid] = max(scores.get(rid, -1.0), self._score_card(q, art))
         if not scores:
             return None, 0.0
         rid = max(scores, key=scores.__getitem__)

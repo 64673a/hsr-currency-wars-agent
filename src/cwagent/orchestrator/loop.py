@@ -2083,7 +2083,10 @@ class Runner:
         if self._battle_pending is None or self._damage is not None:
             return
         try:
-            rows = read_damage(self.device, self.ocr, self.log, boxes, self.portraits, debug=self.trace.root / "debug")
+            # 出战时重读过站位(见 ready 那里),这里的前台、后台就是这场出战的人
+            lineup = {s.name for s in self._board or [] if s.zone in ("front", "back") and s.name}
+            rows = read_damage(self.device, self.ocr, self.log, boxes, self.portraits, debug=self.trace.root / "debug",
+                               lineup=lineup)
         except UserInterrupt:
             raise
         except Exception as e:  # noqa: BLE001 - 读不出伤害不耽误继续

@@ -204,7 +204,7 @@ class OrderPortraits:
         self.names = {str(i): n for i, n in enumerate(names)}
         self.shapes = []
 
-    def identify(self, card):
+    def identify(self, card, only=None):
         self.shapes.append(card.shape[:2])
         return str(len(self.shapes) - 1), 0.8
 
@@ -313,3 +313,29 @@ def test_brief_ops_drops_program_details():
             "点击「刷新次数3」", "点击「遭遇其二」", "点击「遭遇其二」", "点击「选择」",
             "复查:已等动画放完,重新截图识别,结果见新的局面"]
     assert brief_ops(done) == "买商店第 1 格(希露瓦);把道具「冶金炉」拖到;点击「遭遇其二」×2"
+
+
+def test_damage_panel_aoe_trait_and_trial_card():
+    """2026-12-07 那局录像:群攻的【灵魂】转移的伤害单独成格(原来不在 DAMAGE_TRAITS 里,按角色认成了灵砂);
+    试用的千冶•刃在全部角色里认是灵砂(0.77 对 0.75),按这场出战的人认才对。每场的伤害占比都写着两个「灵砂」。"""
+    from cwagent.orchestrator.macros import DAMAGE_OCR
+    from cwagent.vision.board import Portraits
+    from cwagent.vision.ocr import Ocr
+
+    ocr = Ocr()
+    names = {"122202": "灵砂", "150702": "千冶•刃", "100402": "瓦尔特", "140402": "万敌"}
+    portraits = Portraits(FIXTURES / "portraits", names)
+    image = Image.open(FIXTURES / "damage-1-1-aoe-trial.jpg")
+    boxes = ocr(image, DAMAGE_OCR)
+    rows = damage_stats(image, boxes, ocr, portraits, fixture_traits(), lineup={"千冶•刃", "万敌", "瓦尔特"})
+    assert [(r.name, r.trait) for r in rows] == [("瓦尔特", False), ("群攻", True), ("万敌", False), ("千冶•刃", False)]
+    assert damage_text(rows) == "瓦尔特 79%、群攻(羁绊) 7%、万敌 7%、千冶•刃 6%"
+    assert damage_stats(image, boxes, ocr, portraits, fixture_traits())[3].name == "灵砂"   # 不给出战阵容时认错
+
+    # 2-7:相邻两列的「1572.2万」「860.1万」识别成了一个框,拆开后开拓银轨那一列才不漏
+    image = Image.open(FIXTURES / "damage-2-7-aoe.jpg")
+    rows = damage_stats(image, ocr(image, DAMAGE_OCR), ocr, None, fixture_traits())
+    assert [(r.name, r.value) for r in rows if r.trait] == [("群攻", pytest.approx(183814000)),
+                                                             ("开拓银轨", pytest.approx(8601000))]
+    assert [r.value for r in rows][:7] == pytest.approx([2750625000, 682675000, 183814000, 84441000, 15722000,
+                                                         8601000, 5290000])
