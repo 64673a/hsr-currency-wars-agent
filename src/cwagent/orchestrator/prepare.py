@@ -185,6 +185,7 @@ class PrepareExecutor:
         self.understaffed: dict[str, str | None] = {}
         self.short_ok: str | None = None            # 已按模型的决定点了确认的节点(确认没点下去时主循环补点)
         self.roster: Callable[[], dict[str, set[int]]] | None = None   # 角色名 → 费用(Runner 给;roll 认牌、算二星)
+        self.positions: Callable[[], dict[str, str]] | None = None     # 角色键 → 前台/后台/前后台(move 站错位置提醒)
         self.guide_roles: Callable[[], set[str]] | None = None         # 已挂攻略的最终阵容角色名(roll 缺卡刹车用)
         # 模型给编号时看到的装备栏(Runner 每轮识别时给);程序自己合成、装备后跟着改。拿武装箱、卖掉带装备的角色、
         # 用拆装扳手都会把装备拿进或放回装备栏、整栏重排,模型的编号就不对了(2026-11-21 那局 1-9 把轮滑鞋误装给了花火)
@@ -192,6 +193,22 @@ class PrepareExecutor:
         # 场上的角色名 → 奇兽花园已经凑到的各档(Runner 按知识库给);这局已经凑到过的档不会再弹免费招聘
         self.garden_tiers: Callable[[list[str]], set[int]] | None = None
         self.garden_seen: set[int] = set()
+
+    def _wrong_zone_note(self, *pairs: tuple[str | None, str | None]) -> str:
+        """move 完成后检查是否有前台角色被放到后台(后台角色可以站前台,不提醒)。"""
+        if self.positions is None:
+            return ""
+        pos_map = self.positions()
+        if not pos_map:
+            return ""
+        notes = []
+        for who, zone in pairs:
+            if not who or zone != "back":
+                continue
+            pos = pos_map.get(re.sub(r"[·•・]", "·", who), "") or pos_map.get(who, "")
+            if pos == "前台":
+                notes.append(f"{who}是前台角色,放后台不行动、所有技能失效")
+        return ";".join(notes)
 
     def _garden_new(self, occupied: dict[tuple[str, int], str] | None) -> bool:
         """按场上的人算奇兽花园凑到的档;有这局第一次凑到的档(会弹免费招聘)返回 True。星徽加入的人不算。"""
@@ -845,6 +862,7 @@ class PrepareExecutor:
                         down = a.zone != "bench" and a.to_zone == "bench"
                         if occupied is not None and self.deployed and dst not in occupied and (up or down):
                             self.deployed = shift(self.deployed, 1 if up else -1)
+                        moving = there = None
                         if occupied is not None:
                             moving, there = occupied.pop(src), occupied.pop(dst, None)
                             occupied[dst] = moving
@@ -854,7 +872,8 @@ class PrepareExecutor:
                             slot_copies[dst] = mc
                             if tc is not None:
                                 slot_copies[src] = tc
-                        out.results.append(text)
+                        note = self._wrong_zone_note((moving, a.to_zone), (there, a.zone))
+                        out.results.append(text + (f"(注意:{note})" if note else ""))
                         watch = watch or up or down
                         garden = self._garden_new(occupied) or garden
                     else:

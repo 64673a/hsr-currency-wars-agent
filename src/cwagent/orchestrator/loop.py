@@ -361,6 +361,7 @@ class Runner:
                                        open_crystals=self._open_crystals_on_request,
                                        on_shop_closed=self._on_shop_closed)
         self.prepare.roster = self._role_costs
+        self.prepare.positions = lambda: self._role_facts().positions
         self.prepare.guide_roles = lambda: (self._guide.final_names if self._guide is not None else set())
         self.prepare.garden_tiers = lambda names: self._role_facts().tiers(GARDEN, names)
         self._chimeras: dict[str, tuple[str, str]] = {}        # 这局读过详情的奇美拉:名字 →(效果, 连携效果)
@@ -867,7 +868,9 @@ class Runner:
                                "name": b.name, "stars": b.stars, "score": round(b.score, 2), "cost": b.cost,
                                "halo": b.halo, "mark": b.mark, **({"stars_unsure": True} if b.stars_unsure else {})}
                               for b in board if not b.empty or b.mark]
-            lines.append("阵容(格子编号从左到右、从 1 开始;「认不出」表示有角色但没认出是谁):\n" + format_board(board))
+            role_facts = self._role_facts()
+            lines.append("阵容(格子编号从左到右、从 1 开始;「认不出」表示有角色但没认出是谁):\n"
+                         + format_board(board, positions=role_facts.positions))
             if self._recheck:
                 lines.append("复查结果(和上一轮识别比):" + recheck_diff(before, board))
             names = sorted({b.name for b in board if b.name and not b.name.startswith("道具")})

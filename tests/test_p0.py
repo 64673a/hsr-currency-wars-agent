@@ -692,3 +692,32 @@ def test_simple_worn_in_situation(tmp_path):
     no_bag = situation.render(board=board, hud=hud, shop=[], two_star=set(), facts=facts,
                               equipped=worn, bag_simple=False)
     assert "再穿简易装备会合成进阶装备" not in no_bag
+
+
+def test_misplaced_in_situation(tmp_path):
+    """局面要点标出站到后台的前台角色(不行动、所有技能失效);后台角色站前台可以正常吃自身效果,不算站错。"""
+    import sqlite3
+
+    db = tmp_path / "k.sqlite"
+    con = sqlite3.connect(db)
+    con.executescript("CREATE TABLE roles (name TEXT, summary TEXT); CREATE TABLE traits (name TEXT, data TEXT);"
+                      "CREATE TABLE equipment (name TEXT, data TEXT);")
+    con.executemany("INSERT INTO roles VALUES (?, ?)", [
+        ("大黑塔", json.dumps({"cost": 2, "position": "前台", "traits": ["群攻"]})),
+        ("花火", json.dumps({"cost": 2, "position": "前台", "traits": ["梦境交织"]})),
+        ("黑天鹅", json.dumps({"cost": 1, "position": "后台", "traits": ["梦境交织"]})),
+        ("灵砂", json.dumps({"cost": 1, "position": "前后台", "traits": ["群攻"]})),
+    ])
+    con.commit()
+    con.close()
+    facts = situation.RoleFacts.load(db)
+    assert facts.positions == {"大黑塔": "前台", "花火": "前台", "黑天鹅": "后台", "灵砂": "前后台"}
+
+    s = lambda zone, i, name: Slot(zone, i, 0.5, 0.5, name=name, score=0.9, stars=1)  # noqa: E731
+    board = [s("front", 0, "大黑塔"), s("front", 1, "黑天鹅"), s("back", 0, "灵砂"), s("back", 1, "花火")]
+    assert situation.misplaced(board, facts) == ["后台 2 号 花火(前台角色站后台不行动、所有技能失效)"]
+
+    hud = Hud(node="1-6", hp=74, gold=8, level=6, exp="2/40", deployed="4/6")
+    text = situation.render(board=board, hud=hud, shop=[], two_star=set(), facts=facts)
+    assert "- 站错位置:后台 2 号 花火(前台角色站后台不行动、所有技能失效)" in text
+    assert "黑天鹅" not in text.split("站错位置:")[1].splitlines()[0]

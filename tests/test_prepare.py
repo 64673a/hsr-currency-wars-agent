@@ -60,3 +60,26 @@ def test_deployed_count_follows_moves():
     # 备战席挪到备战席空格:人数不变
     ex.run([Action(type="move", zone="bench", index=1, to_zone="bench", to_index=6)], [], board)
     assert ex.deployed == "3/3"
+
+
+def test_move_warns_when_front_role_placed_in_back():
+    """前台角色移到后台时给出客观提醒(不拦截操作);后台角色移到前台可以正常吃自身效果,不提醒。"""
+    dev = Dev()
+    ex = PrepareExecutor(dev, ocr=lambda im: [], raw=lambda a, b: "", sleep=lambda s: None)
+    ex.positions = lambda: {"花火": "前台", "黑天鹅": "后台", "灵砂": "前后台"}
+    ex.deployed = "5/6"
+    board = [Slot("front", 0, 0.47, 0.451, name="灵砂", score=0.9),
+             Slot("back", 0, 0.352, 0.638, name="黑天鹅", score=0.9),
+             Slot("bench", 0, 0.229, 0.845, name="花火", score=0.9)]
+    r = ex.run([Action(type="move", zone="bench", index=1, to_zone="back", to_index=2)], [], board)
+    assert "花火是前台角色,放后台不行动、所有技能失效" in r.results[0]
+    # 灵砂(前后台)换去后台、花火(前台)换去前台:不提醒
+    board2 = [Slot("front", 0, 0.47, 0.451, name="灵砂", score=0.9),
+              Slot("back", 1, 0.411, 0.638, name="花火", score=0.9)]
+    r2 = ex.run([Action(type="move", zone="front", index=1, to_zone="back", to_index=2)], [], board2)
+    assert "失效" not in r2.results[0]
+    # 黑天鹅(后台)和花火(前台)互换:只提醒花火被放到后台,黑天鹅站前台不提醒
+    board3 = [Slot("front", 0, 0.47, 0.451, name="花火", score=0.9),
+              Slot("back", 0, 0.352, 0.638, name="黑天鹅", score=0.9)]
+    r3 = ex.run([Action(type="move", zone="front", index=1, to_zone="back", to_index=1)], [], board3)
+    assert "花火是前台角色" in r3.results[0] and "黑天鹅" not in r3.results[0]

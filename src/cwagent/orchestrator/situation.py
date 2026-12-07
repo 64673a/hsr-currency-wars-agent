@@ -28,6 +28,7 @@ class RoleFacts:
     """角色 → 羁绊,羁绊 → 各档人数,星徽 → 羁绊。从知识库读一次。"""
 
     traits_of: dict[str, list[str]] = field(default_factory=dict)
+    positions: dict[str, str] = field(default_factory=dict)    # 角色键 → 能站的位置(前台 / 后台 / 前后台)
     costs: dict[str, set[int]] = field(default_factory=dict)   # 角色键 → 费用(供补位候选显示几费)
     display: dict[str, str] = field(default_factory=dict)      # 角色键 → 展示名
     layers: dict[str, list[int]] = field(default_factory=dict)
@@ -63,6 +64,8 @@ class RoleFacts:
                 info = json.loads(summary)
                 k = _key(name)
                 out.traits_of[k] = list(info.get("traits") or [])
+                if info.get("position"):
+                    out.positions[k] = info["position"]
                 out.display[k] = name
                 if info.get("cost"):
                     out.costs.setdefault(k, set()).add(int(info["cost"]))
@@ -123,6 +126,23 @@ def economy(gold: int | None, exp: str | None, *, free_refresh: int | None = Non
         else:
             parts.append(f"免费刷新 {free_refresh} 次")
     return ";".join(parts)
+
+
+def wrong_zone(zone: str, position: str) -> bool:
+    """前台角色站后台会没有任何效果、不行动、所有技能失效;后台角色可以站前台(能吃自身技能/遗器/光锥),不算站错。"""
+    return zone == "back" and position == "前台"
+
+
+def misplaced(board: list, facts: RoleFacts) -> list[str]:
+    """场上站错位置的角色:前台角色站在后台(不行动、所有技能失效)。"""
+    out = []
+    for s in board:
+        if s.zone != "back" or not s.name:
+            continue
+        pos = facts.positions.get(_key(s.name), "")
+        if wrong_zone(s.zone, pos):
+            out.append(f"后台 {s.index + 1} 号 {s.name}(前台角色站后台不行动、所有技能失效)")
+    return out
 
 
 def simple_worn(board: list, equipped: dict[str, list[str]] | None, facts: RoleFacts) -> list[str]:
@@ -292,6 +312,10 @@ def render(*, board: list | None, hud, shop: list | None, two_star: set[int], fa
         parts.append("- 经济:" + eco)
     if board:
         parts.append("- 站位:" + seats(board, hud.deployed, front_slots))
+        if facts is not None:
+            wrong = misplaced(board, facts)
+            if wrong:
+                parts.append("- 站错位置:" + ";".join(wrong))
         count, lines = copies(board)
         if lines:
             parts.append("- 同名张数(场上 + 备战席):" + ";".join(lines))

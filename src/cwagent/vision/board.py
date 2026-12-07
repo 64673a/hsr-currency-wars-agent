@@ -483,8 +483,8 @@ def recheck_diff(before: list[Slot] | None, after: list[Slot]) -> str:
     return ";".join(changes) if changes else "和上一轮一致"
 
 
-def format_board(board: list[Slot]) -> str:
-    """给模型看的阵容(含每格坐标)。"""
+def format_board(board: list[Slot], *, positions: dict[str, str] | None = None) -> str:
+    """给模型看的阵容(含每格坐标)。positions 传入时标出角色前后台定位,前台角色站在后台时注明站错位置。"""
     lines = []
     for zone, label in (("front", "前台"), ("back", "后台"), ("bench", "备战席")):
         cells = []
@@ -495,8 +495,12 @@ def format_board(board: list[Slot]) -> str:
             else:
                 who = s.name or "认不出"
                 star = " 星级待定(画面在变,以截图为准)" if s.stars_unsure else f" {s.stars}星" if s.stars else ""
-                extra = "、".join(x for x in (f"{s.cost}费" if s.cost else "", "主角光环" if s.halo else "",
-                                              s.mark) if x)
+                pos = ""
+                if positions and s.name:
+                    pos = positions.get(re.sub(r"[·•・]", "·", s.name), "") or positions.get(s.name, "")
+                wrong = zone == "back" and pos == "前台"
+                extra = "、".join(x for x in (f"{s.cost}费" if s.cost else "", pos, "站错位置" if wrong else "",
+                                              "主角光环" if s.halo else "", s.mark) if x)
                 cells.append(f"{s.index + 1}号 {who}{star}" + (f"({extra})" if extra else "") + f" ({s.x:.3f},{s.y:.3f})")
         lines.append(f"- {label}:" + ";".join(cells))
     return "\n".join(lines)

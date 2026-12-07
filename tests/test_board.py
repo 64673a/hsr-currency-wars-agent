@@ -18,6 +18,15 @@ def test_slots_and_format():
              Slot("bench", 0, 0.2285, 0.845, score=0.4, stars=1)]
     text = format_board(board)
     assert "1号 万敌 2星 (0.389,0.372)" in text and "2号(空)" in text and "1号 认不出 1星" in text
+    pos_board = [Slot("front", 0, 0.3885, 0.372, name="黑天鹅", score=0.9, stars=1, cost=1),
+                 Slot("back", 0, 0.352, 0.638, name="花火", score=0.9, stars=1, cost=2),
+                 Slot("back", 1, 0.411, 0.638, name="灵砂", score=0.9, stars=1, cost=1),
+                 Slot("bench", 0, 0.2285, 0.845, name="花火", score=0.9, stars=1, cost=2)]
+    pos_text = format_board(pos_board, positions={"黑天鹅": "后台", "花火": "前台", "灵砂": "前后台"})
+    assert "1号 黑天鹅 1星(1费、后台)" in pos_text and "黑天鹅 1星(1费、后台、站错位置)" not in pos_text
+    assert "1号 花火 1星(2费、前台、站错位置)" in pos_text
+    assert "2号 灵砂 1星(1费、前后台)" in pos_text and "灵砂 1星(1费、前后台、站错位置)" not in pos_text
+    assert "- 备战席:1号 花火 1星(2费、前台)" in pos_text
 
 
 def test_shop_open_and_hud_text():
