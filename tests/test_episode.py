@@ -128,7 +128,7 @@ def test_prepare_actions_rejected_elsewhere_and_error_restores(monkeypatch):
     monkeypatch.setattr(screen_agent, "complete", lambda *a, **k: answers.pop(0))
     ep = Episode(id=1, key=("other",), screen="other", node=None, role="navigator", max_turns=4)
     d = agent().decide(ep, "开场")
-    assert "只能在备战界面使用" in d.error and ep.pending == []
+    assert "只能在备战界面使用" in d.error and ep.pending == [] and "盖在备战界面上" not in d.error
 
     def fail(*a, **k):
         raise LLMError("超时")
@@ -340,3 +340,13 @@ def test_shop_cards_do_not_recall_memories():
     ep = Episode(id=2, key=("prepare", "1-7"), screen="prepare", node="1-7", role="tactical", max_turns=4)
     _, recalled = a.opening(ep, shop_open + [box("开拓银轨", 0.07, 0.23)], ledger=RunLedger(), nodes={"battle"})
     assert recalled == ["M1 开拓商店不会自动刷新"]
+
+
+def test_prepare_actions_in_rail_shop_say_close_first(monkeypatch):
+    """2026-12-07 那局在开拓商店里发「关掉商店 + 买经验 + 出战」被撤回:说明要先只发关掉它的点击。"""
+    answers = [reply({"analysis": "关掉再出战", "actions": [{"type": "click", "x": 0.006, "y": 0.011},
+                                                           {"type": "buy_exp", "times": 1}, {"type": "ready"}]})] * 4
+    monkeypatch.setattr(screen_agent, "complete", lambda *a, **k: answers.pop(0))
+    ep = Episode(id=1, key=("rail_shop", "1-8"), screen="rail_shop", node="1-8", role="chooser", max_turns=4)
+    d = agent().decide(ep, "开拓商店")
+    assert "buy_exp、ready 只能在备战界面使用:开拓商店盖在备战界面上,这一组只发关掉它的点击" in d.error

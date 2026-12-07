@@ -32,6 +32,7 @@ PREPARE_ONLY = {"buy", "sell", "move", "refresh", "roll", "buy_exp", "ready", "c
                 "open_crystals"}
 ROLL_REFRESHES = 10     # roll 不填 max_refresh 时最多刷新几次
 ROLL_MAX = 30
+OVER_PREPARE = {"rail_shop": "开拓商店", "black_market": "黑市商店"}   # 盖在备战界面上、关掉就回到备战的面板
 LOOKS = ("zoom", "inspect", "recheck")   # 只看不操作:单独提交,不占决策次数(有上限)
 LOOKUP_NAMES = {"guides": "攻略", "guide": "攻略全文", "memory": "经验", "equipment": "攻略常配装备",
                 "recipe": "装备配方"}
@@ -619,7 +620,11 @@ class ScreenAgent:
                     data = ActInput.model_validate(call.arguments)
                     wrong = [a.type for a in data.actions if a.type in PREPARE_ONLY] if episode.screen != "prepare" else []
                     if wrong:
-                        raise ValueError(f"{'、'.join(wrong)} 只能在备战界面使用")
+                        over = OVER_PREPARE.get(episode.screen)
+                        # 2026-12-07 那局在开拓商店里发「关掉商店 + 买经验 + 出战」被撤回,原来只说只能在备战界面用
+                        raise ValueError(f"{'、'.join(wrong)} 只能在备战界面使用" + (
+                            f":{over}盖在备战界面上,这一组只发关掉它的点击,回到备战界面后程序会把局面交给你,再发这些操作"
+                            if over else ""))
                     episode.pending = [call.id] + [i for i in ids if i != call.id]
                     episode.waiting = all(a.type == "wait" for a in data.actions)
                     episode.analysis = data.analysis
