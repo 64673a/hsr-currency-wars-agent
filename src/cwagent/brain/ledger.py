@@ -153,6 +153,12 @@ class RunLedger:
             return set()
         return self.node_kinds.get(node, set()) | self.node_kinds.get(next_node(node) or "", set())
 
+    def final_node(self, node: str | None) -> bool:
+        """本局最后一个节点:第三位面的节点已经收集到,而且这个节点后面没有了。"""
+        nxt = next_node(node or "")
+        return (nxt is not None and node.startswith("3-") and nxt not in self.node_kinds
+                and any(k.startswith("3-") for k in self.node_kinds))
+
     def node_brief(self, node: str | None) -> str:
         """节点号对应的简明类型与标记(优先位面详情读到的,没读到时按 node_kinds 兜底)。"""
         if not node:

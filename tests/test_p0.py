@@ -721,3 +721,17 @@ def test_misplaced_in_situation(tmp_path):
     text = situation.render(board=board, hud=hud, shop=[], two_star=set(), facts=facts)
     assert "- 站错位置:后台 2 号 花火(前台角色站后台不行动、所有技能失效)" in text
     assert "黑天鹅" not in text.split("站错位置:")[1].splitlines()[0]
+
+
+def test_final_node_fact():
+    """2026-12-07 那局 3-7(最终首领)带着 54 金币和一个好运令牌打完:局面要点写明这是最后一个节点。"""
+    from cwagent.brain.ledger import RunLedger
+
+    led = RunLedger()
+    assert not led.final_node("3-7")                        # 第三位面的节点还没收集到时不判断
+    led.node_kinds.update({f"3-{i}": {"battle"} for i in range(1, 8)})
+    assert led.final_node("3-7") and not led.final_node("3-6") and not led.final_node("2-7")
+    hud = Hud(node="3-7", gold=54)
+    text = situation.render(board=None, hud=hud, shop=[], two_star=set(), facts=None, final=True)
+    assert "- 本局最后一个节点:这一场打完对局就结束" in text and "- 经济:金币 54" in text and "下个节点利息" not in text
+    assert "最后一个节点" not in situation.render(board=None, hud=hud, shop=[], two_star=set(), facts=None)

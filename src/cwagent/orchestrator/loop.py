@@ -916,7 +916,7 @@ class Runner:
                                      front_slots=(self.prepare.counts or {}).get("front", 4),
                                      trial=self._trial, equipped=self.ledger.equipped,
                                      free_refresh=free_refresh, free_refresh_stale=free_refresh_stale,
-                                     bag_simple=bag_simple)
+                                     bag_simple=bag_simple, final=self.ledger.final_node(hud.node))
             if facts:
                 lines.append(facts)
         except Exception as e:  # noqa: BLE001 - 局面要点算错不影响模型照常决策
