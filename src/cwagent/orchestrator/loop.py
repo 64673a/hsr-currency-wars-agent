@@ -345,7 +345,8 @@ class Runner:
         self.log = log
         self.prepare_turns = prepare_turns
         self.settle_frames = settle
-        self.ledger = RunLedger(difficulty=difficulty)
+        self.ledger = RunLedger(difficulty=difficulty,
+                                simple_items=equipment.simple_names() if equipment is not None else set())
         self.episode: Episode | None = None
         self._ids = itertools.count(1)
         self._results: list[str] = []     # 上一组操作的执行结果,下一轮交给模型
@@ -895,9 +896,11 @@ class Runner:
                 if desc and self.ledger.add_entry(f"道具:{it.name}", f"- [道具] {it.name}:{desc}") \
                         and self.episode is not None:
                     lines.append(f"(新道具)【{it.name}】{desc}")
+        bag_simple = False
         if self.equipment is not None and self.equipment_reader is not None:
             items = self.equipment_reader.read(image)
             self.prepare.bag_seen = [i.name for i in items]   # 模型按这一栏给编号;执行时装备栏变了就先停下
+            bag_simple = any(i.name and self.equipment.category(i.name) == "简易装备" for i in items)
             state["equipment"] = [{"index": i.index, "name": i.name, "score": round(i.score, 2)} for i in items]
             text, equip_names = self.equipment.describe(items, names, self.ledger.items)
             lines.append(text)
@@ -908,7 +911,8 @@ class Runner:
             facts = situation.render(board=self._board, hud=hud, shop=cards, two_star=two, facts=self._role_facts(),
                                      front_slots=(self.prepare.counts or {}).get("front", 4),
                                      trial=self._trial, equipped=self.ledger.equipped,
-                                     free_refresh=free_refresh, free_refresh_stale=free_refresh_stale)
+                                     free_refresh=free_refresh, free_refresh_stale=free_refresh_stale,
+                                     bag_simple=bag_simple)
             if facts:
                 lines.append(facts)
         except Exception as e:  # noqa: BLE001 - 局面要点算错不影响模型照常决策
@@ -923,6 +927,8 @@ class Runner:
     def _role_facts(self) -> situation.RoleFacts:
         if self._facts is None:
             self._facts = situation.RoleFacts.load(paths.knowledge_db())
+            if not self.ledger.simple_items and self._facts.simple_items:
+                self.ledger.simple_items = set(self._facts.simple_items)
         return self._facts
 
     def _role_costs(self) -> dict[str, set[int]]:

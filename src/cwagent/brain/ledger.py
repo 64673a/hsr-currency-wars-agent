@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 
 from ..knowledge.index import strip_guide_stats
 
-from ..vision.equipment import HACK_MOD
+from ..vision.equipment import HACK_MOD, family
 
 MAX_LINE = 600       # 本局经历每条最长
 MAX_DIRECTION = 800
@@ -76,6 +76,7 @@ class RunLedger:
     node_briefs: dict[str, str] = field(default_factory=dict)       # 节点号 → 类型与标记(如 奖励节点、首领节点、主角光环)
     direction: str = ""                                      # 对局方向与计划(模型写)
     equipped: dict[str, list[str]] = field(default_factory=dict)   # 角色 → 程序给他装上的装备
+    simple_items: set[str] = field(default_factory=set)            # 简易装备名(渲染已穿装备时标注「简易」,提醒再装会合成)
     items: dict[int, tuple[str, list[str]]] = field(default_factory=dict)   # 备战席几号的道具:(名字, 看过的选项)
     environment: str = ""                                    # 这局选的投资环境(给攻略打分用)
     guide: str = ""                                          # 当前参考的攻略(卡片文字)
@@ -211,6 +212,9 @@ class RunLedger:
 
     history_len = stable_len   # 旧名字
 
+    def _format_item(self, item: str) -> str:
+        return f"{item}(简易)" if family(item) in self.simple_items else item
+
     def state_sections(self) -> list[tuple[str, str]]:
         """当前状态的各小节:(标题, 内容)。"""
         out = []
@@ -219,7 +223,8 @@ class RunLedger:
                         self.guide))
         if self.equipped:
             out.append(("程序给角色穿上的装备(只记程序执行的 equip;用拆装道具、卖掉角色后会清掉,其他变化以截图为准)",
-                        "\n".join(f"- {r}:{'、'.join(items)}" for r, items in self.equipped.items())))
+                        "\n".join(f"- {r}:{'、'.join(self._format_item(i) for i in items)}"
+                                  for r, items in self.equipped.items())))
         if self.items:
             out.append(("备战席里还没开的道具(程序看过的选项)", "\n".join(
                 f"- 备战席{i}号 {name}:{'、'.join(opts)}" for i, (name, opts) in sorted(self.items.items()))))

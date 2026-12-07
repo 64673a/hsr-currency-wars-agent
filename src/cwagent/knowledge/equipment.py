@@ -53,6 +53,9 @@ class EquipmentBook:
     def category(self, name: str) -> str:
         return self.categories.get(self.by_name.get(family(name), ""), "")
 
+    def simple_names(self) -> set[str]:
+        return {name for name, item_id in self.by_name.items() if self.categories.get(item_id) == "简易装备"}
+
     def recipe(self, name: str) -> list[tuple[str, str]]:
         """按成品名查组成材料。"""
         return sorted(pair for pair, product in self.recipes.items() if product == name)

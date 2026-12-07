@@ -38,6 +38,18 @@ def test_equip_cap_and_unequip():
     assert not book.equipped and "程序给角色穿上的装备" not in book.render_state()
 
 
+def test_simple_equipment_labeled_in_state():
+    """已穿装备里把简易装备标成「(简易)」,合成成进阶装备后不再标。"""
+    book = RunLedger(simple_items={"幸运星", "光能电池"})
+    book.equip("大黑塔", "幸运星")
+    book.equip("大黑塔", "高周波电锯")
+    assert "- 大黑塔:幸运星(简易)、高周波电锯" in book.render_state()
+    assert book.equipped["大黑塔"] == ["幸运星", "高周波电锯"]
+    book.equip("大黑塔", "光能电池", combine=lambda a, b: "冷笑话引擎" if {a, b} == {"幸运星", "光能电池"} else None)
+    assert "- 大黑塔:冷笑话引擎、高周波电锯" in book.render_state()
+    assert "(简易)" not in book.render_state()
+
+
 def test_history_line_keeps_summary():
     from cwagent.orchestrator.loop import _tail
 

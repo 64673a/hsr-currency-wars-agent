@@ -662,3 +662,33 @@ def test_free_refreshes_parsed_and_carried_across_nodes(tmp_path):
     # 免费刷新用完变成收费「刷新」后清除
     text, st, _ = read("paid", "2-7")
     assert "免费刷新" not in text and "free_refreshes" not in st
+
+
+def test_simple_worn_in_situation(tmp_path):
+    """装备栏有简易装备时,局面要点提醒身上已有简易装备的角色会合成进阶装备、件数不变。"""
+    import sqlite3
+
+    db = tmp_path / "k.sqlite"
+    con = sqlite3.connect(db)
+    con.executescript("CREATE TABLE roles (name TEXT, summary TEXT); CREATE TABLE traits (name TEXT, data TEXT);"
+                      "CREATE TABLE equipment (name TEXT, data TEXT);")
+    con.executemany("INSERT INTO equipment VALUES (?, ?)", [
+        ("幸运星", json.dumps({"category": "简易装备", "desc": ""})),
+        ("高周波电锯", json.dumps({"category": "进阶装备", "desc": ""})),
+    ])
+    con.commit()
+    con.close()
+    facts = situation.RoleFacts.load(db)
+    assert facts.simple_items == {"幸运星"}
+
+    s = lambda zone, i, name: Slot(zone, i, 0.5, 0.5, name=name, score=0.9, stars=1)  # noqa: E731
+    board = [s("front", 0, "大黑塔"), s("back", 0, "花火")]
+    hud = Hud(node="1-6", hp=74, gold=8, level=6, exp="2/40", deployed="2/6")
+    worn = {"大黑塔": ["幸运星", "高周波电锯"], "花火": ["高周波电锯"]}
+    with_bag = situation.render(board=board, hud=hud, shop=[], two_star=set(), facts=facts,
+                                equipped=worn, bag_simple=True)
+    assert "- 装备:已有简易装备的角色 大黑塔(幸运星) 再穿简易装备会合成进阶装备,件数不变" in with_bag
+
+    no_bag = situation.render(board=board, hud=hud, shop=[], two_star=set(), facts=facts,
+                              equipped=worn, bag_simple=False)
+    assert "再穿简易装备会合成进阶装备" not in no_bag

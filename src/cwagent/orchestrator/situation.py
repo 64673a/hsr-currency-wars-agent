@@ -34,6 +34,7 @@ class RoleFacts:
     star_req: dict[str, int] = field(default_factory=dict)   # 只数这个星级及以上的人(千星商会:每上场 1 位 3 星激活 1 级)
     exact: set[str] = field(default_factory=set)              # 人数恰好等于某档才激活(少女乐队:恰好 1 或 4 人)
     emblems: dict[str, str] = field(default_factory=dict)     # 星徽 → 装上后加入的羁绊(条目说明「装备者加入【连击】羁绊」)
+    simple_items: set[str] = field(default_factory=set)       # 简易装备名(供装备栏有简易装备时提醒合成)
 
     def tiers(self, trait: str, names) -> set[int]:
         """这些角色(同名只算一个)让某个羁绊凑到的各档;星徽加入的人、星级要求都不计。"""
@@ -78,6 +79,8 @@ class RoleFacts:
                     out.exact.add(name)
             for name, data in con.execute("SELECT name, data FROM equipment"):
                 d = json.loads(data)
+                if d.get("category") == "简易装备":
+                    out.simple_items.add(name)
                 m = re.search(r"装备者加入【(.+?)】羁绊", d.get("desc") or "")
                 if d.get("category") == "星徽" and m:
                     out.emblems[name] = m.group(1)
@@ -120,6 +123,21 @@ def economy(gold: int | None, exp: str | None, *, free_refresh: int | None = Non
         else:
             parts.append(f"免费刷新 {free_refresh} 次")
     return ";".join(parts)
+
+
+def simple_worn(board: list, equipped: dict[str, list[str]] | None, facts: RoleFacts) -> list[str]:
+    """场上或备战席上目前穿着简易装备的角色(供装备栏有简易装备时提醒合成)。"""
+    if not equipped or not facts.simple_items:
+        return []
+    present = {_key(s.name) for s in board if s.name and not s.name.startswith("道具")}
+    out = []
+    for role, items in equipped.items():
+        if present and _key(role) not in present:
+            continue
+        simples = [i for i in items if family(i) in facts.simple_items]
+        if simples:
+            out.append(f"{role}({'、'.join(simples)})")
+    return out
 
 
 def seats(board: list, deployed: str | None, front_slots: int = 4) -> str:
@@ -266,7 +284,7 @@ def traits(board: list, facts: RoleFacts, equipped: dict[str, list[str]] | None 
 def render(*, board: list | None, hud, shop: list | None, two_star: set[int], facts: RoleFacts | None,
            front_slots: int = 4, trial: dict[str, bool] | None = None,
            equipped: dict[str, list[str]] | None = None, free_refresh: int | None = None,
-           free_refresh_stale: bool = False) -> str:
+           free_refresh_stale: bool = False, bag_simple: bool = False) -> str:
     """「局面要点」整块。各项读不出时省略。equipped:程序记下的穿戴(角色 → 装备),用来把星徽算进羁绊。"""
     parts = []
     eco = economy(hud.gold, hud.exp, free_refresh=free_refresh, free_refresh_stale=free_refresh_stale)
@@ -287,6 +305,11 @@ def render(*, board: list | None, hud, shop: list | None, two_star: set[int], fa
             spots = tiles(board, facts, equipped)
             if spots:
                 parts.append("- 地格:" + ";".join(spots))
+            if bag_simple:
+                worn_simple = simple_worn(board, equipped, facts)
+                if worn_simple:
+                    parts.append("- 装备:已有简易装备的角色 " + "、".join(worn_simple)
+                                 + " 再穿简易装备会合成进阶装备,件数不变")
         tried = sorted({s.name for s in board if s.name and (trial or {}).get(s.name)})
         if tried:
             parts.append("- 试用角色(这局在商店或补给卡面上标着「试用」,账号里没有、用的试用版):" + "、".join(tried))
