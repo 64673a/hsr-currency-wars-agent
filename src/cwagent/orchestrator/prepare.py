@@ -21,9 +21,11 @@ from ..vision.board import SHOP_X, Slot, occupied_slots, slot_changed, slots
 from ..vision.cards import FIXED_UNITS
 from ..vision.boxes import CLOSE_POINT, read_panel
 from ..vision.equipment import (
+    PRIVILEGE,
     EquipmentReader,
     Item,
     cancel_point,
+    family,
     find_compose_confirm,
     format_items,
     privilege_panel,
@@ -190,6 +192,9 @@ class PrepareExecutor:
         # 模型给编号时看到的装备栏(Runner 每轮识别时给);程序自己合成、装备后跟着改。拿武装箱、卖掉带装备的角色、
         # 用拆装扳手都会把装备拿进或放回装备栏、整栏重排,模型的编号就不对了(2026-11-21 那局 1-9 把轮滑鞋误装给了花火)
         self.bag_seen: list[str | None] | None = None
+        self.book = None          # EquipmentBook(Runner 给):按成品名找材料、合成后认不出时按配方推断成品
+        # 合成出来但图标认不出的装备,按配方推断的名字(装备栏里认不出的格子按顺序对上;件数对不上就不用)
+        self.unknown_names: list[str] = []
         # 场上的角色名 → 奇兽花园已经凑到的各档(Runner 按知识库给);这局已经凑到过的档不会再弹免费招聘
         self.garden_tiers: Callable[[list[str]], set[int]] | None = None
         self.garden_seen: set[int] = set()
@@ -949,10 +954,11 @@ class PrepareExecutor:
                     if done is None:
                         failed = True
                         break
-                    if a.type == "compose" and any(x.type in ("compose", "equip") for x in pending):
+                    if a.type == "compose" and any(x.type in ("compose", "equip") and not x.text for x in pending):
                         # 合成后装备栏会重新排序(2026-11-15 实机:和平手枪+折叠小刀合成后,原来 3 号的生命之花排到了 1 号),
-                        # 之前给的编号不一定还对
-                        out.results.append("合成后装备栏的顺序变了,后面的合成 / 装备先不做:按上面的新装备栏重新给编号")
+                        # 之前给的编号不一定还对;按名字给的不受影响,接着做
+                        out.results.append("合成后装备栏的顺序变了,后面按编号的合成 / 装备先不做:按上面的新装备栏重新给编号"
+                                           "(text 写装备名的不受顺序影响)")
                         out.observe = True
                         break
                     _shift(pending, done)
@@ -1138,33 +1144,51 @@ class PrepareExecutor:
         if self.equipment is None:
             out.results.append(f"{text}:没有装备识别(知识库还没同步)")
             return None, boxes
-        if a.item == 0 or (a.type == "compose" and a.onto == 0):
-            out.results.append(f"{action_text(a).split(' ')[0]}:这件装备已经在前面的操作里用掉了")
-            return None, boxes
         if a.type == "equip":
             src = (a.zone, a.index - 1)
             if occupied is not None and src not in occupied:
                 out.results.append(f"{text}:{slot_text(a.zone, a.index)}没有角色")
                 return None, boxes
         boxes = self._close_shop(out, boxes)
-        before = self.equipment.read(self._grab().image)
-        if self.bag_seen is not None and bag_moved(self.bag_seen, [i.name for i in before]):
-            out.results.append(f"{text}:装备栏和你给编号时不一样了(前面的操作把装备拿进或放回了装备栏,整栏重排),"
-                               f"这件和后面的合成 / 装备先不做:装备栏现在是 {format_items(before, coords=True)}")
-            out.observe = True
-            self.bag_seen = [i.name for i in before]
-            return None, boxes
-        item = next((i for i in before if i.index == a.item), None)
-        if item is None:
-            out.results.append(f"{text}:装备栏没有第 {a.item} 件(现在有 {len(before)} 件)")
-            out.observe = True
-            return None, boxes
-        if a.type == "compose":
-            target = next((i for i in before if i.index == a.onto), None)
-            if target is None or a.onto == a.item:
-                out.results.append(f"{text}:装备栏没有第 {a.onto} 件")
+        before = self._bag(self.equipment.read(self._grab().image))
+        if a.text:
+            # 按名字找:拿武装箱、合成之后装备栏会整栏重排,名字不受影响(2026-12-07 那局 103 次决策里约 11 次
+            # 花在编号对不上上)。刚拿进来的装备还在往装备栏飞,没找到就等装备栏读稳了再找一次
+            picked, why = self._pick(a, before)
+            if picked is None:
+                before = self._bag(self._settled_bag())
+                picked, why = self._pick(a, before)
+            if picked is None:
+                out.results.append(f"{text}:{why};装备栏现在是 {format_items(before, coords=True)}")
                 out.observe = True
                 return None, boxes
+            item, target = picked
+        else:
+            if len(before) < max(a.item or 0, a.onto or 0):
+                before = self._bag(self._settled_bag())   # 刚拿进来的装备还在飞(2026-12-07 那局读到「现在有 0 件」)
+            now = [i.name for i in before]
+            # 装备栏原来是空的、现在只有 1 件(拿了一个箱子):编号 1 只能是它
+            only = self.bag_seen == [] and len(before) == 1 and a.item == 1 and a.type == "equip"
+            if self.bag_seen is not None and not only and bag_moved(self.bag_seen, now):
+                out.results.append(f"{text}:装备栏和你给编号时不一样了(前面的操作把装备拿进或放回了装备栏,整栏重排),"
+                                   f"这件和后面按编号的合成 / 装备先不做(text 写装备名不受重排影响):"
+                                   f"装备栏现在是 {format_items(before, coords=True)}")
+                out.observe = True
+                self.bag_seen = now
+                return None, boxes
+            item = next((i for i in before if i.index == a.item), None)
+            if item is None:
+                out.results.append(f"{text}:装备栏没有第 {a.item} 件(现在有 {len(before)} 件)")
+                out.observe = True
+                return None, boxes
+            target = None
+            if a.type == "compose":
+                target = next((i for i in before if i.index == a.onto), None)
+                if target is None or a.onto == a.item:
+                    out.results.append(f"{text}:装备栏没有第 {a.onto} 件")
+                    out.observe = True
+                    return None, boxes
+        if a.type == "compose":
             self.device.drag(item.x, item.y, target.x, target.y, duration=0.6)
             self._park()
             out.marks.append({"type": "drag", "x": item.x, "y": item.y, "x2": target.x, "y2": target.y})
@@ -1191,13 +1215,26 @@ class PrepareExecutor:
                                    f"可能没合成成功,以截图为准;装备栏现在是 {format_items(after, coords=True)}")
                 out.observe = True
                 return None, boxes
-            rest = Counter(i.name for i in before if i.index not in (a.item, a.onto))
-            new = [i for i in after if (Counter(x.name for x in after) - rest)[i.name] > 0]
-            product = f"{new[0].name or '认不出的装备'}(现在是 {new[0].index} 号)" if len(new) == 1 else "认不出的装备"
+            used = (item.index, target.index)
+            keep = [i.name for i in before if i.guessed and i.index not in used]   # 之前推断过名字、这次没用掉的
+            rest = Counter(i.name for i in before if i.name and not i.guessed and i.index not in used)
+            fresh = [i for i in after if i.name and (Counter(x.name for x in after if x.name) - rest)[i.name] > 0]
+            if len(fresh) == 1:
+                self.unknown_names = keep
+                product = f"{fresh[0].name}(现在是 {fresh[0].index} 号)"
+            else:
+                # 成品图标认不出时按配方推断(2026-12-07 那局两次合成小小巨人星徽都报「认不出」,装上后也没算进羁绊)
+                guess = family(a.text) if a.text else self._recipe(item.name, target.name)
+                unknown = [i for i in after if i.name is None and not i.hacked]
+                self.unknown_names = [guess] if guess and not keep and len(unknown) == 1 else []
+                spot = next((i.index for i in unknown), None) if self.unknown_names else None
+                product = (f"{guess}(现在是 {spot} 号,图标没认出,按配方推断)" if spot else
+                           f"{guess}(图标没认出,按配方推断)" if guess else "认不出的装备")
+            self._bag(after)
             out.results.append(f"{text}({item.name or '认不出'}+{target.name or '认不出'}):合成了 {product};"
                                f"装备栏现在是 {format_items(after)}")
             self.bag_seen = [i.name for i in after]
-            return max(a.item, a.onto), boxes
+            return max(item.index, target.index), boxes
         # 装备给角色
         src = (a.zone, a.index - 1)
         layout = {(s.zone, s.index): s for s in slots(self.shop_now(boxes), self.counts)}
@@ -1216,24 +1253,72 @@ class PrepareExecutor:
         if merged is not None and not self._confirm_compose(out, merged, text):
             return None, boxes
         after = self._settled_bag()
+        name = item.name or "认不出的装备"
         if len(after) != len(before) - 1:
-            out.results.append(f"{text}({item.name}):装备栏没有变化,可能没装上(角色的装备可能已经满了)")
+            out.results.append(f"{text}({name}):装备栏没有变化,可能没装上(角色的装备可能已经满了)")
             out.observe = True
             return None, boxes
-        if _lost(before, after) not in (None, Counter({item.name: 1})):
+        if not item.guessed and _lost(before, after) not in (None, Counter({item.name: 1})):
             lost = "、".join(n for n in _lost(before, after).elements()) or "?"
-            out.results.append(f"{text}:装备栏少掉的不是 {item.name}(少了 {lost}),可能装错了;"
+            out.results.append(f"{text}:装备栏少掉的不是 {name}(少了 {lost}),可能装错了;"
                                f"装备栏现在是 {format_items(after)}")
             out.observe = True
             return None, boxes
+        self.unknown_names = [i.name for i in before if i.guessed and i is not item]
+        self._bag(after)
         who = occupied.get(src, "") if occupied is not None else ""
-        out.results.append(f"{text}:{item.name} 给了 {who or slot_text(a.zone, a.index)}"
+        out.results.append(f"{text}:{name} 给了 {who or slot_text(a.zone, a.index)}"
                            + (",和身上的简易装备合成了(点了确认)" if merged is not None else ""))
         if who and item.name:
             out.equipped.append((who, item.name))
         if self.bag_seen is not None:
             self.bag_seen = [i.name for i in after]    # 后面的编号由 _shift 跟着顺移,和这一栏对得上
-        return a.item, boxes
+        return item.index, boxes
+
+    def name_unknown(self, items: list[Item]) -> list[Item]:
+        """装备栏里认不出的格子,按合成时推断的名字依次对上(件数对不上就不填)。Runner 每轮读装备栏后也调用。"""
+        return self._bag(items)
+
+    def _bag(self, items: list[Item]) -> list[Item]:
+        unknown = [i for i in items if i.name is None and not i.hacked]
+        if self.unknown_names and len(unknown) == len(self.unknown_names):
+            for i, n in zip(unknown, self.unknown_names):
+                i.name, i.guessed = n, True
+        return items
+
+    def _recipe(self, a: str | None, b: str | None) -> str | None:
+        if self.book is None or not a or not b:
+            return None
+        return self.book.recipes.get(tuple(sorted((family(a), family(b)))))
+
+    def _pick(self, a: Action, items: list[Item]) -> tuple[tuple[Item, Item | None] | None, str]:
+        """按 text 里的名字在装备栏里找:equip 找这件装备(写「·特权」的优先特权版,没写的优先普通版);
+        compose 按成品名查配方,找出装备栏里的两件材料(也可以直接写「A+B」)。"""
+        raw = (a.text or "").strip()
+        want = _dots(family(raw.removesuffix("(效果翻倍)")))
+
+        def named(n: str, skip: Item | None = None) -> list[Item]:
+            return [i for i in items if i.name and _dots(family(i.name)) == _dots(family(n)) and i is not skip]
+
+        if a.type == "equip":
+            found = sorted(named(want), key=lambda i: i.privileged != raw.endswith(PRIVILEGE))
+            return ((found[0], None), "") if found else (None, f"装备栏里没有「{raw}」")
+        parts = [p for p in re.split(r"\s*[+＋]\s*", raw) if p]
+        if len(parts) == 2:
+            pairs = [(parts[0], parts[1])]
+        elif self.book is not None:
+            pairs = self.book.recipe(family(raw))
+            if not pairs:
+                return None, f"不知道「{raw}」的配方(text 写要合成的成品名,如「星航履」)"
+        else:
+            return None, "没有配方数据,改用 item、onto 写编号"
+        for x, y in pairs:
+            for i in named(x):
+                j = named(y, skip=i)
+                if j:
+                    return (i, j[0]), ""
+        need = " 或 ".join(f"{x}+{y}" for x, y in pairs)
+        return None, f"装备栏里凑不齐「{raw}」的材料({need})"
 
 
 def _remap_point(x: float, y: float, counts: dict[str, int] | None) -> tuple[float, float]:
@@ -1284,15 +1369,14 @@ def _lost(before: list[Item], after: list[Item]) -> Counter | None:
 
 
 def _shift(pending: list[Action], removed: int) -> None:
-    """装备栏第 removed 件用掉后,后面的往前顺移:把还没执行的动作里引用的编号跟着改。"""
+    """装备栏第 removed 件用掉后,后面的往前顺移:把还没执行的动作里引用的编号跟着改。
+
+    还指着 removed 这个编号的,按「眼前装备栏的第几件」算,不改:那件已经用掉,只可能是照着用掉之后的装备栏写的
+    (2026-12-07 那局给同一个角色连装两件,两次都写 1 号,原来第二次报「已经在前面的操作里用掉了」,白白多一轮)。"""
     for a in pending:
         for f in ("item", "onto"):
             v = getattr(a, f)
-            if not v:
-                continue
-            if v == removed:
-                setattr(a, f, 0)    # 指向已经用掉的那件
-            elif v > removed:
+            if v and v > removed:
                 setattr(a, f, v - 1)
 
 

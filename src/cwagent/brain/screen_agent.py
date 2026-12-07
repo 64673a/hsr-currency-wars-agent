@@ -82,9 +82,13 @@ class Action(BaseModel):
         need = {"click_text": ["text"], "click": [] if self.mark else ["x", "y"], "drag": ["x", "y", "x2", "y2"], "key": ["key"],
                 "zoom": ["region"], "inspect": [] if self.mark else ["x", "y"],
                 "buy": ["slot"], "sell": ["zone", "index"], "move": ["zone", "index", "to_zone", "to_index"],
-                "compose": ["item", "onto"], "equip": ["item", "zone", "index"], "open": ["zone", "index"],
+                # compose / equip 的装备可以写编号(item、onto),也可以在 text 里写名字:compose 写成品名,equip 写装备名
+                "compose": [] if self.text else ["item", "onto"],
+                "equip": ["zone", "index"] if self.text else ["item", "zone", "index"], "open": ["zone", "index"],
                 "take": ["zone", "index", "text"]}
         missing = [f for f in need.get(self.type, []) if getattr(self, f) in (None, "") or getattr(self, f) == []]
+        if self.type in ("compose", "equip") and missing and "item" in missing:
+            missing.append("(或 text 写" + ("成品名" if self.type == "compose" else "装备名") + ")")
         if self.type == "roll" and not (self.targets or self.stop_min_cost):
             missing.append("targets(或 stop_min_cost)")
         if missing:
@@ -148,7 +152,9 @@ ACT_TOOL = ToolSpec(
                         "slot": {"type": "integer"}, "zone": _SLOT, "index": {"type": "integer"},
                         "to_zone": _SLOT, "to_index": {"type": "integer"}, "times": {"type": "integer"},
                         "item": {"type": "integer"}, "onto": {"type": "integer"},
-                        "text": {"type": "string"}, "nth": {"type": "integer"},
+                        "text": {"type": "string",
+                                 "description": "click_text 要点的文字;take 选项名;equip 装备名;compose 要合成的成品名"},
+                        "nth": {"type": "integer"},
                         "x": {"type": "number"}, "y": {"type": "number"},
                         "x2": {"type": "number"}, "y2": {"type": "number"},
                         "key": {"type": "string"}, "seconds": {"type": "number"}, "notches": {"type": "integer"},
@@ -674,9 +680,10 @@ def action_text(a: Action) -> str:
         case "ready":
             return "出战"
         case "compose":
-            return f"合成装备 {a.item}号 + {a.onto}号"
+            return f"合成「{a.text}」" if a.text else f"合成装备 {a.item}号 + {a.onto}号"
         case "equip":
-            return f"装备 {a.item}号 → {slot_text(a.zone, a.index)}"
+            return f"装备「{a.text}」→ {slot_text(a.zone, a.index)}" if a.text else \
+                f"装备 {a.item}号 → {slot_text(a.zone, a.index)}"
         case "open":
             return f"看{slot_text(a.zone, a.index)}道具里的选项"
         case "take":

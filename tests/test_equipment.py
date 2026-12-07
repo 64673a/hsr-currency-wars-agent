@@ -134,7 +134,7 @@ def test_executor_compose_then_equip(monkeypatch):
                   Action(type="equip", item=2, zone="front", index=1)], [], board)
     assert "合成了 反重力皮靴(现在是 1 号);装备栏现在是 1号 反重力皮靴" in out.results[0]
     # 合成后装备栏会重新排序,后面的装备操作先不做,让模型按新装备栏重新给编号
-    assert "后面的合成 / 装备先不做" in out.results[1] and len(out.results) == 2 and out.observe
+    assert "后面按编号的合成 / 装备先不做" in out.results[1] and len(out.results) == 2 and out.observe
     out = ex.run([Action(type="equip", item=1, zone="front", index=1)], [], board)
     assert out.results == ["装备 1号 → 前台1号:反重力皮靴 给了 阿格莱雅"]
     assert out.equipped == [("阿格莱雅", "反重力皮靴")]
@@ -169,7 +169,88 @@ def test_equip_onto_simple_item_confirms_the_merge(monkeypatch):
 def test_shift_indices():
     pending = [Action(type="equip", item=3, zone="front", index=1), Action(type="compose", item=1, onto=2)]
     _shift(pending, 2)
-    assert pending[0].item == 2 and pending[1].item == 1 and pending[1].onto == 0
+    # 还指着用掉那一格的,按眼前的装备栏算(那件已经没了,只可能是照着用掉之后的装备栏写的)
+    assert pending[0].item == 2 and pending[1].item == 1 and pending[1].onto == 2
+
+
+def executor(monkeypatch, bag, dev, book=None):
+    monkeypatch.setattr(prep, "find_compose_confirm", lambda image: (0.948, 0.301) if bag.confirm else None)
+    ex = PrepareExecutor(dev, lambda image: [], raw=lambda a, b: "", sleep=lambda s: None, equipment=bag)
+    ex.book = book
+    return ex
+
+
+
+def board():
+    from cwagent.vision.board import Slot
+
+    return [Slot("front", 0, 0.3885, 0.372, "阿格莱雅", 1), Slot("front", 1, 0.463, 0.372, "景元", 1)]
+
+
+def test_equip_same_number_twice(monkeypatch):
+    """2026-12-07 那局给同一个角色连装两件都写 1 号:第二次按眼前的装备栏算,不再报「已经用掉了」。"""
+    bag = Bag(["轮滑鞋", "红钻"])
+    ex = executor(monkeypatch, bag, Dev(bag))
+    out = ex.run([Action(type="equip", item=1, zone="front", index=1),
+                  Action(type="equip", item=1, zone="front", index=2)], [], board())
+    assert out.results == ["装备 1号 → 前台1号:轮滑鞋 给了 阿格莱雅", "装备 1号 → 前台2号:红钻 给了 景元"]
+
+
+def test_equip_and_compose_by_name(db, monkeypatch):
+    """按名字给装备:合成后装备栏重排也接着做(text 写成品名,程序按配方找材料)。"""
+    bag = Bag(["红钻", "轮滑鞋", "轮滑鞋"])
+    ex = executor(monkeypatch, bag, Dev(bag), EquipmentBook(db))
+    ex.bag_seen = ["红钻"]                            # 模型看到的是拿武装箱之前的装备栏:按名字不受影响
+    out = ex.run([Action(type="compose", text="反重力皮靴"),
+                  Action(type="equip", text="反重力皮靴", zone="front", index=1),
+                  Action(type="equip", text="红钻", zone="front", index=2)], [], board())
+    assert out.results[0].startswith("合成「反重力皮靴」(轮滑鞋+轮滑鞋):合成了 反重力皮靴")
+    assert out.results[1:] == ["装备「反重力皮靴」→ 前台1号:反重力皮靴 给了 阿格莱雅", "装备「红钻」→ 前台2号:红钻 给了 景元"]
+    assert not out.observe and bag.names == []
+    out = ex.run([Action(type="equip", text="生命之花", zone="front", index=1)], [], board())
+    assert out.results[0].startswith("装备「生命之花」→ 前台1号:装备栏里没有「生命之花」")
+
+
+def test_compose_missing_materials(db, monkeypatch):
+    bag = Bag(["轮滑鞋", "红钻"])
+    ex = executor(monkeypatch, bag, Dev(bag), EquipmentBook(db))
+    out = ex.run([Action(type="compose", text="反重力皮靴")], [], board())
+    assert "装备栏里凑不齐「反重力皮靴」的材料(轮滑鞋+轮滑鞋)" in out.results[0]
+
+
+def test_unrecognized_product_named_by_recipe(db, monkeypatch):
+    """合成出的星徽图标认不出时按配方推断名字,装上后算进穿戴记录(星徽才能算进羁绊)。"""
+    bag = Bag(["红钻", "轮滑鞋"])
+    dev = Dev(bag)
+    real_click = dev.click
+
+    def click(x, y, *, button="left"):
+        merging = bag.confirm
+        real_click(x, y, button=button)
+        if merging:
+            bag.names[0] = None                       # 成品图标认不出
+    dev.click = click
+    ex = executor(monkeypatch, bag, dev, EquipmentBook(db))
+    out = ex.run([Action(type="compose", item=1, onto=2), Action(type="equip", item=1, zone="front", index=1)],
+                 [], board())
+    assert "合成了 奇兽花园星徽(现在是 1 号,图标没认出,按配方推断)" in out.results[0]
+    out = ex.run([Action(type="equip", text="奇兽花园星徽", zone="front", index=1)], [], board())
+    assert out.results == ["装备「奇兽花园星徽」→ 前台1号:奇兽花园星徽 给了 阿格莱雅"]
+    assert out.equipped == [("阿格莱雅", "奇兽花园星徽")] and ex.unknown_names == []
+
+
+def test_take_then_equip_number_one(monkeypatch):
+    """装备栏原来是空的,拿了一个箱子后只有 1 件:编号 1 只能是它,不用停下重给编号。"""
+    bag = Bag(["光能电池"])
+    ex = executor(monkeypatch, bag, Dev(bag))
+    ex.bag_seen = []
+    out = ex.run([Action(type="equip", item=1, zone="front", index=1)], [], board())
+    assert out.results == ["装备 1号 → 前台1号:光能电池 给了 阿格莱雅"]
+    bag = Bag(["光能电池", "轮滑鞋"])
+    ex = executor(monkeypatch, bag, Dev(bag))
+    ex.bag_seen = []
+    out = ex.run([Action(type="equip", item=1, zone="front", index=1)], [], board())
+    assert "装备栏和你给编号时不一样了" in out.results[0] and "text 写装备名" in out.results[0]
 
 
 def test_privilege_v_mark(templates):
@@ -388,7 +469,8 @@ REAL = Path(__file__).parent / "fixtures" / "equipment"
 REAL_NAMES = {"350208": "光能电池", "350203": "和平手枪", "350202": "折叠小刀", "47030205": "杀红眼", "35030203": "武器大师",
               "47030307": "斩首行动", "355200202": "持续伤害星徽", "35030506": "痛觉阻断芯片", "35030608": "光能盾牌",
               "350201": "轮滑鞋", "350207": "以太钻头", "350602": "蓝钻", "35030808": "永动机", "355200802": "反击星徽",
-              "47030101": "反重力皮靴"}
+              "47030101": "反重力皮靴", "355100902": "小小巨人星徽", "355100302": "幻月游戏星徽", "355200602": "召唤星徽",
+              "355200902": "能量星徽", "355200502": "击破星徽"}
 
 
 def real_bar(name: str) -> Image.Image:
@@ -416,6 +498,14 @@ def test_scripted_equipment_in_first_slot():
     assert [i.scripted for i in items] == [False, False, False, True, False]
     assert [i.hacked for i in items] == [False, False, False, False, True]
     assert [i.name for i in r.read(real_bar("emblem-1.jpg"))] == ["持续伤害星徽"]    # 星徽图标铺满整格
+
+
+def test_emblems_told_apart_by_inner_symbol():
+    """星徽外框都一样:2026-12-07 那局 2-2、2-7 合出的小小巨人星徽整张比 0.80,幻月游戏、召唤星徽 0.73,
+    差距不到 0.1 报了「认不出」,星徽也没算进羁绊。前几名都是星徽时只比中间的符号。"""
+    r = EquipmentReader(REAL / "templates", REAL_NAMES)
+    assert [i.name for i in r.read(small_bar("emblem-little-giant.png"))] == ["小小巨人星徽"]
+    assert [i.name for i in r.read(real_bar("emblem-1.jpg"))] == ["持续伤害星徽"]
 
 
 def test_scripted_boots():

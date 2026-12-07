@@ -361,6 +361,7 @@ class Runner:
                                        open_crystals=self._open_crystals_on_request,
                                        on_shop_closed=self._on_shop_closed)
         self.prepare.roster = self._role_costs
+        self.prepare.book = equipment
         self.prepare.positions = lambda: self._role_facts().positions
         self.prepare.guide_roles = lambda: (self._guide.final_names if self._guide is not None else set())
         self.prepare.garden_tiers = lambda names: self._role_facts().tiers(GARDEN, names)
@@ -901,7 +902,7 @@ class Runner:
                     lines.append(f"(新道具)【{it.name}】{desc}")
         bag_simple = False
         if self.equipment is not None and self.equipment_reader is not None:
-            items = self.equipment_reader.read(image)
+            items = self.prepare.name_unknown(self.equipment_reader.read(image))
             self.prepare.bag_seen = [i.name for i in items]   # 模型按这一栏给编号;执行时装备栏变了就先停下
             bag_simple = any(i.name and self.equipment.category(i.name) == "简易装备" for i in items)
             state["equipment"] = [{"index": i.index, "name": i.name, "score": round(i.score, 2)} for i in items]

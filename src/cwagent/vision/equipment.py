@@ -44,6 +44,7 @@ FRAME_EDGE = 40       # 算作边线的亮度梯度
 FRAME_HIT = 0.6       # 四条边都要有这么大比例的像素是边线(实测有装备的 0.96~1.0,空格最高 0.16)
 MIN_SCORE = 0.5
 MIN_GAP = 0.1         # 第一名要比第二名(不同装备)高出这么多,才算认得出
+EMBLEM_INNER = 0.25   # 星徽之间分不开时只比图标中间一半:四边各裁掉这么多
 CONFIRM = Path(__file__).resolve().parents[1] / "assets" / "equipment" / "compose-confirm.png"
 SCRIPT_BADGE = CONFIRM.with_name("script-badge.png")
 SCRIPT_BADGE_SCORE = 0.75
@@ -83,6 +84,7 @@ class Item:
     scripted: bool = False    # 右下角有星核猎手角标
     aha: bool = False         # 右下角有欢愉的面具角标:阿哈装备
     hacked: bool = False      # 右下角有银狼徽标:骇客改件,拖给银狼LV.999 才生效
+    guessed: bool = False     # 图标没认出,名字是合成时按配方推断的
 
 
 def cell_center(index: int) -> tuple[float, float]:
@@ -165,8 +167,33 @@ class EquipmentReader:
             return None, ranked[0][0] if ranked else 0.0, None
         second = ranked[1][0] if len(ranked) > 1 else 0.0
         if ranked[0][0] - second < MIN_GAP:
+            if len(ranked) > 1 and self._emblem(ranked[0][1]) and self._emblem(ranked[1][1]):
+                return self._rank_emblem(cell, ranked[0][0])
             return None, ranked[0][0], None
         return ranked[0][1], ranked[0][0], ranked[0][2]
+
+    def _emblem(self, key: str) -> bool:
+        return self.categories.get(key) == "星徽" or self.names.get(key, "").endswith("星徽")
+
+    def _rank_emblem(self, cell: np.ndarray, whole: float) -> tuple[str | None, float, tuple | None]:
+        """星徽的金色外框和底盘都一样,整张比时彼此只差 0.07(2026-12-07 那局小小巨人星徽 0.80,
+        幻月游戏、召唤星徽 0.73,认不出),区别在中间的白色符号和底色:只拿图标中间一半去比
+        (小小巨人星徽 0.84,第二名 0.54)。"""
+        scores: list[tuple[float, str]] = []
+        for k, ts in self.templates.items():
+            if not self._emblem(k):
+                continue
+            score = -1.0
+            for t in ts:
+                s = t.shape[0]
+                a = round(s * EMBLEM_INNER)
+                inner = t[a:s - a, a:s - a]
+                score = max(score, float(cv2.matchTemplate(cell, inner, cv2.TM_CCOEFF_NORMED).max()))
+            scores.append((score, k))
+        scores.sort(reverse=True)
+        if not scores or scores[0][0] < MIN_SCORE or (len(scores) > 1 and scores[0][0] - scores[1][0] < MIN_GAP):
+            return None, whole, None
+        return scores[0][1], scores[0][0], None
 
     def has_script_badge(self, cell: np.ndarray) -> bool:
         """在格子右下角匹配星核猎手角标。"""
