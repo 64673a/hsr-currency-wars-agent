@@ -141,5 +141,74 @@ def test_final_result_page_leads_to_settlement_and_outcome(tmp_path):
     assert (action.type, action.text) == ("click_text", "前往结算")
     r.in_run = True
     record = {}
-    r.reflex("settlement", None, EVAL_WIN, record, set())
-    assert r.outcome == "通关" and record["note"] == "对局结束:通关"
+    assert r.reflex("settlement", None, EVAL_WIN, record, set()) == []       # 停在整局结算页,不点「下一步」
+    assert r.outcome == "通关" and r.ended
+    assert record["note"] == "对局结束:通关,剩余小队生命 100,对局评价 SSS"
+
+
+# ---------------------------------------------------------------- 2026-12-07 那局的结尾(实机截图)
+
+def _ocr(name):
+    return Ocr()(Image.open(FIXTURES / name))
+
+
+def test_faded_battle_end_hint_is_still_battle_end(tmp_path):
+    """3-7 打完那一页「点击空白加速」半透明,OCR 读成「点寺空自加速」或干脆没读出,整页认成 other 交给了外部 agent,
+    agent 15 分钟没回应,对局暂停在结算前。现在按标题加「挑战进度」认成战斗结算页,等按钮出来。"""
+    from cwagent.orchestrator.screens import classify
+
+    boxes = _ocr("battle-end-3-7-faded.jpg")
+    assert classify(boxes) == "battle_end"
+    misread = [TextBox("挑战成功", .499, .213, .1, .03, .9), TextBox("挑战进度", .5, .361, .1, .03, .9),
+               TextBox("点寺空自加速", .5, .836, .1, .03, .9)]
+    assert classify(misread) == "battle_end"
+    r = Runner(None, None, Trace(tmp_path / "run"), ocr=object(), settle=False)
+    assert [a.type for a in r.reflex("battle_end", None, misread, {}, set())] == ["click"]     # 认出提示就点
+    for _ in range(3):
+        assert [a.type for a in r.reflex("battle_end", None, boxes, {}, set())] == ["wait"]   # 没认出先等
+    assert [(a.type, a.x, a.y) for a in r.reflex("battle_end", None, boxes, {}, set())] == [("click", .5, .83)]
+
+
+def test_real_settlement_page_ends_the_run_there(tmp_path):
+    """开局后到了整局结算页:读胜负、剩余小队生命、对局评价,停在这一页(维护者 2026-12-07)。"""
+    from cwagent.orchestrator.screens import classify, settlement_info
+
+    boxes = _ocr("result-3-7-win.jpg")
+    assert classify(boxes) == "settlement"
+    assert settlement_info(boxes) == {"outcome": "通关", "hp": 18, "rating": "B"}
+    r = Runner(None, None, Trace(tmp_path / "run"), ocr=object(), settle=False, log=lambda _: None)
+    r.in_run, r._node = True, "3-7"
+    record = {}
+    assert r.reflex("settlement", None, boxes, record, set()) == []
+    assert r.final == {"node": "3-7", "outcome": "通关", "hp": 18, "rating": "B"}
+    assert record["note"] == "对局结束:通关,打到 3-7,剩余小队生命 18,对局评价 B"
+
+
+def test_summary_page_in_run_also_ends_the_run(tmp_path):
+    """结算页没认出、开局后直接看到阵容总结:对局也已结束,在这一页停下;原来会接着翻页回首页、再开一局。"""
+    from cwagent.orchestrator.screens import classify, settlement_info
+
+    boxes = _ocr("summary-3-7-win.jpg")
+    assert classify(boxes) == "previous_run"
+    assert settlement_info(boxes) == {"outcome": "通关", "hp": 18, "rating": "B"}
+    r = Runner(None, None, Trace(tmp_path / "run"), ocr=object(), settle=False, log=lambda _: None)
+    r.in_run = True
+    assert r.reflex("previous_run", None, boxes, {}, set()) == [] and r.ended and r.outcome == "通关"
+    r2 = Runner(None, None, Trace(tmp_path / "run2"), ocr=object(), settle=False)
+    assert r2.reflex("previous_run", None, boxes, {}, set())[0].text == "下一页"            # 开局前的旧局照旧翻页
+
+
+def test_run_stops_on_settlement_page_without_clicking(tmp_path):
+    from tests.test_loop import FakeBrain, FakeOcr, Sim
+    from cwagent.orchestrator.loop import RunOptions
+
+    pages = {"prep_done": [("挑战成功", .5, .21), ("3-7首领", .45, .26), ("挑战进度", .5, .36), ("前往结算", .5, .83)],
+             "end": [("挑战成功", .5, .217), ("小队生命值❤18", .5, .275), ("对局评价", .5, .347), ("B", .5, .525),
+                     ("下一步", .5, .83)]}
+    sim = Sim(pages, "prep_done", lambda state, a: {("prep_done", ("click", .5, .83)): "end"}.get((state, a)))
+    runner = Runner(sim, FakeBrain({}), Trace(tmp_path / "run"), ocr=FakeOcr(sim), settle=False, log=lambda _: None)
+    runner.in_run, runner._node = True, "3-7"
+    assert runner.run(RunOptions(max_steps=10)) == "settlement"
+    assert sim.actions == [("click", .5, .83)] and sim.state == "end"         # 只点了「前往结算」
+    assert runner.final == {"node": "3-7", "outcome": "通关", "hp": 18, "rating": "B"}
+    runner.trace.close()

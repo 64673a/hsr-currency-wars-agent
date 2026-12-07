@@ -330,6 +330,58 @@ def test_idle_after_external_run_ends_reports_the_end():
     assert Tools(ended)._idle().startswith("【对局结束】通关,打完了")
     assert "收尾" in Tools(Player())._idle()                                     # 结束标记还没到
     assert "不归你控制" in Tools(Player(profile="deepseek-flash"))._idle()       # 别的档案在下
+    # 停在整局结算页时报胜负、打到哪、剩余小队生命、对局评价(2026-12-07 维护者要求)
+    final = Player(outcome="通关", difficulty="A8-20", final={"node": "3-7", "outcome": "通关", "hp": 18, "rating": "B"},
+                   agent={"active": False, "ended": "settlement"})
+    text = Tools(final)._idle()
+    assert text.startswith("【对局结束】通关,打到 3-7,剩余小队生命 18,对局评价 B(难度 A8-20)。游戏停在整局结算页")
+    assert "停下来向用户汇报" in text
+
+
+def test_external_agent_hears_the_end_before_the_recording_is_finalized(tmp_path, monkeypatch):
+    """对局一停在结算页就告诉外部 agent,不等录像合声音、写报表(2026-12-07 那局录像收尾花了 2 分钟)。"""
+    import threading
+    from cwagent.orchestrator import session
+    from cwagent.server.runs import PlayController
+
+    seen = {}
+    finishing = threading.Event()
+
+    class Runner:
+        outcome, final = "通关", {"node": "3-7", "outcome": "通关", "hp": 18, "rating": "B"}
+        trace = type("T", (), {"meta": lambda *a, **k: None})()
+        brain = type("B", (), {"endpoint": lambda self, role: type("E", (), {"name": EXTERNAL})()})()
+
+    def fake_run_session(runner, opts, *, record, log, on_result):
+        on_result("settlement", runner)
+        seen["ended_early"] = BRIDGE.status()["ended"]
+        finishing.wait(2)            # 录像收尾、写报表
+        return "settlement"
+
+    monkeypatch.setattr(session, "build_runner", lambda *a, **k: (Runner(), tmp_path / "run"))
+    monkeypatch.setattr(session, "run_session", fake_run_session)
+
+    class Store:
+        def load(self):
+            from cwagent.config import AppConfig
+            return AppConfig()
+
+    class Runs:
+        def list(self):
+            return []
+
+    player = PlayController(Store(), Runs(), device_factory=lambda: object())
+    player.start(model=EXTERNAL)
+    try:
+        for _ in range(50):
+            if "ended_early" in seen:
+                break
+            threading.Event().wait(0.05)
+        assert seen["ended_early"] == "settlement" and player.running      # 线程还在收尾,agent 已经知道结束了
+        assert player.status()["final"]["rating"] == "B"
+    finally:
+        finishing.set()
+        player._thread.join(3)
 
 
 def test_long_wait_reports_progress_until_the_turn_arrives(monkeypatch):

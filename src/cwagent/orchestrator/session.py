@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from .. import paths, proc
@@ -108,8 +109,10 @@ def build_runner(cfg: AppConfig, device, *, model: str | None = None, effort: Ef
     return runner, run_dir
 
 
-def run_session(runner: Runner, opts: RunOptions, *, record: bool = False, log=print) -> str:
-    """跑完一局并把结果写进 meta.json。record 时整局录像,存成对局目录里的 video.mp4(录不了不影响对局)。"""
+def run_session(runner: Runner, opts: RunOptions, *, record: bool = False, log=print,
+                on_result: Callable[[str, Runner], None] | None = None) -> str:
+    """跑完一局并把结果写进 meta.json。record 时整局录像,存成对局目录里的 video.mp4(录不了不影响对局)。
+    on_result 在对局一停下就调用(收尾录像、写记录、生成报表之前):外部 agent 不用等录像合完声音(那局等了 2 分钟)才知道结束了。"""
     result = "error"
     recorder = None
     if record:
@@ -125,12 +128,18 @@ def run_session(runner: Runner, opts: RunOptions, *, record: bool = False, log=p
             runner.trace.meta(video=recorder.stop_info())
     try:
         result = runner.run(opts)
+        if on_result is not None:
+            try:
+                on_result(result, runner)
+            except Exception as e:  # noqa: BLE001 - 通知失败不影响收尾
+                log(f"通知对局结束出错:{type(e).__name__}: {e}")
     finally:
         if recorder is not None:
             info = recorder.stop()
             log(f"录像:{runner.trace.root / info['file']}(声音 {info.get('audio')})")
             runner.trace.meta(video=info)
-        runner.trace.meta(result=result, outcome=runner.outcome, ended_at=time.strftime("%Y-%m-%d %H:%M:%S"))
+        runner.trace.meta(result=result, outcome=runner.outcome, ended_at=time.strftime("%Y-%m-%d %H:%M:%S"),
+                          **({"final": runner.final} if runner.final else {}))
         runner.trace.close()
         try:
             from ..replay import report

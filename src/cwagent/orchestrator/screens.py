@@ -12,6 +12,11 @@ RESULT_TITLE = (0.21, 0.12, 0.49, 0.26)    # 结算页标题一带(M7A 的 RESUL
 MATCH_WINS = ("挑战成功", "对局胜利", "晋升成功")             # 整局结算页的标题(M7A)
 MATCH_LOSSES = ("挑战失败", "对局失败", "晋升失败")
 MATCH_TITLES = MATCH_WINS[1:] + MATCH_LOSSES[1:]             # 只有整局结算才有的标题
+# 战斗结算页底部的「点击空白加速」:淡入淡出时半透明,OCR 常读错字(2026-12-07 那局 3-7 读成「点寺空自加速」,
+# 整页认成 other 交给了外部 agent,agent 15 分钟没回应,对局暂停在结算前)
+BATTLE_END_HINT = r"点.{0,2}空.{0,2}加速|空白加速"
+NODE_RESULT_TITLE = r"^挑战(成功|结束|失败)$"
+RATING = re.compile(r"[SABCD]{1,3}")                          # 整局结算页「对局评价」下面的大字母
 
 
 def match_outcome(boxes: list[TextBox]) -> str | None:
@@ -21,6 +26,44 @@ def match_outcome(boxes: list[TextBox]) -> str | None:
     if find(boxes, f"^({'|'.join(MATCH_WINS)})$") is not None:
         return "通关"
     return None
+
+
+def settlement_info(boxes: list[TextBox]) -> dict:
+    """整局结算页(「挑战成功 / 挑战失败」「小队生命值❤18」「对局评价」「B」)或其后的阵容总结页
+    (「对局胜利」「小队生命值」「18」)上的胜负、剩余小队生命和对局评价;读不到的项不写。"""
+    out: dict = {}
+    outcome = match_outcome(boxes)
+    if outcome:
+        out["outcome"] = outcome
+    for b in boxes:
+        m = re.fullmatch(r"小队生命值\D{0,2}(\d{1,3})", b.text.strip())
+        if m:
+            out["hp"] = int(m.group(1))
+            break
+        if b.text.strip() == "小队生命值":
+            right = [d for d in boxes if re.fullmatch(r"\d{1,3}", d.text.strip()) and abs(d.y - b.y) < 0.02 and 0 < d.x - b.x < 0.12]
+            if right:
+                out["hp"] = int(min(right, key=lambda d: d.x - b.x).text.strip())
+                break
+    # 评价字母在结算页「对局评价」下面;阵容总结页没有这几个字,字母在左上「对局胜利 / 对局失败」下面
+    label = find(boxes, "^对局评价$") or find(boxes, f"^({'|'.join(MATCH_TITLES)})$")
+    if label is not None:
+        below = [b for b in boxes if RATING.fullmatch(b.text.strip()) and abs(b.x - label.x) < 0.05 and 0 < b.y - label.y < 0.3]
+        if below:
+            out["rating"] = min(below, key=lambda b: b.y - label.y).text.strip()
+    return out
+
+
+def final_text(final: dict) -> str:
+    """对局结束那一句:「通关,打到 3-7,剩余小队生命 18,对局评价 B」;没读到的项不写。"""
+    parts = [final.get("outcome") or "胜负没认出"]
+    if final.get("node"):
+        parts.append(f"打到 {final['node']}")
+    if final.get("hp") is not None:
+        parts.append(f"剩余小队生命 {final['hp']}")
+    if final.get("rating"):
+        parts.append(f"对局评价 {final['rating']}")
+    return ",".join(parts)
 
 
 def node_outcome(boxes: list[TextBox]) -> tuple[str | None, int | None]:
@@ -100,7 +143,7 @@ def classify(boxes: list[TextBox]) -> str:
         return "tap_continue"
     if has(boxes, "点击空白处关闭"):
         return "tap_close"
-    if has(boxes, "点击空白加速"):
+    if find(boxes, BATTLE_END_HINT):
         return "battle_end"
     if has(boxes, "助燃券持有数量已达上限"):
         return "reward_limit"
@@ -116,6 +159,10 @@ def classify(boxes: list[TextBox]) -> str:
     # 每场战斗的结算:最终首领打完、小队生命耗尽时按钮是「前往结算」,其他是「继续挑战」(M7A 都算节点结算)
     if find(boxes, "^继续挑战$|^前往结算$") and find(boxes, "挑战成功|挑战失败|挑战结束|获得金币总览"):
         return "node_result"
+    # 战斗结算页的过渡:顶部有「挑战成功 / 挑战结束」,底部提示没读出、按钮还没出来(上面「点寺空自加速」那一页)。
+    # 要有战斗结算页才有的文字,免得把淡入中的整局结算页(只有标题和「小队生命值❤18」)也算进来
+    if find(boxes, NODE_RESULT_TITLE, region=RESULT_TITLE) and find(boxes, "^挑战进度$|小队生命值结算说明"):
+        return "battle_end"
     if has(boxes, "本场对局首领") and find(boxes, "^下一步$"):
         return "run_intro"
     if has(boxes, "是否中断挑战"):

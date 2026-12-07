@@ -434,6 +434,13 @@ def test_node_report_reads_result_screens(tmp_path):
     assert "结果 通关(settlement)" in text and "战斗 3 场,胜 3 场" in text
 
 
+def test_result_progress_ignores_the_hp_below_the_heart():
+    """3-7 打赢的结算页进度条满了不显示数字,「挑战进度」下一段是心形下的小队生命 18,原来记成了 18%(2026-12-07)。"""
+    texts = ["(0.499,0.212) 挑战成功", "(0.500,0.359) 挑战进度", "(0.518,0.682) 18", "(0.500,0.828) 前往结算"]
+    assert report._result_progress(texts) is None
+    assert report._result_progress(["(0.4,0.6) 挑战进度", "(0.6,0.6) 100"]) == 100
+
+
 # ---------------------------------------------------------------- 攻略卡片(作者原文不截断,前中期带前后台和羁绊人数)
 
 from cwagent.knowledge.guides import Guide, card  # noqa: E402

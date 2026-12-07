@@ -1,5 +1,7 @@
 """开局页面导航、操作后核对和有界恢复。"""
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 from PIL import Image
@@ -125,3 +127,16 @@ def test_saved_match_resumes_without_returning_to_world(tmp_path):
     assert not r.entry.actions
     text[1] = TextBox("超频博弈", .34, .145, .05, .02, .9)
     assert r.reflex("mode_resume", None, text, {}, set())[0].type == "pause"
+
+
+def test_currency_wars_home_transition_waits_instead_of_escape():
+    """旧局结算点「返回货币战争」后的过场(2026-12-07 实机):只认出右上角「更新内容」,原来当成没见过的菜单按 Esc,
+    会退出刚进来的货币战争。"""
+    from cwagent.orchestrator.screens import classify
+    from cwagent.vision.ocr import Ocr
+
+    image = Image.open(Path(__file__).parent / "fixtures" / "entry" / "home-transition.jpg")
+    boxes = Ocr()(image)
+    assert classify(boxes) == "other"
+    [action] = entry.EntryNavigator().plan("other", image, boxes, in_run=False)
+    assert action.type == "wait"

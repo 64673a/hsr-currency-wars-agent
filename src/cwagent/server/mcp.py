@@ -36,6 +36,7 @@ from ..llm.base import ImageInput
 from pydantic import ValidationError
 from ..config import ConfigError
 from ..llm.external import BRIDGE, EXTERNAL, AgentBook, Turn, agent_name
+from ..orchestrator.screens import final_text
 from .runs import PlayController, StartPrefs
 
 DEFAULT_WAIT = 50     # 低于常见客户端 60 秒的默认工具超时;地址上带 ?wait=秒数 可以调大
@@ -187,8 +188,14 @@ class Tools:
         # 对局结束后线程还要写记录、生成报表,这段时间 running 还是真;原来这时回「不归你控制」(2026-11-19 那局结尾)
         if agent["ended"]:
             result = agent["ended"]
-            outcome = f"{st['outcome']}," if st.get("outcome") else ""
-            lines = [f"【对局结束】{outcome}{RESULTS.get(result, result)}。"]
+            final = st.get("final") or {}
+            if result == "settlement" and final:
+                # 对局一停在整局结算页就报(不等录像收尾):胜负、打到哪、剩余小队生命、对局评价
+                difficulty = f"(难度 {st['difficulty']})" if st.get("difficulty") else ""
+                lines = [f"【对局结束】{final_text(final)}{difficulty}。游戏停在整局结算页,下一局开局时程序会先翻过结算页回到首页。"]
+            else:
+                outcome = f"{st['outcome']}," if st.get("outcome") else ""
+                lines = [f"【对局结束】{outcome}{RESULTS.get(result, result)}。"]
             if st["error"]:
                 lines.append(f"错误:{st['error']}")
             if st["log"]:

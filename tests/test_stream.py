@@ -161,6 +161,7 @@ def test_run_session_records_into_the_run_dir(monkeypatch, tmp_path):
 
     class FakeRunner:
         outcome = None
+        final: dict = {}
 
         def __init__(self, root):
             self.trace = Trace(root)

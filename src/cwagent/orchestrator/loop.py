@@ -93,9 +93,11 @@ from .screens import (
     SCREEN_NAMES,
     SPOTLIGHT_LAYOUT,
     TEA_BREAK_HINT,
+    BATTLE_END_HINT,
     classify,
-    match_outcome,
+    final_text,
     node_outcome,
+    settlement_info,
     companion_banner,
     companion_name,
     ENV_REFRESHES,
@@ -135,6 +137,7 @@ TRANSIENT = "阿哈帮大忙了|啊哈帮大忙了"
 # 出战后到战斗画面之间的黑屏、羁绊特效(仙舟舰队的星槎)、「战斗开始」动画:这段时间里看不出界面、又没有能点的按钮,
 # 就等着,不问模型(2026-11-18 那局出战后 5 次调用模型只得到「等待」)
 POST_READY = 40.0
+END_WAITS = 3            # 战斗结算页读不出「点击空白加速」时最多等几次(每次 1 秒)再按原位置点
 CLICKABLE = r"确认|取消|继续|跳过|选择|返回|关闭|下一步|开始对局|前往|领取"
 SPOTLIGHT_BUTTON = "^选择主角$"   # 首领节点备战界面右下的按钮(实机:商店开着时点不到)
 BOSS_PREP_BUTTON = r"^(选择主角|出战)$"
@@ -387,6 +390,9 @@ class Runner:
         self.entry = EntryNavigator()
         self._settlement_tries = 0
         self.outcome: str | None = None    # 整局结算页上认出的胜负:通关 / 失败
+        self.final: dict = {}              # 对局结束时读到的胜负、剩余小队生命、对局评价、打到的节点(见 settlement_info)
+        self.ended = False                 # 开局后到了整局结算(或之后的页面):对局到此结束,run() 停下
+        self._end_waits = 0                # 战斗结算页没读出「点击空白加速」时已经等了几次
         self._result_page: str | None = None
         self._result_tries = 0
         self._same = 0       # 连续几步在同一界面、画面几乎没变且做的不是等待
@@ -1391,6 +1397,8 @@ class Runner:
         """不需要模型的界面:返回要做的操作;需要模型判断时返回 None。"""
         if screen != "settlement":
             self._settlement_tries = 0
+        if screen != "battle_end":
+            self._end_waits = 0
         if screen != "previous_run":
             self._result_page, self._result_tries = None, 0
         if screen != "quit_dialog":
@@ -1408,6 +1416,10 @@ class Runner:
                 return [Action(type="click", x=0.5, y=0.62, reason="点击空白处继续")]
             case "battle_end":
                 self._note_outcome(boxes, record)
+                # 提示文字没读出来(淡入淡出中)时先等一等,按钮出来就是节点结算页;等够了再按原来的位置点
+                if find(boxes, BATTLE_END_HINT) is None and self._end_waits < END_WAITS:
+                    self._end_waits += 1
+                    return [Action(type="wait", seconds=1.0, reason="战斗结算页还在过渡")]
                 return [Action(type="click", x=0.5, y=0.83, reason="点击空白加速")]
             case "run_intro":
                 name = companion_name(boxes)
@@ -1451,13 +1463,12 @@ class Runner:
                 return [Action(type="pause", reason="已有对局的模式未确认为标准博弈,保留进度")]
             case "settlement":
                 if self.in_run:
-                    self.outcome = match_outcome(boxes) or self.outcome
-                record["note"] = f"对局结束:{self.outcome or '胜负没认出'}" if self.in_run else "处理启动前的旧局结算"
-                if not self.in_run:
-                    self._settlement_tries += 1
-                    if self._settlement_tries > 4:
-                        return [Action(type="pause", reason="旧局结算多次尝试仍未推进,保留当前页面")]
-                if not self.in_run and find(boxes, "对局评价|对局总结") and find(boxes, "^下一步$") is None:
+                    return self._end_run(boxes, record)
+                record["note"] = "处理启动前的旧局结算"
+                self._settlement_tries += 1
+                if self._settlement_tries > 4:
+                    return [Action(type="pause", reason="旧局结算多次尝试仍未推进,保留当前页面")]
+                if find(boxes, "对局评价|对局总结") and find(boxes, "^下一步$") is None:
                     return [Action(type="click", x=0.5, y=0.832, reason="离开启动前的旧局结算页")]
                 return [Action(type="click_text", text="下一步", reason="离开结算界面")] if find(boxes, "^下一步$") else []
             case "node_result":
@@ -1485,6 +1496,9 @@ class Runner:
                 x, y = (float(cancel.x), float(cancel.y)) if cancel is not None else UNDERSTAFFED_CANCEL
                 return [Action(type="click", x=x, y=y, reason="人数未满,先交回模型")]
             case "previous_run":
+                if self.in_run:
+                    # 开局后没认出整局结算页、直接到了阵容总结或伤害统计(结算页漏认、有人点过):对局也已经结束
+                    return self._end_run(boxes, record)
                 page = result_page(boxes)
                 self._result_tries = self._result_tries + 1 if page == self._result_page else 1
                 self._result_page = page
@@ -2049,6 +2063,22 @@ class Runner:
         self.trace.write(record)
         return "battle"
 
+    def _end_run(self, boxes: list[TextBox], record: dict) -> list[Action]:
+        """开局后到了整局结算页:读胜负、剩余小队生命、对局评价,对局到此结束,停在这一页不再点(维护者 2026-12-07:
+        原来点了「下一步」才停,停在阵容总结页上)。阵容总结、伤害统计、回首页留给下一局开局时的旧局结算处理。
+        没认出结算页、到了阵容总结或伤害统计时也在那一页停下。"""
+        self._flush_battle()      # 最后一场没等到节点结算页的,也写进经历
+        info = settlement_info(boxes)
+        if not self.ended:
+            self.final = {"node": self._node} if self._node else {}
+        self.final.update(info)
+        self.outcome = info.get("outcome") or self.outcome
+        self.ended = True
+        record["note"] = f"对局结束:{final_text(self.final)}"
+        record["final"] = dict(self.final)
+        self.log(record["note"])
+        return []
+
     def _note_outcome(self, boxes: list[TextBox], record: dict) -> None:
         """结算页(battle_end、node_result)上读胜负和小队生命,留给战斗那一行。"""
         if self._battle_pending is None:
@@ -2222,6 +2252,8 @@ class Runner:
                 continue
             if opts.on_step:
                 opts.on_step({"step": n, "screen": screen})
-            if screen == "pause" or (screen == "settlement" and self.in_run):
+            if screen == "pause":
                 return screen
+            if self.ended:
+                return "settlement"
         return "max_steps"

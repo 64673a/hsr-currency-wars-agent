@@ -88,12 +88,15 @@ class RunStore:
                         outcome = "通关"
             info = {"steps": steps, "node": node, "outcome": outcome, "decisions": decisions}
             self._cache[d.name] = (key, info)
-        live = self._live(meta) and not info["outcome"]
+        # 结算页的标题没认出(或在阵容总结页才停下)时,按对局结束时写进 meta.json 的胜负
+        outcome = info["outcome"] or meta.get("outcome")
+        live = self._live(meta) and not outcome
         profile = meta.get("profile") or (d.name.split("_", 1)[1] if "_" in d.name else "")
         return {"id": d.name, "profile": profile, "model": meta.get("model", ""), "effort": meta.get("effort"),
                 "agent": meta.get("agent"), "guide": meta.get("guide"),
                 "difficulty": meta.get("difficulty", ""), "started_at": meta.get("started_at") or _started(d.name),
-                "ended_at": meta.get("ended_at"), "result": meta.get("result"), "live": live, **info}
+                "ended_at": meta.get("ended_at"), "result": meta.get("result"), "live": live, **info,
+                "outcome": outcome, "final": meta.get("final")}
 
     def list(self) -> list[dict[str, Any]]:
         if not self.root.is_dir():
@@ -221,7 +224,8 @@ class PlayController:
         self._runner = None   # 正在跑的那一局(Runner)
         self._stop = threading.Event()
         self._state: dict[str, Any] = {"run_id": None, "profile": None, "difficulty": None, "round": 0,
-                                       "rounds": 0, "result": None, "outcome": None, "error": None, "log": []}
+                                       "rounds": 0, "result": None, "outcome": None, "final": None, "error": None,
+                                       "log": []}
 
     def _log(self, message: str) -> None:
         with self._lock:
@@ -301,13 +305,13 @@ class PlayController:
             device.stop = stop   # 快捷键 / 停止按钮在下一个键鼠操作前就生效
         with self._lock:
             self._state.update(run_id=None, profile=None, difficulty=cfg.agent.difficulty, round=0, rounds=rounds,
-                               result=None, outcome=None, error=None, log=[])
+                               result=None, outcome=None, final=None, error=None, log=[])
 
         def work() -> None:
             try:
                 rounds_loop()
             finally:
-                if external:
+                if external and BRIDGE.status()["active"]:   # 一般在对局停下时就通知过了(announce)
                     with self._lock:
                         BRIDGE.end(self._state["result"] or ("error" if self._state["error"] else "stopped"))
                 close = getattr(device, "close", None)   # 拔掉虚拟手柄等
@@ -327,13 +331,21 @@ class PlayController:
                     if external:
                         self._apply_agent()    # 连打多局时,后面几局沿用同一个 agent
                     opts = RunOptions(max_steps=max_steps, max_minutes=cfg.agent.max_run_minutes, stop=stop)
+
+                    def announce(result: str, done, last: bool = i == rounds) -> None:
+                        """对局一停下就记结果、告诉外部 agent,不等收尾录像、写报表(那局录像合声音花了 2 分钟)。"""
+                        with self._lock:
+                            self._state.update(result=result, outcome=done.outcome, final=dict(done.final) or None)
+                            if external and (last or result != "settlement"):   # 连打多局时最后一局才算结束
+                                BRIDGE.end(result)
+
                     try:
-                        result = run_session(runner, opts, record=record, log=self._log)
+                        result = run_session(runner, opts, record=record, log=self._log, on_result=announce)
                     finally:
                         self._runner = None
-                    outcome, runner = runner.outcome, None
+                    outcome, final, runner = runner.outcome, runner.final, None
                     with self._lock:
-                        self._state.update(result=result, outcome=outcome)
+                        self._state.update(result=result, outcome=outcome, final=dict(final) or None)
                     if result not in ("settlement",):   # 停止、超时、暂停、步数用完都不再开下一局
                         break
                 except Exception as e:  # noqa: BLE001 - 错误给网页看

@@ -70,12 +70,23 @@ def _plain(texts: list[str]) -> list[str]:
     return [re.sub(r"^\([\d.]+,[\d.]+\) ", "", t) for t in texts]
 
 
+def _y(text: str) -> float | None:
+    m = re.match(r"^\([\d.]+,([\d.]+)\) ", text)
+    return float(m.group(1)) if m else None
+
+
 def _result_progress(texts: list[str]) -> int | None:
-    """结算画面上「挑战进度」后面的数字(最终首领的结算画面有,普通节点的没有)。"""
+    """结算画面上「挑战进度」后面的数字(最终首领的结算画面有,普通节点的没有)。
+    下一段文字要和「挑战进度」差不多高:进度条满了不显示数字时,下一段是心形下面的小队生命(y 差 0.3),
+    2026-12-07 那局 3-7 把剩余的 18 点生命当成了 18%。"""
     plain = _plain(texts)
     for i, t in enumerate(plain):
         if t.startswith("挑战进度"):
-            m = re.search(r"(\d{1,3})", t[4:]) or (re.fullmatch(r"(\d{1,3})%?", plain[i + 1]) if i + 1 < len(plain) else None)
+            m = re.search(r"(\d{1,3})", t[4:])
+            if m is None and i + 1 < len(plain):
+                y0, y1 = _y(texts[i]), _y(texts[i + 1])
+                if y0 is None or y1 is None or abs(y1 - y0) < 0.1:
+                    m = re.fullmatch(r"(\d{1,3})%?", plain[i + 1])
             if m:
                 return int(m.group(1))
     return None
@@ -241,8 +252,11 @@ def render(run: Path) -> str:
     # 外部 agent 用的是它自己工具里的模型,请求次数和 token 程序看不到;「调用」只是交上来的回答次数
     external = (meta.get("profile") or meta.get("model")) == EXTERNAL
     usage = f"交来回答 {calls} 次,token 用量程序看不到" if external else f"模型调用 {calls} 次,输入 {tokens} token"
-    ended = outcome(steps)
+    ended = outcome(steps) or meta.get("outcome")     # 没认出结算页标题时按对局结束时写进 meta.json 的
     result = f"{ended}({meta['result']})" if ended and meta.get("result") else ended or meta.get("result") or "?"
+    final = meta.get("final") or {}
+    if final.get("rating"):
+        result += f",对局评价 {final['rating']}"
     model = meta.get("profile") or meta.get("model") or "?"
     if external:   # 用户在网页上给这个 agent 填的模型和思考强度
         extra = [meta.get("agent"), meta.get("model"), meta.get("effort") and f"思考强度 {meta['effort']}"]

@@ -97,6 +97,10 @@ class EntryNavigator:
             return self._click("click_enter", points["click_enter"], "进入已登录的游戏")
         if len(boxes) < 2:
             return self._action("loading", Action(type="wait", seconds=2, reason="等待开局前的加载画面"))
+        # 旧局结算点「返回货币战争」后的过场:右上角「更新内容」已经出来,首页的字还没出来。这时按 Esc 会退出货币战争
+        # (2026-12-07 实机截图,过场约 2 秒)
+        if find(boxes, "^更新内容$", region=(0.8, 0.0, 0.2, 0.12)) is not None:
+            return self._action("loading", Action(type="wait", seconds=1.5, reason="货币战争首页在加载"))
         self.recoveries += 1
         if self.recoveries > MAX_RECOVERIES:
             return [Action(type="pause", reason="开局前多次返回仍未识别导航入口,保留当前页面")]
