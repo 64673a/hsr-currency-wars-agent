@@ -505,6 +505,7 @@ def test_emblems_told_apart_by_inner_symbol():
     差距不到 0.1 报了「认不出」,星徽也没算进羁绊。前几名都是星徽时只比中间的符号。"""
     r = EquipmentReader(REAL / "templates", REAL_NAMES)
     assert [i.name for i in r.read(small_bar("emblem-little-giant.png"))] == ["小小巨人星徽"]
+    assert [i.name for i in r.read(real_bar("emblem-little-giant-1080.jpg"))] == ["小小巨人星徽"]   # 录像里的原尺寸画面
     assert [i.name for i in r.read(real_bar("emblem-1.jpg"))] == ["持续伤害星徽"]
 
 
