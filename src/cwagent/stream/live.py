@@ -1,4 +1,4 @@
-"""实时画面服务。设计见 docs/TECH_DESIGN.md 第 13.1 节。
+"""实时画面服务。设计见 docs/TECH_DESIGN.md 9.4。
 
 链路:ffmpeg 的 gfxcapture(Windows Graphics Capture,按进程名抓游戏窗口,窗口被挡住也能抓)→ H.264 硬件编码
 → RTSP(只在本机)→ MediaMTX → WebRTC → 浏览器。有人观看时 MediaMTX 才拉起 ffmpeg,没人看时不占显卡。

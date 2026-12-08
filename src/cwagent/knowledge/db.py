@@ -1,4 +1,4 @@
-"""知识库 sqlite 的写入与查询。设计见 docs/TECH_DESIGN.md 5.1。
+"""知识库 sqlite 的写入与查询。设计见 docs/TECH_DESIGN.md 3.3。
 
 每类条目一张表,结构相同:id、name、sort、search、summary(JSON)、data(JSON)。
 另有 trait_layers(羁绊档位)、recipes(装备配方)、meta、raw_snapshots。

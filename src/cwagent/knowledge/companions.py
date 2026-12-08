@@ -1,4 +1,4 @@
-"""奇遇伙伴档案:边玩边完善。设计见 docs/TECH_DESIGN.md 2.3 原则 6。
+"""奇遇伙伴档案:边玩边完善。设计见 docs/TECH_DESIGN.md 2.3。
 
 - 公共档案 knowledge/companions.yaml:随仓库发布,人工核对过;
 - 本机档案 data/companions.local.yaml:对局中遇到一个记一个(不入库)。

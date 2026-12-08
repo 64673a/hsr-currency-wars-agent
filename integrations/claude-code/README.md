@@ -1,6 +1,6 @@
 # 用 Claude Code 下棋
 
-Claude Code 插件:连上货币战争 agent 的 MCP 服务,由 Claude Code 里的模型(用你自己的订阅或 API 额度)来做决策。设计见 `docs/TECH_DESIGN.md` 11.9。
+Claude Code 插件:连上货币战争 agent 的 MCP 服务,由 Claude Code 里的模型(用你自己的订阅或 API 额度)来做决策。设计见 `docs/TECH_DESIGN.md` 8.2。
 
 ## 准备
 

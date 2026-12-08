@@ -1,4 +1,4 @@
-"""外部 agent 接入的 MCP 端点(/mcp,Streamable HTTP)。设计见 docs/TECH_DESIGN.md 11.9。
+"""外部 agent 接入的 MCP 端点(/mcp,Streamable HTTP)。设计见 docs/TECH_DESIGN.md 8.2。
 
 用户自己的 agent 工具(DSH、Claude Code、Codex、Antigravity 等)连上来,通过这几个工具下棋:rules 读规则,start_run / wait 取局面,
 act 交回答。局面和回答经过 llm/external.py 的信箱,对局编排和 API 模式完全一样。

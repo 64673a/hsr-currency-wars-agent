@@ -336,7 +336,7 @@ uv run cwagent uninstall --all    # 连同知识库、对局记录、配置(含 
 
 ## 参与开发
 
-- **设计文档**:[docs/TECH_DESIGN.md](docs/TECH_DESIGN.md)(数据来源、感知、决策、执行、模型接入、网页和评测);开发约定见 [AGENTS.md](AGENTS.md)。
+- **设计文档**:[docs/TECH_DESIGN.md](docs/TECH_DESIGN.md)(数据来源、感知、决策、执行、模型接入、网页、路线图);开发约定见 [AGENTS.md](AGENTS.md)。
 - **测试**:`uv run pytest`。识别算法、知识库、模型接入和决策逻辑的测试用截图样本和假接口,不需要开游戏。
 - **网页界面**:React + Vite + TypeScript,源码在 `web/`。改了以后运行 `uv run cwagent web build` 重新构建(需要 Node.js 20+)。
 - 截图、键鼠和实机对局只能在 Windows 上验证。

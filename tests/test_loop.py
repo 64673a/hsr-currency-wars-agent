@@ -157,7 +157,7 @@ def test_runner_reflexes_and_episode(tmp_path):
     assert led.direction == "主 C 走那刻夏"
     # 回合在结算界面结束,留一行记录;确认类按钮不进经历(2026-12-06 瘦身)
     assert led.history[-1] == "[开局 投资环境] 点击「追击概念股」"
-    assert any(f.startswith("奇遇伙伴 菇菇兔") for f in led.facts)   # 开局信息记在整局已知事实里(设计文档第 20.4 节)
+    assert any(f.startswith("奇遇伙伴 菇菇兔") for f in led.facts)   # 开局信息记在整局已知事实里(设计文档 6.2)
     assert "菇菇兔" in brain.ledger                                    # 开场时模型看到了本局档案
     lines = (tmp_path / "run" / "steps.jsonl").read_text(encoding="utf-8").splitlines()
     assert len(lines) == 4 and (tmp_path / "run" / "shots" / "0001.jpg").exists()

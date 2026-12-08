@@ -1,4 +1,4 @@
-# 公共记忆:随仓库发布的游戏经验,决策时按触发条件注入提示词。格式与用法见 docs/TECH_DESIGN.md 5.4。
+# 公共记忆:随仓库发布的游戏经验,决策时按触发条件注入提示词。格式与用法见 docs/TECH_DESIGN.md 3.6。
 #
 # kind: 机制 | 打法 | 教训;status: approved 才会被注入;confidence: high 已核实 | medium 有依据未核实 | low 推测
 # triggers.entities 按名字匹配局面里出现的规则修正、奇遇伙伴、角色、装备、选项、节点名、事件文字;

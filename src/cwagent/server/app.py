@@ -1,4 +1,4 @@
-"""后端接口(FastAPI)。设计见 docs/TECH_DESIGN.md 第 13 节。
+"""后端接口(FastAPI)。设计见 docs/TECH_DESIGN.md 10.1。
 
 提供:状态、对局控制与记录、实时画面信令、知识库浏览与同步、厂商与模型档案管理、运行参数、记忆、外部 agent 接入(/mcp)。前端构建产物(web/dist)由这里托管。
 """

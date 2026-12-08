@@ -1,6 +1,6 @@
 # 用 Antigravity 下棋
 
-Antigravity 插件:通过 Streamable HTTP MCP 连上装游戏那台电脑上的 `cwagent serve`,由 Antigravity(App / IDE / CLI)里的模型做决策。设计见 `docs/TECH_DESIGN.md` 11.9。
+Antigravity 插件:通过 Streamable HTTP MCP 连上装游戏那台电脑上的 `cwagent serve`,由 Antigravity(App / IDE / CLI)里的模型做决策。设计见 `docs/TECH_DESIGN.md` 8.2。
 
 插件打包了三部分:
 - `mcp_config.json`:接入 `cwagent` MCP 服务;

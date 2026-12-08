@@ -1,4 +1,4 @@
-"""主循环:截图(等画面稳定)→ 识别界面 → 规则或模型决定 → 执行 → 记录。设计见 docs/TECH_DESIGN.md 第 10 节。
+"""主循环:截图(等画面稳定)→ 识别界面 → 规则或模型决定 → 执行 → 记录。设计见 docs/TECH_DESIGN.md 4.2、第 7 节。
 
 - 过场、加载、固定界面由规则处理,不调用模型;
 - 需要判断的界面按「回合」组织(一个备战阶段或一个选择界面):回合内多轮对话,模型看得到自己之前的判断和
@@ -225,7 +225,7 @@ def _tail(text: str, room: int) -> str:
     return text if len(text) <= room else "…" + text[-(room - 1):]
 
 
-# 本局经历里不记的操作:只看不动的(放大、复查、查看)、纯坐标点击、刷新按钮、确认类按钮(设计文档 20.4「去掉坐标等程序细节」,
+# 本局经历里不记的操作:只看不动的(放大、复查、查看)、纯坐标点击、刷新按钮、确认类按钮(设计文档 6.2「去掉坐标等程序细节」,
 # 输入降噪研究第 5 条;完整流水在 steps.jsonl)
 NOISE_OPS = re.compile(r"^(点击 \(|放大区域|复查|查看|等待|按键 |点击「刷新|点击「(确认|确定|选择|确认选择|确认更换|下一步|返回[^」]*)」$)")
 OP_COORD = re.compile(r"\s*\(\d?\.\d+,\s*\d?\.\d+\)")
@@ -1480,7 +1480,7 @@ class Runner:
                     return [Action(type="click_text", text="前往结算", reason="最后一场打完或小队生命耗尽,去整局结算")]
                 return [Action(type="click_text", text="继续挑战", reason="节点结算")]
             case "deploy_confirm":
-                # 出战时「可出战角色人数未达上限」(设计文档第 9 节)。少不少人出战由模型决定,出战时由执行器按模型的
+                # 出战时「可出战角色人数未达上限」(设计文档 7.3)。少不少人出战由模型决定,出战时由执行器按模型的
                 # 决定答;这里单独看到这个框,多半是执行器点的没生效。原来「这个节点提示过」就自动确认:2026-11-24 那局
                 # 2-1 执行器的取消没点上,这里接着点了确认,模型没看到提示就 6/7 出战了。现在只有执行器已经按模型的决定
                 # 点过确认时才补点确认,其余一律取消、告诉模型。不勾「本局不再提示」——勾上后少上人游戏就不再提醒
@@ -1771,7 +1771,7 @@ class Runner:
             if grey:
                 hints += "\n" + GREY_CONFIRM.format(text=grey[0])
         if self._same >= 3:
-            # 只陈述程序看到的事实,不替模型下结论(设计文档第 20.4 节)
+            # 只陈述程序看到的事实,不替模型下结论(设计文档 6.3)
             hints += f"\n\n(程序观察:最近 {self._same} 步都在这个界面,画面几乎没变,前面的操作可能没有生效。)"
         return hints.strip(), names
 
@@ -1883,7 +1883,7 @@ class Runner:
             self.episode = ep
             self._set_vision(ep, n, screen, frame.image, boxes, record)
             ep.cache_at = self.ledger.stable_len()    # 本局经历在第一条消息的最前面,只往后加
-            # 传档案本身:当前相关的条目说明和适用的经验由 brain 按这一刻的局面挑(设计文档第 20.4 节)
+            # 传档案本身:当前相关的条目说明和适用的经验由 brain 按这一刻的局面挑(设计文档 6.2)
             text, recalled = self.brain.opening(ep, boxes, ledger=self.ledger, hints=hints, names=names,
                                                 nodes=self.ledger.kinds_near(self._node))
         else:

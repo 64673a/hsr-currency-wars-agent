@@ -9,7 +9,7 @@
   主动附上(维护者:2026-11-18 那局上了试用昔涟,模型没去查「要戴永动机」那条);攻略仍由模型用 lookup 自己查。
 - 当前状态:模型挂上的攻略、角色身上的装备、没开的道具、模型的笔记,随时会变,放在最后。
 
-设计见 docs/TECH_DESIGN.md 第 8.5、20.4 节。
+设计见 docs/TECH_DESIGN.md 6.1、6.2。
 """
 
 from __future__ import annotations
@@ -84,7 +84,7 @@ class RunLedger:
     nodes: dict[str, NodeRecord] = field(default_factory=dict)
     history: list[str] = field(default_factory=list)         # 本局经历,只追加
     facts: list[str] = field(default_factory=list)           # 整局已知事实:程序从界面读到的(开局、位面节点与词条、拿到的投资)
-    # 条目说明和经验:档案里留全,开场只发当前那部分(设计文档第 20.4 节)
+    # 条目说明和经验:档案里留全,开场只发当前那部分(设计文档 6.2)
     entries: dict[str, str] = field(default_factory=dict)    # 条目名 → 官方描述(整局见过的都留着)
     relevant: list[str] = field(default_factory=list)        # 当前相关的条目名(回合开场时重算)
     lessons: dict[str, str] = field(default_factory=dict)    # 经验编号 → 原文(整局想起过的都留着)
@@ -148,7 +148,7 @@ class RunLedger:
         return list(dict.fromkeys(n for n in names if n))
 
     def kinds_near(self, node: str | None) -> set[str]:
-        """当前节点和下一个节点的类型(记忆按「当前或下一个节点」触发,设计文档 5.4)。"""
+        """当前节点和下一个节点的类型(记忆按「当前或下一个节点」触发,设计文档 3.6)。"""
         if not node:
             return set()
         return self.node_kinds.get(node, set()) | self.node_kinds.get(next_node(node) or "", set())

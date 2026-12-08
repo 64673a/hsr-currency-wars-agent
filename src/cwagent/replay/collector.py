@@ -1,4 +1,4 @@
-"""截图采集:手动游玩时定时或按热键截取游戏画面,保存为 fixtures。设计见 docs/TECH_DESIGN.md 6.5。"""
+"""截图采集:手动游玩时定时或按热键截取游戏画面,保存为 fixtures。设计见 docs/TECH_DESIGN.md 11.2。"""
 
 from __future__ import annotations
 

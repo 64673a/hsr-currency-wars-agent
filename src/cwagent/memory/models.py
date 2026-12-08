@@ -1,4 +1,4 @@
-"""记忆条目。设计见 docs/TECH_DESIGN.md 5.4。"""
+"""记忆条目。设计见 docs/TECH_DESIGN.md 3.6。"""
 
 from __future__ import annotations
 

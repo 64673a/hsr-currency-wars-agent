@@ -1,4 +1,4 @@
-"""把官方接口的原始数据整理成知识库条目。设计见 docs/TECH_DESIGN.md 第 5 节。
+"""把官方接口的原始数据整理成知识库条目。设计见 docs/TECH_DESIGN.md 第 3 节。
 
 每类条目都是普通 dict,写库时整体存为 JSON;列表页需要的少量字段放在 summary 里。
 """
@@ -21,7 +21,7 @@ GUIDE_SUMMARY_CHARS = 200
 GUIDE_MIN_FAVOUR = 200
 CN_TZ = timezone(timedelta(hours=8))
 
-# 效果标签:按描述关键词粗略分类,只作提示,不代替描述原文。见 docs/TECH_DESIGN.md 2.3、5.5。
+# 效果标签:按描述关键词粗略分类,只作提示,不代替描述原文。见 docs/TECH_DESIGN.md 2.3。
 EFFECT_RULES: list[tuple[str, str]] = [
     ("改变节点", r"节点.{0,12}(替换为|改为)|替换为.{0,10}节点|跳过战斗|节点改为|茶歇|委托"),
     ("商店概率", r"刷新概率|出现概率|商店中|商店里|商店会|概率出现|高\d费"),

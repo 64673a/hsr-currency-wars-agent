@@ -4,7 +4,7 @@
 #   uv run cwagent providers models <厂商名>        # 拉取该厂商的可用模型列表
 #   uv run cwagent models add <厂商名>              # 从列表中选模型,建模型档案
 #   uv run cwagent models test                       # 连通性测试
-# 字段说明见 docs/TECH_DESIGN.md 第 11.2 节。
+# 字段说明见 docs/TECH_DESIGN.md 8.1。
 
 # 厂商:接口格式 + 地址 + key,只填一次。
 #   format: openai     → POST {base_url}/chat/completions,模型列表 GET {base_url}/models

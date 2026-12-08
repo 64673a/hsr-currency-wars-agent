@@ -1,4 +1,4 @@
-"""LLM 接入层的公共类型。设计见 docs/TECH_DESIGN.md 第 11 节。"""
+"""LLM 接入层的公共类型。设计见 docs/TECH_DESIGN.md 8.1。"""
 
 from __future__ import annotations
 

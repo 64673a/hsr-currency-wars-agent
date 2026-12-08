@@ -5,7 +5,7 @@
 #   type          类型(装备 / 资源 / 节点,待核实)
 #   desc          效果描述原文(从游戏内抄录)
 #   flow_effects  对流程的影响:新节点、新界面、节点替换等,一条一句
-#   screens       带来的专属界面,对应 docs/TECH_DESIGN.md 6.2 的界面名(如 tea_break、commission)
+#   screens       带来的专属界面,对应 docs/TECH_DESIGN.md 5.3 的界面名(如 tea_break、commission)
 #   verified      是否已对照游戏内核实
 #   source        信息来源
 #

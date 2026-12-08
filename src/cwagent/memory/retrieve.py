@@ -1,4 +1,4 @@
-"""在决策点想起相关记忆。不用向量检索,按触发条件命中多少打分。设计见 docs/TECH_DESIGN.md 5.4。"""
+"""在决策点想起相关记忆。不用向量检索,按触发条件命中多少打分。设计见 docs/TECH_DESIGN.md 3.6。"""
 
 from __future__ import annotations
 

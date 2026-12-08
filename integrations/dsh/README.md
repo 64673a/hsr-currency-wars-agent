@@ -1,6 +1,6 @@
 # 用 DSH 下棋
 
-让 [DSH(DeepSeek Harness)](https://github.com/deepseek-ai/deepseek-harness) 通过 MCP 连上货币战争 agent,由 DSH 里的模型来做决策。设计见 `docs/TECH_DESIGN.md` 11.9。
+让 [DSH(DeepSeek Harness)](https://github.com/deepseek-ai/deepseek-harness) 通过 MCP 连上货币战争 agent,由 DSH 里的模型来做决策。设计见 `docs/TECH_DESIGN.md` 8.2。
 
 ## 准备
 

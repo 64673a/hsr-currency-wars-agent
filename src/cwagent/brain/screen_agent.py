@@ -1,6 +1,6 @@
 """界面决策:一个「回合」(一个备战阶段或一个需要选择的界面)内是多轮对话,回合之间不带对话,只带本局档案。
 
-设计见 docs/TECH_DESIGN.md 第 8.5 节。每轮模型调用 act 给出一组操作;程序执行后,把执行结果和新的界面
+设计见 docs/TECH_DESIGN.md 6.1。每轮模型调用 act 给出一组操作;程序执行后,把执行结果和新的界面
 作为这次工具调用的结果交回,模型接着判断。回合结束后对话丢弃,本局档案(ledger.py)里只留一行摘要。
 """
 
@@ -396,7 +396,7 @@ class ScreenAgent:
 
     def _relevant(self, book, boxes: list[TextBox], names: list[str] | None, *,
                   plane: int | None = None) -> list[str]:
-        """当前相关的条目(设计文档第 20.4 节,2026-11-18):界面上的(场上、备战席、商店、选项)、场上和备战席角色的羁绊、
+        """当前相关的条目(设计文档 6.2,2026-11-18):界面上的(场上、备战席、商店、选项)、场上和备战席角色的羁绊、
         选的投资和光环、身上的装备和道具、笔记里提到的。不在里面的说明留在档案里,不再自动发。
 
         位面 2 起(阵容已有雏形),场上 + 备战席连最低激活档都凑不齐的边角羁绊不再自动展开全文(模型要看可 lookup);
@@ -449,7 +449,7 @@ class ScreenAgent:
         """回合的第一条消息:本局档案 + 当前界面。nodes 是当前和下一个节点的类型(经验按它触发)。
         返回(文字, 附上的经验「编号 标题」)。
 
-        ledger 是本局档案(RunLedger)时(设计文档第 20.4 节):新出现的条目说明、第一次想起的经验追加进档案,
+        ledger 是本局档案(RunLedger)时(设计文档 6.2):新出现的条目说明、第一次想起的经验追加进档案,
         档案渲染出来就带着当前相关、当前适用的那部分。ledger 是字符串时把条目和经验放在当前界面后面。"""
         book = ledger if hasattr(ledger, "render") else None
         external = self.endpoint(episode.role).format == "external"
@@ -511,7 +511,7 @@ class ScreenAgent:
         described, new = self._entities(boxes, names, episode)
         view = episode.annotation or "## 界面文字(坐标, 文字)\n" + "\n".join(str(b) for b in boxes)
         full = (hints + "\n" + view) if hints else view
-        # 回合内后续轮只发和上一轮不同的行(设计文档第 20.4 节;2026-11-19 报告 P1-7:阵容、羁绊、同名张数、
+        # 回合内后续轮只发和上一轮不同的行(设计文档 6.2;2026-11-19 报告 P1-7:阵容、羁绊、同名张数、
         # 标号表每操作一次就整段重发,占返回文字的 44%)。上一轮的完整局面在同一段对话里,API 模式和外部 agent 都看得到;截图照旧每轮都给
         changed = view_delta(episode.view, full)
         episode.view = full

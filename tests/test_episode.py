@@ -186,7 +186,7 @@ def test_ledger_history_append_only():
     assert history.startswith(before) and "[1-0 战斗]" in history and "[1-99 战斗]" in history
     assert len(led.history[-1]) == 600
     text = led.render()
-    # 本局经历在最前面(设计文档第 20.4 节,2026-11-18 起放在事实前面):新增事实不打断经历这段前缀
+    # 本局经历在最前面(设计文档 6.2,2026-11-18 起放在事实前面):新增事实不打断经历这段前缀
     assert text.startswith(history) and text.index("刃攻略") > len(history) and led.stable_len() == len(history)
     led.add_fact("位面 1 敌人词条:第一位面强化")
     assert led.render().startswith(history) and not led.add_fact("位面 1 敌人词条:第一位面强化")

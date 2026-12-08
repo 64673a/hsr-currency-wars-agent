@@ -1,4 +1,4 @@
-// 后端接口(docs/TECH_DESIGN.md 第 13 节)的调用封装和数据类型。
+// 后端接口(docs/TECH_DESIGN.md 10.1)的调用封装和数据类型。
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) {

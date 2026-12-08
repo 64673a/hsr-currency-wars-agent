@@ -1,4 +1,4 @@
-"""config.yaml 的读写。字段含义见 docs/TECH_DESIGN.md 第 11.2 节。
+"""config.yaml 的读写。字段含义见 docs/TECH_DESIGN.md 8.1。
 
 两层结构:
 - providers(厂商 / 接口):接口格式 + 地址 + key,只填一次,可从接口拉取可用模型列表;
