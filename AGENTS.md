@@ -3,29 +3,34 @@
 ## 项目
 
 - 让 LLM 自主游玩《崩坏:星穹铁道》货币战争 S2「入画奇航」的 agent。
-- 权威设计文档:`docs/TECH_DESIGN.md`。开始任何工作前先读它;第 1.6 节是已确定的设计决策,不要擅自改。
-- 现状:正在做第一个里程碑(M0)。已完成:配置管理(厂商 + 模型档案两层)、LLM 接入层(两种格式、模型列表、连通性测试)、知识同步(`cwagent knowledge sync`)、截图模块(`capture/`)、截图采集(`cwagent collect`,已在 Windows 实测)、区域校对(`cwagent regions check`)、记忆系统的存储与检索(`cwagent memory`)、后端接口(`cwagent serve`)、前端(`web/`,对局页、知识库页、设置页)、对局页的实时画面(`stream/`,ffmpeg gfxcapture + NVENC 经 MediaMTX 以 WebRTC 推流,设计文档 13.1)、对局录像(画面 + 按进程录的游戏声音,设计文档 13.2)。已能在 Windows 上自动打完整局(规则卡 + 通用界面决策),正在补感知(棋盘角色识别、HUD 数字)。
-- 流程不能写死:投资环境、投资策略、奇遇伙伴都会改变节点结构和出现的界面(设计文档 2.3)。奇遇伙伴数据官方接口没有,也无法事先采集全:对局中遇到一个记一个(本机 `data/companions.local.yaml`),核对后导出到 `knowledge/companions.yaml`(`cwagent companions`)。
-- 记忆系统(设计文档 5.4):公共记忆在 `knowledge/memories.yaml`(随仓库发布),本机学到的在 `data/memory.sqlite`。维护者口头告诉你的游戏经验,整理成记忆写进 `knowledge/memories.yaml`,并注明来源和是否已核实。
-- 官方接口的羁绊说明是简述版,缺的数值手动补在 `knowledge/traits.yaml`(羁绊补充,整理知识库时合进去,档位阈值仍以官方为准),出处和冲突项记在 `docs/RULES_EVIDENCE.md`。
-- 运行形态:agent 作为一个服务运行在装有游戏的 Windows 上,像 March7thAssistant 一样直接定位游戏窗口截图、发送键鼠。
+- 权威设计文档:`docs/TECH_DESIGN.md`(只写现状;未做的事在第 12 节路线图,为什么这么定在附录 A)。开始任何工作前先读它;第 1.4、1.5 节是已确定的设计原则和决策,不要擅自改。改了代码要同步改它,不要往正文里追加「某日改……」的补丁段落。
+- 现状和版本以设计文档头部和 `pyproject.toml` 为准,这里不记进度。
+- 流程不能写死:投资环境、投资策略、奇遇伙伴都会改变节点结构和出现的界面(设计文档 2.3)。奇遇伙伴和怪物词条官方接口没有,对局中遇到一个记一个(本机 `data/companions.local.yaml`、`data/affixes.local.yaml`),核对后用 `cwagent companions export`、`cwagent affixes export` 导出到 `knowledge/`。
+- 记忆系统(设计文档 3.6):公共记忆在 `knowledge/memories.yaml`(随仓库发布),本机学到的在 `data/memory.sqlite`。维护者口头告诉你的游戏经验,整理成记忆写进 `knowledge/memories.yaml`,并注明来源和是否已核实。
+- 官方接口的羁绊说明是简述版,缺的数值手动补在 `knowledge/traits.yaml`(羁绊补充,档位阈值仍以官方为准),出处和冲突项记在 `docs/RULES_EVIDENCE.md`。
+- 运行形态:agent 作为一个服务运行在装有游戏的 Windows 上,直接定位游戏窗口截图、发送键鼠。模型有两种接入方式,共用同一个决策循环:内置 API 模式,和外部 agent 经 MCP 接入(`integrations/`,设计文档 8.2)。
 
 ## 目录
 
 | 路径 | 内容 |
 |---|---|
-| `docs/` | 设计文档 |
-| `src/cwagent/` | agent 本体(按设计文档第 15 节的结构逐步实现) |
+| `docs/` | `TECH_DESIGN.md` 设计文档;`RULES_EVIDENCE.md` 规则卡和羁绊补充的出处、冲突项、待核实条目(不发给模型) |
+| `src/cwagent/` | agent 本体,模块划分见设计文档 4.1 |
+| `knowledge/` | 随仓库发布的知识:规则卡 `rules.md`、公共记忆 `memories.yaml`、羁绊补充 `traits.yaml`、奇遇伙伴 `companions.yaml`、怪物词条 `affixes.yaml`、消耗品 `consumables.yaml` |
+| `config/` | `regions.yaml`(只给 `cwagent regions check` 校对用,运行时感知不读) |
+| `integrations/` | 外部 agent 的接入文件(Claude Code 插件、Codex、DSH、Antigravity),各有 README |
+| `packaging/`、`scripts/` | 便携包的启动脚本和构建脚本 |
+| `tests/` | 测试和实机截图 fixtures |
 | `pyproject.toml`、`uv.lock`、`.python-version` | uv 项目配置 |
 | `config.example.yaml` | 配置示例,复制为 `config.yaml`(不入库)后使用 |
-| `web/` | 改了前端源码后要在跑服务的那台机器上重新构建(`cwagent web build`,或 `cd web && npm install && npm run build`),`cwagent serve` 只会在 `web/dist` 不存在时下载预构建包、不会重建。前端:React 19 + Vite + TypeScript + Arc(uiarc.dev,shadcn 注册表,组件源码在 `web/src/components/arc/`),`npm run build` 产出 `web/dist/` 由后端托管 |
+| `web/` | 前端。改了源码后要在跑服务的那台机器上重新构建(`cwagent web build`,或 `cd web && npm install && npm run build`);`cwagent serve` 只会在 `web/dist` 不存在时下载 CI 构建的预构建包(`cwagent web download`)、不会重建;源码版「一键更新」会自动换成对应提交的预构建包。前端:React 19 + Vite + TypeScript + Arc(uiarc.dev,shadcn 注册表,组件源码在 `web/src/components/arc/`),`npm run build` 产出 `web/dist/` 由后端托管 |
 | `local/` | 维护者的个人开发辅助工具,不入库。存在时先读 `local/AGENTS.md` |
 
 ## Python 环境(uv)
 
 - 只用 uv 管理的 Python(`[tool.uv] python-preference = "only-managed"`),版本固定在 `.python-version`(`3.12.13`)。用 `uv sync` 建环境,`uv run` 运行。
 - **为什么固定到补丁号**:uv 会建一个次版本号目录联接(如 `cpython-3.12-windows-x86_64-none`)指向真实安装目录,而 Windows 上管理员进程穿不过普通用户建的联接(os error 448)。agent 需要以管理员身份运行(游戏是提权进程),固定补丁号时 `.venv` 直接指向真实目录,不受影响。升级 Python 时改 `.python-version` 里的完整版本号。
-- 依赖随功能逐步加入,完整清单见设计文档第 15 节。
+- 依赖见 `pyproject.toml`(设计文档 11.1 说明了为什么没有厂商 SDK 和 `pyautogui`)。
 - 外部程序(不是 Python 包的)不入库,也不要求用户事先装好:像 ffmpeg、MediaMTX 那样在第一次用到时自动下载到 `data/tools/`,同时在 README 的「需要的第三方程序」里写明用途、版本和手动安装步骤(国内用户可能下载不了 GitHub)。
 
 ## 在 Windows 上运行与调试
