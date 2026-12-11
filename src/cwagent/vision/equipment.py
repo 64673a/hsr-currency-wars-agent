@@ -15,6 +15,14 @@
 骇客改件(2026-11-24):银狼LV.999 的骇入效果选完是一件「骇客改件」,先进装备栏,拖给银狼才生效。官方装备数据里
 没有它,原来一直报「认不出」,模型不知道是什么,常常整局没穿(2026-11-16、11-24 两局)。它们右下角都有同一个白色
 「C」形银狼徽标(LV.3 是橙底),按这个角标认,名字统一报「骇客改件」;具体是哪一件,本局经历里骇入效果那一行有。
+
+变种角标(2026-12-11 重做):每种变种是「边框颜色 + 右下角色块 + 白色徽标」——特权青→蓝框、蓝角白 V,阿哈粉红框、
+粉角白面具,星核猎手剧本紫框、淡紫角白徽标(自己合成的同名剧本装备是黄角),骇客蓝框白 C,黄金大饭店改件青绿框
+厨师帽,列车改件金框头盔;普通简易装备灰框,进阶装备金框。原来按「剧本 → 阿哈 → 都不是就看白色 V」逐级判断,
+而白色 V 只数右下角够不够白,任何带白色徽标的装备都满足(实测阿哈、剧本、骇客、餐品改件全报有 V,星航履、
+掩体生成枪、未唱名面具的图标本身也会),角标模板一没匹配上就被报成特权(2026-12-11 实时画面里红烧狮子头报成
+「·特权」)。现在先按类别限定能有哪些变种(特权、剧本只看进阶装备,阿哈看简易和进阶装备,改件、星徽、钻石不看),
+再看徽标模板和右下角色块:特权要 V 的形状够白、底下是蓝色。
 """
 
 from __future__ import annotations
@@ -47,21 +55,29 @@ MIN_GAP = 0.1         # 第一名要比第二名(不同装备)高出这么多,�
 EMBLEM_INNER = 0.25   # 星徽之间分不开时只比图标中间一半:四边各裁掉这么多
 CONFIRM = Path(__file__).resolve().parents[1] / "assets" / "equipment" / "compose-confirm.png"
 SCRIPT_BADGE = CONFIRM.with_name("script-badge.png")
-SCRIPT_BADGE_SCORE = 0.75
+SCRIPT_BADGE_SCORE = 0.75   # 徽标模板这么像就算有这个角标(剧本、阿哈、骇客通用)
+# 模板差一点、右下角色块颜色对得上也算(动画、悬停高亮时模板分会掉)。2026-12-11 统计 40 格实机:
+# 各自的角标 0.83~1.00,别的格子阿哈模板最高 0.59、剧本 0.40、骇客 0.45
+BADGE_MAYBE = 0.62
 # 欢愉的【阿哈装备】右下角是粉色面具角标(2026-11-19 那局 2-5、3-2 的以太钻头、轮滑鞋,原来被当成特权的 V)。
-# 样本只有两张:两张互相 0.89~1.00,剧本装备和普通装备最高 0.59
 AHA_BADGE = CONFIRM.with_name("aha-badge.png")
 # 骇客改件右下角的银狼徽标,取自 2026-11-19 那局 1-8 的数据拷贝仪LV.2。数据拷贝仪、病毒防火墙、炫酷墨镜(含 LV.3 橙底)、
 # 破解芯片共 24 格 0.86~0.98,其他装备(含剧本装备、阿哈装备)最高 0.44
 HACK_BADGE = CONFIRM.with_name("hack-badge.png")
 HACK_MOD = "骇客改件"
 PRIVILEGE = "·特权"
+# 各类别可能带的变种:简易装备不会变特权(维护者 2026-12-11),剧本装备都是进阶装备;阿哈装备是从商店买的简易装备,
+# 在阿哈身上合成后、被阿哈·拆装扳手取下时是进阶装备。认不出图标(或没有类别数据)时只认剧本和阿哈
+VARIANTS = {"进阶装备": frozenset({"privileged", "scripted", "aha"}), "简易装备": frozenset({"aha"})}
+UNKNOWN_VARIANTS = frozenset({"scripted", "aha"})
+CORNER = 49                # 右下角色块:格子 70x70 里 x、y 都 ≥ 49 的那块(特权边框 svg 里实心角块从 30.5/44 起)
+CORNER_WHITE = 190         # 色块里比这还白的是徽标本身,不算底色
 # 特权版和普通版的官方图标是同一张图,区别只在格子外面套的那层边框(维护者 2026-11-16 从活动页的
-# card-border-*.svg 看出来):特权边框的右下角多一个白色 V,普通边框没有。样张存在 assets/borders/,
-# 见那里的 README。V 是矢量图形,直接按它的形状做掩码去比,比"数多出来的亮色像素"稳得多——图标自己的
-# 白高光、模板一两个像素的错位都不会再凑够门槛。下面是特权边框(44 视口)里那个白色 V 的路径,按 70x70 等比换算。
+# card-border-*.svg 看出来):特权边框右下角是蓝色实心角块,上面一个白色 V(V 中间还有个四角星)。样张存在
+# assets/borders/,见那里的 README。V 是矢量图形,按它的形状做掩码看够不够白;只看白不够(带白色徽标的都满足),
+# 还要角块是蓝的。下面是特权边框(44 视口)里那个白色 V 的路径,按 70x70 等比换算。
 V_PATH = ((30.9053, 30.2451), (35.0544, 39.1594), (39.3274, 30.2451), (41.833, 30.2451),
-          (36.356, 41.7632), (33.7529, 30.2451))
+          (36.356, 41.7632), (33.7529, 41.7632), (28.2773, 30.2451))
 V_SVG = 44.0               # 上面的路径用的视口边长
 V_WHITE = 195              # V 是纯白(V 的渲染带阴影,留一点余量);边框的渐变色达不到这个亮度
 V_HIT = 0.5                # 掩码里这么多比例的像素够白,就算有 V【待核实:还没有实机特权装备样张校准】
@@ -197,23 +213,42 @@ class EquipmentReader:
 
     def has_script_badge(self, cell: np.ndarray) -> bool:
         """在格子右下角匹配星核猎手角标。"""
-        return self._badge(cell, self.script_badge)
+        return self.badge_score(cell, self.script_badge) >= SCRIPT_BADGE_SCORE
 
     def has_aha_badge(self, cell: np.ndarray) -> bool:
         """在格子右下角匹配阿哈装备的面具角标。"""
-        return self._badge(cell, self.aha_badge)
+        return self.badge_score(cell, self.aha_badge) >= SCRIPT_BADGE_SCORE
 
     def has_hack_badge(self, cell: np.ndarray) -> bool:
         """在格子右下角匹配骇客改件的银狼徽标。"""
-        return self._badge(cell, self.hack_badge)
+        return self.badge_score(cell, self.hack_badge) >= SCRIPT_BADGE_SCORE
 
     @staticmethod
-    def _badge(cell: np.ndarray, template: np.ndarray | None) -> bool:
+    def badge_score(cell: np.ndarray, template: np.ndarray | None) -> float:
+        """徽标模板在格子右下角的最高匹配分(灰度,只比形状)。"""
         if template is None:
-            return False
+            return -1.0
         corner = cv2.cvtColor(cell[42:, 45:], cv2.COLOR_BGR2GRAY)
-        matches = cv2.matchTemplate(corner, template, cv2.TM_CCOEFF_NORMED)
-        return float(matches.max()) >= SCRIPT_BADGE_SCORE
+        return float(cv2.matchTemplate(corner, template, cv2.TM_CCOEFF_NORMED).max())
+
+    def variants(self, cell: np.ndarray, category: str) -> tuple[bool, bool, bool]:
+        """(特权, 星核猎手剧本, 阿哈)。category 为空表示图标没认出(或没有类别数据)、类别不知道。
+
+        先按类别限定能有哪些变种(VARIANTS);徽标模板够像就算,差一点时要右下角色块的颜色也对得上;
+        特权最后看:V 的形状够白,而且底下是蓝色角块。三者互斥(同一个角上只有一个徽标)。"""
+        allowed = VARIANTS.get(category, frozenset()) if category else UNKNOWN_VARIANTS
+        if not allowed:
+            return False, False, False
+        color = corner_color(cell)
+        aha_t = self.badge_score(cell, self.aha_badge)
+        script_t = self.badge_score(cell, self.script_badge)
+        aha = "aha" in allowed and aha_t >= script_t and (
+            aha_t >= SCRIPT_BADGE_SCORE or (aha_t >= BADGE_MAYBE and is_pink(color)))
+        scripted = "scripted" in allowed and not aha and (
+            script_t >= SCRIPT_BADGE_SCORE or (script_t >= BADGE_MAYBE and is_violet(color)))
+        privileged = ("privileged" in allowed and not (aha or scripted)
+                      and is_blue(color) and self.has_v(cell))
+        return privileged, scripted, aha
 
     @staticmethod
     def has_v(cell: np.ndarray) -> bool:
@@ -257,15 +292,41 @@ class EquipmentReader:
                 items.append(Item(index, x, y, None, HACK_MOD, hacked=True))
                 continue
             key, score, _ = self.identify(cell)
-            scripted = self.has_script_badge(cell)
-            aha = not scripted and self.has_aha_badge(cell)
+            privileged, scripted, aha = self.variants(cell, self.categories.get(key, "") if key else "")
             if key is None:
                 items.append(Item(index, x, y, None, None, score=score, scripted=scripted, aha=aha))
                 continue
-            # 羁绊角标盖在右下角,和特权的 V 在同一个位置,有角标就不看 V
             items.append(Item(index, x, y, key, self.names[key], self.categories.get(key, ""), score,
-                              privileged=not (scripted or aha) and self.has_v(cell), scripted=scripted, aha=aha))
+                              privileged=privileged, scripted=scripted, aha=aha))
         return items
+
+
+def corner_color(cell: np.ndarray) -> tuple[int, int, int]:
+    """右下角色块的底色(RGB),徽标本身的白色像素不算。cell 是 70x70 的 BGR。"""
+    px = cell[CORNER:, CORNER:].reshape(-1, 3).astype(int)
+    keep = px.min(axis=1) < CORNER_WHITE
+    if int(keep.sum()) >= 20:
+        px = px[keep]
+    b, g, r = px.mean(axis=0)
+    return int(r), int(g), int(b)
+
+
+# 右下角色块的颜色(2026-12-11 实机):阿哈粉 (221,103,150)、(229,92,130);剧本淡紫 (212,96,240)、(193,109,212);
+# 骇客蓝 (96,130,254);餐品改件青绿 (76,219,217);进阶装备金框的角是黄橙,如 (225,191,101);普通简易装备暗色。
+# 特权的蓝角取自边框 svg(#322DFD 一端),还没有实机样张,门槛放宽
+def is_pink(rgb: tuple[int, int, int]) -> bool:
+    r, g, b = rgb
+    return r >= 170 and r - g >= 60 and r - b >= 20
+
+
+def is_violet(rgb: tuple[int, int, int]) -> bool:
+    r, g, b = rgb
+    return r >= 170 and b >= r - 10 and b - g >= 60
+
+
+def is_blue(rgb: tuple[int, int, int]) -> bool:
+    r, g, b = rgb
+    return b >= 150 and b - r >= 60 and b - g >= 40
 
 
 def _badge_mask(size: int) -> np.ndarray:

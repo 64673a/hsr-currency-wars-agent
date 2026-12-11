@@ -254,19 +254,49 @@ def test_take_then_equip_number_one(monkeypatch):
     assert "装备栏和你给编号时不一样了" in out.results[0] and "text 写装备名" in out.results[0]
 
 
-def test_privilege_v_mark(templates):
+# 特权边框(assets/borders/privilege-board.svg,44 视口):右下角蓝色实心角块上一个白色 V 和四角星
+PRIVILEGE_CORNER = [(30.5156, 39.0312), (30.5156, 30.5166), (39.0303, 30.5166), (42.5, 27.0469), (44, 27.0469),
+                    (44, 44), (27.0469, 44), (27.0469, 42.5)]
+PRIVILEGE_V = [(30.9053, 30.2451), (35.0544, 39.1594), (39.3274, 30.2451), (41.833, 30.2451), (36.356, 41.7632),
+               (33.7529, 41.7632), (28.2773, 30.2451)]
+
+
+def paint_corner(img: Image.Image, index: int, fill=(0x32, 0x2D, 0xFD), glyph=(250, 250, 255)) -> None:
+    """在装备栏第 index 格右下角按特权边框 svg 画角块和 V(fill、glyph 换颜色可以做反例)。"""
     from PIL import ImageDraw
 
-    d, names = templates
-    r = EquipmentReader(d, names)
-    img = screen(1, 3)
-    x, y = cell_center(2)
-    cx, cy = round(x * 1920), round(y * 1080)
+    x, y = cell_center(index)
+    left, top = round(x * 1920) - 35, round(y * 1080) - 35
+    k = 70 / 44
     draw = ImageDraw.Draw(img)
-    draw.line((cx + 17, cy + 16, cx + 23, cy + 29, cx + 30, cy + 16), fill=(235, 245, 255), width=3)   # 右下角的 V
+    draw.polygon([(left + a * k, top + b * k) for a, b in PRIVILEGE_CORNER], fill=fill)
+    draw.polygon([(left + a * k, top + b * k) for a, b in PRIVILEGE_V], fill=glyph)
+
+
+def test_privilege_v_mark(templates):
+    """特权:进阶装备右下角是蓝色角块加白色 V。白 V 画在金色角上(进阶装备普通的金框)、或者画在简易装备上都不算
+    (简易装备不会变特权,维护者 2026-12-11)。"""
+    d, names = templates
+    r = EquipmentReader(d, names, {"1": "简易装备", "3": "进阶装备", "4": "特权装备"})
+    img = screen(1, 3, 3)
+    paint_corner(img, 1)
+    paint_corner(img, 2)
+    paint_corner(img, 3, fill=(225, 191, 101))
     items = r.read(img)
-    assert [(i.name, i.privileged) for i in items] == [("轮滑鞋", False), ("反重力皮靴", True)]
-    assert not any(i.scripted for i in items)
+    assert [(i.name, i.privileged) for i in items] == [("轮滑鞋", False), ("反重力皮靴", True), ("反重力皮靴", False)]
+    assert not any(i.scripted or i.aha for i in items)
+
+
+def test_white_glyph_alone_is_not_privilege():
+    """2026-12-11 实时画面:红烧狮子头(餐品改件,右下角白色厨师帽)被报成「·特权」。原来只看 V 区域够不够白,
+    阿哈、剧本、骇客、餐品改件的白色徽标全都满足;星航履、掩体生成枪、未唱名面具的官方图标本身也满足。"""
+    r = EquipmentReader(REAL / "templates", REAL_NAMES, REAL_CATEGORIES)
+    items = r.read(real_bar("bar-script-hack-food.png"))
+    assert [(i.name, i.privileged, i.scripted, i.aha, i.hacked) for i in items] == [
+        ("虫洞掘进钻头", False, True, False, False), ("骇客改件", False, False, False, True),
+        ("红烧狮子头", False, False, False, False)]
+    assert format_items(items) == ("1号 虫洞掘进钻头(星核猎手剧本装备);2号 骇客改件(拖给银狼LV.999才生效);"
+                                   "3号 红烧狮子头(餐品改件)")
 
 
 def test_recipe_lookup_without_guides(tmp_path, db):
@@ -424,7 +454,7 @@ def test_role_stats_position_and_partners(tmp_path):
 
 
 def test_privilege_detected_by_v_shape_not_bright_pixels():
-    """特权判定按 card-border-5-b 里那个白色 V 的形状做掩码:边框的渐变色不算(维护者 2026-11-16 发现
+    """特权判定按特权边框 svg 里那个白色 V 的形状做掩码:边框的渐变色不算(维护者 2026-11-16 发现
     特权只是套了一层带 V 的边框,图标本体和普通版同一张)。"""
     import numpy as np
 
@@ -477,7 +507,12 @@ REAL_NAMES = {"350208": "光能电池", "350203": "和平手枪", "350202": "折
               "47030307": "斩首行动", "355200202": "持续伤害星徽", "35030506": "痛觉阻断芯片", "35030608": "光能盾牌",
               "350201": "轮滑鞋", "350207": "以太钻头", "350602": "蓝钻", "35030808": "永动机", "355200802": "反击星徽",
               "47030101": "反重力皮靴", "355100902": "小小巨人星徽", "355100302": "幻月游戏星徽", "355200602": "召唤星徽",
-              "355200902": "能量星徽", "355200502": "击破星徽"}
+              "355200902": "能量星徽", "355200502": "击破星徽", "353101": "红烧狮子头", "350204": "幸运星",
+              "350205": "生命之花", "35030407": "胜利之旗", "35030707": "虫洞掘进钻头", "47030102": "火力风暴潮",
+              "47030106": "流星飞翼", "35030305": "掩体生成枪", "47030108": "星航履", "47030306": "未唱名面具"}
+# 各模板的类别(变种按类别限定):简易装备 8 件以 3502 开头,星徽以 3551、3552 开头,其余这里都是进阶装备
+REAL_CATEGORIES = {k: ("简易装备" if k.startswith("3502") else "星徽" if k.startswith(("3551", "3552"))
+                       else "钻石" if k == "350602" else "餐品改件" if k == "353101" else "进阶装备") for k in REAL_NAMES}
 
 
 def real_bar(name: str) -> Image.Image:
@@ -523,6 +558,41 @@ def test_scripted_boots():
     items = r.read(img)
     assert [(i.name, i.scripted, i.privileged) for i in items] == [("反重力皮靴", True, False)]
     assert format_items(items) == "1号 反重力皮靴(星核猎手剧本装备)"
+
+
+def test_aha_equipment_full_resolution():
+    """2026-12-11 实机 2-2:商店买的阿哈轮滑鞋插在装备栏第 2 格;阿哈·简易武装箱开出的阿哈光能电池和普通光能电池
+    同时在栏里(第二列也有装备)。"""
+    r = EquipmentReader(REAL / "templates", REAL_NAMES, REAL_CATEGORIES)
+    items = r.read(real_bar("bar-aha-skates.png"))
+    assert [(i.name, i.aha) for i in items] == [("生命之花", False), ("轮滑鞋", True), ("流星飞翼", False),
+                                                ("杀红眼", False), ("骇客改件", False)]
+    assert not any(i.privileged or i.scripted for i in items)
+    items = r.read(real_bar("bar-aha-battery-two-columns.png"))
+    assert [(i.name, i.aha) for i in items] == [("光能电池", False), ("生命之花", False), ("光能电池", True),
+                                                ("武器大师", False), ("胜利之旗", False), ("流星飞翼", False),
+                                                ("杀红眼", False), ("骇客改件", False)]
+    assert [round(i.x, 3) for i in items[-2:]] == [0.919, 0.919]          # 第 7 格起是左边第二列
+    assert not any(i.privileged or i.scripted for i in items)
+
+
+@pytest.mark.parametrize("key", ["35030305", "47030108", "47030306"])
+def test_icons_with_white_corner_need_blue_privilege_block(key):
+    """掩体生成枪、星航履、未唱名面具的官方图标右下角本来就够白,原来不套特权框也报「·特权」(2026-11-19、
+    11-21、12-06、12-07 几局)。现在要蓝色角块上的 V 才算。"""
+    from PIL import ImageDraw
+
+    r = EquipmentReader(REAL / "templates", REAL_NAMES, REAL_CATEGORIES)
+    img = Image.new("RGB", (1920, 1080), (60, 20, 40))
+    for index in (1, 2):
+        x, y = cell_center(index)
+        cx, cy = round(x * 1920), round(y * 1080)
+        ImageDraw.Draw(img).rectangle((cx - 35, cy - 35, cx + 34, cy + 34), outline=(225, 191, 101), width=2)
+        icon = Image.open(REAL / "templates" / f"{key}.png").convert("RGBA").resize((66, 66))
+        img.paste(icon, (cx - 33, cy - 33), icon)
+    paint_corner(img, 2)
+    items = r.read(img)
+    assert [(i.name, i.privileged) for i in items] == [(REAL_NAMES[key], False), (REAL_NAMES[key], True)]
 
 
 def test_aha_equipment_is_not_privileged():
