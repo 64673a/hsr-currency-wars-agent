@@ -339,3 +339,18 @@ def test_damage_panel_aoe_trait_and_trial_card():
                                                              ("开拓银轨", pytest.approx(8601000))]
     assert [r.value for r in rows][:7] == pytest.approx([2750625000, 682675000, 183814000, 84441000, 15722000,
                                                          8601000, 5290000])
+
+
+def test_damage_trait_includes_beast_garden():
+    """2026-12-11 那局奇兽花园奇美拉伤害每场都单独成格,原来不在 DAMAGE_TRAITS 里、按角色认成了长夜月。"""
+    import numpy as np
+
+    from cwagent.orchestrator.macros import DAMAGE_TRAITS, TRAIT_MIN, identify_trait, trait_mask
+
+    assert "奇兽花园" in DAMAGE_TRAITS
+    icons = fixture_traits()
+    mask = trait_mask(Image.open(FIXTURES / "traits" / "奇兽花园.png").resize((42, 42)))
+    card = np.full((95, 82, 3), (45, 42, 50), dtype=np.uint8)
+    card[26:68, 20:62][mask > 0] = (240, 240, 240)
+    name, score = identify_trait(card, icons)
+    assert name == "奇兽花园" and score >= TRAIT_MIN
