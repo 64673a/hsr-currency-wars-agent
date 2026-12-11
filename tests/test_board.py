@@ -123,3 +123,36 @@ def test_lifted_card_star_count():
 
     card = cv2.imread(str(Path(__file__).parent / "fixtures" / "board" / "lifted-card-1star.png"))
     assert star_colors(card) == (1, 0)
+
+
+def test_identify_accepts_clear_avatar_margin_below_avatar_min(tmp_path):
+    """头像分刚跌破 0.75(如 2026-12-11 万敌戴餐品改件或绯英开商店)但显著领先第二名时直接采纳,
+    避免丢弃头像分回退图标匹配而报认不出;分数接近或仅在 only 子集内比对时不触发。"""
+    from cwagent.vision.board import Portraits
+
+    p = Portraits(tmp_path, {"1": "万敌", "2": "绯英"})
+    p.avatars = [("1", np.zeros((64, 64, 3), np.uint8)), ("2", np.zeros((64, 64, 3), np.uint8))]
+    card = np.zeros((100, 96, 3), np.uint8)
+
+    # 0.72 领先第二名 0.50(+0.22 >= 0.12):直接采纳
+    p._score_avatars = lambda c, rids=None: {k: v for k, v in {"1": 0.72, "2": 0.50}.items() if rids is None or k in rids}
+    assert p.identify(card) == ("1", 0.72)
+
+    # 0.72 只领先 0.65(+0.07 < 0.12):不采纳(没有图标模板时返回 None)
+    p._score_avatars = lambda c, rids=None: {k: v for k, v in {"1": 0.72, "2": 0.65}.items() if rids is None or k in rids}
+    assert p.identify(card)[0] is None
+
+    # 低于 0.68 即使差距大也不采纳
+    p._score_avatars = lambda c, rids=None: {k: v for k, v in {"1": 0.66, "2": 0.40}.items() if rids is None or k in rids}
+    assert p.identify(card)[0] is None
+
+    # only 子集内不触发领先兜底(子集过小时差距不可靠),继续走全量匹配
+    calls: list[set[str] | None] = []
+
+    def scored(c, rids=None):
+        calls.append(rids)
+        return {"1": 0.72, "2": 0.50} if rids is None else {k: v for k, v in {"1": 0.72, "2": 0.50}.items() if k in rids}
+
+    p._score_avatars = scored
+    assert p.identify(card, only={"万敌", "绯英"}) == ("1", 0.72)
+    assert calls == [{"1", "2"}, None]

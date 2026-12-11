@@ -66,6 +66,10 @@ AVATAR_CENTER = (0.50, 0.44)
 AVATAR_SLACK = 0.12
 AVATAR_REFINE = 6
 AVATAR_MIN = 0.75
+# 头像被左上角餐品改件角标遮挡(2026-12-11 万敌戴红烧狮子头)或开商店缩小时(绯英),原图头像分可能刚跌破 0.75;
+# 此时若在全部角色里第一名仍明显领先第二名(实测领先 0.20+,误认/遮挡/非角色最高领先 0.085),直接采纳而不回退图标匹配
+AVATAR_GAP_MIN = 0.68
+AVATAR_GAP = 0.12
 
 
 @dataclass
@@ -348,9 +352,12 @@ class Portraits:
         if self.avatars:
             scores = self._score_avatars(card, rids)
             if scores:
-                rid = max(scores, key=scores.__getitem__)
-                if scores[rid] >= AVATAR_MIN:
-                    return rid, scores[rid]
+                ranked = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)
+                rid, best = ranked[0]
+                if best >= AVATAR_MIN:
+                    return rid, best
+                if rids is None and len(ranked) >= 2 and best >= AVATAR_GAP_MIN and best - ranked[1][1] >= AVATAR_GAP:
+                    return rid, best
         q = _inner(card)
         w = card.shape[1]
         scores: dict[str, float] = {}
