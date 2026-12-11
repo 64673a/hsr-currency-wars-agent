@@ -333,7 +333,8 @@ def system_prompt(rules: str, memories: list[Memory], guides=None, assigned=None
     经验原文在触发条件对上时由程序附上(2026-11-19 维护者:经验可以主动推),其余也能用 lookup 查。"""
     codes = {f"M{i}": m for i, m in enumerate((m for m in memories if m.status == "approved"), start=1)}
     catalog = "\n".join(f"- {code} [{m.kind}] {m.title}" for code, m in codes.items()) or "(暂无)"
-    guide_list = "\n".join(f"- {g.code} {g.title[:30]} 主 C {'、'.join(g.carries) or '?'}" for g in guides.guides) \
+    guide_list = "\n".join(f"- {g.code} {g.title[:30]} 主 C {'、'.join(g.carries) or '?'}" + (f"({g.note})" if g.note else "")
+                           for g in guides.guides) \
         if guides is not None and guides.guides else "(攻略没有开启)"
     text = ((PROMPTS / "system.md").read_text(encoding="utf-8").replace("{memories}", catalog)
             .replace("{guides}", guide_list).replace("{pin}", pin_text(assigned)).replace("{lookups}", str(LOOKUPS))

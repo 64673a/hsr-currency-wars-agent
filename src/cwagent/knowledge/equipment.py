@@ -12,10 +12,11 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from ..vision.equipment import EquipmentReader, Item, family
+from .pool import GuidePool, pool_cards
 
 
 class EquipmentBook:
-    def __init__(self, db_path: Path):
+    def __init__(self, db_path: Path, pool: GuidePool | None = None):
         con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
         try:
             rows = con.execute("SELECT id, name, summary FROM equipment").fetchall()
@@ -26,25 +27,24 @@ class EquipmentBook:
                 if a in self.names and b in self.names and product in self.names:
                     self.recipes[tuple(sorted((self.names[a], self.names[b])))] = self.names[product]
             self.by_name = {n: i for i, n in self.names.items() if not n.endswith("·特权")}
-            self._advice = self._guide_stats(con)
+            self._advice = self._guide_stats(con, pool)
         finally:
             con.close()
 
     @staticmethod
-    def _guide_stats(con) -> dict[str, tuple[Counter, int]]:
-        """每个角色在攻略最终阵容里配的装备(按攻略使用次数加权)和出现的攻略篇数。"""
+    def _guide_stats(con, pool: GuidePool | None = None) -> dict[str, tuple[Counter, int]]:
+        """每个角色在攻略池的最终阵容里配的装备和出现的攻略篇数(按篇数数:原来按使用次数加权,
+        被低难占位的攻略带偏,比如刃的装备,2026-12-11 改)。"""
         stats: dict[str, Counter] = defaultdict(Counter)
         guides: Counter = Counter()
-        for (data,) in con.execute("SELECT data FROM guides"):
-            g = json.loads(data)
-            weight = max(1, int(g.get("use_count") or 0))
+        for g in pool_cards(con, pool):
             for side in ("front", "back"):
                 for r in (g.get("final_board") or {}).get(side) or []:
                     if not isinstance(r, dict) or not r.get("name"):
                         continue
                     guides[r["name"]] += 1
                     for e in r.get("equipment") or []:
-                        stats[r["name"]][e] += weight
+                        stats[r["name"]][e] += 1
         return {name: (c, guides[name]) for name, c in stats.items()}
 
     def reader(self, templates_dir: Path) -> EquipmentReader:

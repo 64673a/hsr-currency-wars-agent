@@ -87,26 +87,26 @@ def test_build():
     assert k.icons["roles"]["1001"].endswith("r1001.png") and "1002" not in k.icons["roles_big"]
 
 
-def test_guides_are_filtered_deduplicated_and_keep_version_info():
-    """2026-11-18 维护者定的筛选:有使用次数的全留;没有的要收藏 ≥ 200 且写了说明、投资策略、投资环境;
-    最终阵容一样的只留一篇。另外记下星徽、版本和过期信息。"""
+def test_guides_keep_all_current_and_version_info():
+    """本赛季没过期的攻略全存下来(给模型哪些由攻略池决定,网页审阅要看到全部);同一 id 只存一份。
+    另外记下星徽、版本、过期信息和近期收藏。"""
     k = build(config(), [
         lineup("used", use=3, extra="a"),
         lineup("fav", use=0, favour=200, extra="b", emblem=True, sub_expired=True),
         lineup("cold", use=0, favour=199, extra="c"),
-        lineup("thin", use=0, favour=5000, description="", extra="d"),
-        lineup("dup-low", use=1, favour=9000, extra="a"),        # 和 used 阵容一样,使用次数少
-        lineup("dup-old", use=99, extra="b", expired=True),      # 和 fav 阵容一样但过期了:不能把 fav 挤掉
+        lineup("used", use=1, extra="z"),                          # 同一篇拉到两次(热度榜和高难榜都有)
+        lineup("old", season="1"), lineup("exp", expired=True),
     ])
     guides = {e.id: e for e in k.entries["guides"]}
-    assert set(guides) == {"used", "fav"}
+    assert set(guides) == {"used", "fav", "cold"} and guides["used"].data["use_count"] == 3
     g = guides["fav"].data
     assert g["emblem"] and g["emblems"] == ["连击星徽"] and g["favour"] == 200
     assert g["game_version"] == "4.7" and g["season_id"] == "2" and g["sub_season_id"] == "1"
     assert g["sub_expired"] and g["expired_items"] == ["旧装备"] and not g["expired"]
     assert g["published"] == "2026-11-11" and g["edited"] == "2026-10-29"
     assert guides["fav"].summary["emblem"] and not guides["used"].data["emblem"]
-    assert [e.id for e in sorted(k.entries["guides"], key=lambda e: e.sort)] == ["used", "fav"]
+    assert guides["fav"].summary["author"] == "作者" and "recent_favour" in g
+    assert [e.id for e in sorted(k.entries["guides"], key=lambda e: e.sort)] == ["used", "fav", "cold"]
 
 
 def test_db_roundtrip(tmp_path):
@@ -133,6 +133,11 @@ def test_db_roundtrip(tmp_path):
 def _api_handler(request: httpx.Request) -> httpx.Response:
     if request.url.path.endswith("/config"):
         return httpx.Response(200, json={"retcode": 0, "data": config()})
+    if request.url.path.endswith("/lineup/detail"):
+        gid = request.url.params["id"]
+        if gid == "gone":
+            return httpx.Response(200, json={"retcode": -1, "message": "不存在"})
+        return httpx.Response(200, json={"retcode": 0, "data": {"lineup": lineup(gid, use=0, extra=gid)}})
     body = json.loads(request.content)
     page = int(body["page"])
     items = [lineup(f"P{page}-{i}", use=100 - page * 10 - i, extra=f"P{page}-{i}") for i in range(10)]
@@ -158,15 +163,30 @@ def test_official_api_paging_and_errors():
 
 
 def test_sync_end_to_end(tmp_path, monkeypatch):
+    """热度榜 + 高难榜(按 id 合并)+ 攻略池里不在榜上的逐篇按 id 拉;拉不到的沿用上次的,并提示。"""
+    from cwagent.knowledge.pool import GuidePool, Pick, PoolFile
+
     monkeypatch.setattr("cwagent.knowledge.sync.load_companions", lambda: [])
     api = OfficialApi(http=httpx.Client(transport=httpx.MockTransport(_api_handler)), sleep=lambda s: None)
+    pool = GuidePool(tmp_path / "guides.yaml", tmp_path / "guides.local.yaml")
+    pool.public_path.write_text(PoolFile(pool=[Pick("P1-0"), Pick("deep"), Pick("gone")]).dump(), encoding="utf-8")
     stages = []
-    result = sync(max_lineups=20, api=api, templates=False, progress=lambda s, m: stages.append(s),
+    result = sync(max_lineups=20, api=api, templates=False, progress=lambda s, m: stages.append(s), pool=pool,
                   db_path=tmp_path / "k.sqlite", export_dir=tmp_path / "export", templates_dir=tmp_path / "tpl")
-    assert result.lineups_fetched == 20 and result.counts["guides"] == 20
-    assert stages[0] == "config" and stages[-1] == "done"
+    assert result.lineups_fetched == 31 and result.counts["guides"] == 31    # 20 + 高难榜多出的 10 + 池里的 deep
+    assert stages[0] == "config" and "pool" in stages and stages[-1] == "done"
     assert (tmp_path / "export" / "roles.yaml").read_text(encoding="utf-8").count("name: 甲") == 1
-    assert KnowledgeDB(tmp_path / "k.sqlite").meta()["counts"]["guides"] == 20
+    assert KnowledgeDB(tmp_path / "k.sqlite").get("guides", "deep")["title"] == "阵容deep"
+    assert any("gone" in w for w in result.warnings) and result.public == []   # git 克隆不从 GitHub 换公共文件
+
+    # 「gone」上次同步时有:这次拉不到就沿用上次的
+    with sqlite3.connect(tmp_path / "k.sqlite") as con:
+        raw = json.loads(con.execute("SELECT json FROM raw_snapshots WHERE name='lineups'").fetchone()[0])
+        raw.append(lineup("gone", use=0, extra="gone"))
+        con.execute("UPDATE raw_snapshots SET json = ? WHERE name='lineups'", (json.dumps(raw, ensure_ascii=False),))
+    result = sync(max_lineups=20, api=api, templates=False, pool=pool,
+                  db_path=tmp_path / "k.sqlite", export_dir=tmp_path / "export", templates_dir=tmp_path / "tpl")
+    assert KnowledgeDB(tmp_path / "k.sqlite").get("guides", "gone") and any("沿用上次" in w for w in result.warnings)
 
 
 def test_download_templates(tmp_path):

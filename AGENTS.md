@@ -7,6 +7,7 @@
 - 现状和版本以设计文档头部和 `pyproject.toml` 为准,这里不记进度。
 - 流程不能写死:投资环境、投资策略、奇遇伙伴都会改变节点结构和出现的界面(设计文档 2.3)。奇遇伙伴和怪物词条官方接口没有,对局中遇到一个记一个(本机 `data/companions.local.yaml`、`data/affixes.local.yaml`),核对后用 `cwagent companions export`、`cwagent affixes export` 导出到 `knowledge/`。
 - 记忆系统(设计文档 3.6):公共记忆在 `knowledge/memories.yaml`(随仓库发布),本机学到的在 `data/memory.sqlite`。维护者口头告诉你的游戏经验,整理成记忆写进 `knowledge/memories.yaml`,并注明来源和是否已核实。
+- 攻略池(设计文档 3.4):模型只看人挑过的攻略。公共精选表在 `knowledge/guides.yaml`(只存 id 和备注,`note` 会进提示词,只写客观前提),本机勾选在 `data/guides.local.yaml`;维护者在网页上勾选后用 `cwagent guides export --from http://<机器>:8770` 收回。
 - 官方接口的羁绊说明是简述版,缺的数值手动补在 `knowledge/traits.yaml`(羁绊补充,档位阈值仍以官方为准),出处和冲突项记在 `docs/RULES_EVIDENCE.md`。
 - 运行形态:agent 作为一个服务运行在装有游戏的 Windows 上,直接定位游戏窗口截图、发送键鼠。模型有两种接入方式,共用同一个决策循环:内置 API 模式,和外部 agent 经 MCP 接入(`integrations/`,设计文档 8.2)。
 
@@ -16,7 +17,7 @@
 |---|---|
 | `docs/` | `TECH_DESIGN.md` 设计文档;`RULES_EVIDENCE.md` 规则卡和羁绊补充的出处、冲突项、待核实条目(不发给模型) |
 | `src/cwagent/` | agent 本体,模块划分见设计文档 4.1 |
-| `knowledge/` | 随仓库发布的知识:规则卡 `rules.md`、公共记忆 `memories.yaml`、羁绊补充 `traits.yaml`、奇遇伙伴 `companions.yaml`、怪物词条 `affixes.yaml`、消耗品 `consumables.yaml` |
+| `knowledge/` | 随仓库发布的知识:规则卡 `rules.md`、公共记忆 `memories.yaml`、攻略池 `guides.yaml`、羁绊补充 `traits.yaml`、奇遇伙伴 `companions.yaml`、怪物词条 `affixes.yaml`、消耗品 `consumables.yaml` |
 | `config/` | `regions.yaml`(只给 `cwagent regions check` 校对用,运行时感知不读) |
 | `integrations/` | 外部 agent 的接入文件(Claude Code 插件、Codex、DSH、Antigravity),各有 README |
 | `packaging/`、`scripts/` | 便携包的启动脚本和构建脚本 |

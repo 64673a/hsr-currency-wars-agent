@@ -16,9 +16,6 @@ TRAIT_TYPES = {0: "阵营", 1: "流派", 2: "专属", 3: "特殊"}
 POSITIONS = {"Front": "前台", "Back": "后台", "Common": "前后台"}
 AUGMENT_QUALITIES = {1: "银色", 2: "金色", 3: "棱彩"}
 GUIDE_SUMMARY_CHARS = 200
-# 攻略筛选(2026-11-18 维护者定,每次同步都按这个):有使用次数的(官方推荐、玩家在游戏里套用过)全留;
-# 其余要收藏够多、而且写了说明、推荐投资策略和投资环境;最终阵容完全相同的只留数据最好的一篇
-GUIDE_MIN_FAVOUR = 200
 CN_TZ = timezone(timedelta(hours=8))
 
 # 效果标签:按描述关键词粗略分类,只作提示,不代替描述原文。见 docs/TECH_DESIGN.md 2.3。
@@ -308,15 +305,20 @@ def build(config: dict[str, Any], lineups: list[dict[str, Any]],
     affix_list = affix_entries(affixes)
 
     # ---------------------------------------------------------------- 指引卡
+    # 本赛季没过期的全存下来;给模型哪些由攻略池决定(pool.py),网页上审阅要看到全部
     guides = []
-    current = [g for g in (guide_card(lineup, c, role_names) for lineup in lineups)
-               if g is not None and g["season_id"] == season and not g["expired"]]   # 先去掉过期的再去重
-    for card in pick_guides(current):
+    cards: dict[str, dict[str, Any]] = {}
+    for lineup in lineups:
+        g = guide_card(lineup, c, role_names)
+        if g is not None and g["season_id"] == season and not g["expired"]:
+            cards.setdefault(g["id"], g)
+    for card in cards.values():
         guides.append(Entry(card["id"], card["title"], card,
                             summary={"use_count": card["use_count"], "favour": card["favour"],
                                      "support_hard": card["support_hard"], "emblem": card["emblem"],
                                      "sub_expired": card["sub_expired"], "version": card["game_version"],
                                      "tempo": card["tempo_labels"], "carries": card["carries"],
+                                     "author": card["author"], "published": card["published"],
                                      "key_traits": [f"{t['count']}{t['name']}" for t in card["key_traits"]]},
                             sort=-card["use_count"] - card["favour"] / 1e9,
                             search=" ".join([card["title"], *card["carries"],
@@ -366,21 +368,6 @@ def affix_entries(affixes: list[dict[str, Any]] | None) -> list[Entry]:
     return out
 
 
-def pick_guides(cards) -> list[dict[str, Any]]:
-    """按 GUIDE_MIN_FAVOUR 那条规则筛攻略,再按最终阵容去重(每组留使用次数、收藏最多的)。"""
-    kept = [g for g in cards if (g["use_count"] > 0 or (
-        g["favour"] >= GUIDE_MIN_FAVOUR and g["description"] and g["recommended_augments"] and g["environments"]))]
-    kept.sort(key=lambda g: (g["use_count"], g["favour"], g["likes"]), reverse=True)
-    seen: set[tuple[str, ...]] = set()
-    out = []
-    for g in kept:
-        board = tuple(sorted(u["name"] for side in ("front", "back") for u in g["final_board"][side]))
-        if board not in seen:
-            seen.add(board)
-            out.append(g)
-    return out
-
-
 def _date(ts: Any) -> str:
     n = _int(ts)
     return datetime.fromtimestamp(n, CN_TZ).strftime("%Y-%m-%d") if n > 0 else ""
@@ -392,9 +379,10 @@ def guide_card(lineup: dict[str, Any], c, role_names: dict[str, str]) -> dict[st
     final = stages.get("Final")
     if not final:
         return None
+    # interact 是累计(收藏、点赞;其中的 use 一直是 0),recent_interact 是近期窗口(使用、收藏、点赞都有)
     interact = (lineup.get("game_data") or {})
-    use_count = _int((interact.get("recent_interact") or {}).get("use")) or _int(
-        (interact.get("interact") or {}).get("use"))
+    recent = interact.get("recent_interact") or {}
+    use_count = _int(recent.get("use")) or _int((interact.get("interact") or {}).get("use"))
 
     def board(stage: dict[str, Any] | None, detail: bool) -> dict[str, Any]:
         if not stage:
@@ -440,6 +428,7 @@ def guide_card(lineup: dict[str, Any], c, role_names: dict[str, str]) -> dict[st
         "use_count": use_count,
         "likes": _int(((lineup.get("game_data") or {}).get("interact") or {}).get("like")),
         "favour": _int(((lineup.get("game_data") or {}).get("interact") or {}).get("favour")),
+        "recent_favour": _int(recent.get("favour")),
         "support_hard": bool(td.get("support_hard")),
         "level": td.get("lineup_level", ""),
         "tempo_labels": [l.get("text", "") for l in td.get("labels") or []],

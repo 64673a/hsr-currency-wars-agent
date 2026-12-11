@@ -18,7 +18,8 @@ import yaml
 from .. import paths
 from . import db
 from .build import Knowledge, build
-from .official_api import OfficialApi
+from .official_api import OfficialApi, OfficialApiError
+from .pool import GuidePool
 
 Progress = Callable[[str, str], None]  # (阶段, 说明)
 
@@ -27,6 +28,7 @@ Progress = Callable[[str, str], None]  # (阶段, 说明)
 M7A_RAW = "https://raw.githubusercontent.com/moesnow/March7thAssistant/main"
 M7A_NAMES = M7A_RAW + "/assets/config/character_names.json"
 M7A_AVATAR = M7A_RAW + "/assets/images/share/character/{}.png"
+HARD_LINEUPS = 100   # 另拉标了适合高难的前这么多篇:高难新套路使用次数少,容易排不进热度前 300
 
 
 @dataclass
@@ -37,6 +39,7 @@ class SyncResult:
     lineups_fetched: int
     templates: dict[str, int] = field(default_factory=dict)  # 类别 -> 新下载数
     template_errors: list[str] = field(default_factory=list)
+    public: list[str] = field(default_factory=list)          # 便携版从 GitHub 同步公共记忆、攻略池的结果
 
 
 def load_companions() -> list[dict]:
@@ -177,30 +180,110 @@ def rebuild(*, db_path: Path | None = None, export_dir: Path | None = None) -> S
                       lineups_fetched=len(raw["lineups"]))
 
 
+def sync_public(*, memories=None, pool: GuidePool | None = None,
+                transport: httpx.BaseTransport | None = None) -> list[str]:
+    """便携版:从 GitHub 主分支换上最新的公共记忆和攻略池(包里的停在打包那天)。git 克隆的随 git pull 更新,不调用。
+    连不上 GitHub 不算同步失败,沿用本机现有的,结果里说明。"""
+    from ..memory import MemoryError
+    from ..memory.sync import sync as memory_sync
+    from .pool import GuidePoolError
+    from .pool import sync_public as pool_sync
+
+    out = []
+    try:
+        r = memory_sync(memories, transport=transport)
+        parts = [f"{name} {len(r[k])} 条" for k, name in (("added", "新增"), ("updated", "更新"), ("removed", "删除")) if r[k]]
+        out.append("公共记忆:" + (",".join(parts) if parts else "已是最新"))
+    except (MemoryError, RuntimeError) as e:
+        out.append(f"公共记忆没有更新:{str(e)[:200]}")
+    try:
+        r = pool_sync(pool, transport=transport)
+        parts = [f"{name} {len(r[k])} 篇" for k, name in (("added", "入池"), ("removed", "移出")) if r[k]]
+        out.append("攻略池:" + (",".join(parts) if parts else "已是最新"))
+    except (GuidePoolError, RuntimeError) as e:
+        out.append(f"攻略池没有更新:{str(e)[:200]}")
+    return out
+
+
+def _old_lineups(path: Path) -> dict[str, dict]:
+    """上次同步存下的阵容原始响应(id -> 阵容):攻略池里的这次拉不到(作者删了、接口出错)时沿用。"""
+    if not path.exists():
+        return {}
+    try:
+        con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        try:
+            row = con.execute("SELECT json FROM raw_snapshots WHERE name = 'lineups'").fetchone()
+        finally:
+            con.close()
+        return {str(x.get("id")): x for x in json.loads(row[0]) if isinstance(x, dict)} if row else {}
+    except (sqlite3.Error, ValueError):
+        return {}
+
+
+def fetch_lineups(api: OfficialApi, *, max_lineups: int, pool: GuidePool, old: dict[str, dict],
+                  report: Progress) -> tuple[list[dict], list[str]]:
+    """热度前 max_lineups 篇,加标了适合高难的前 HARD_LINEUPS 篇,再加攻略池里还没拉到的(逐篇按 id)。"""
+    out: dict[str, dict] = {}
+    warnings = []
+
+    def add(items: list[dict]) -> None:
+        for x in items:
+            out.setdefault(str(x.get("id", "")), x)
+
+    report("lineups", "拉取官方阵容")
+    add(api.lineups(max_count=max_lineups, on_page=lambda n: report("lineups", f"阵容 {n} 条")))
+    if max_lineups > 0:
+        add(api.lineups(max_count=HARD_LINEUPS, hard=True,
+                        on_page=lambda n: report("lineups", f"阵容 {len(out) + n} 条(含高难)")))
+    missing = [gid for gid in pool.wanted_ids() if gid not in out]
+    lost = []
+    for i, gid in enumerate(missing, 1):
+        report("pool", f"攻略池 {i}/{len(missing)}")
+        try:
+            add([api.lineup(gid)])
+        except OfficialApiError:
+            if gid in old:
+                add([old[gid]])
+            lost.append(gid)
+    if lost:
+        warnings.append(f"攻略池里有 {len(lost)} 篇这次没拉到(可能被作者删了),"
+                        f"{'沿用上次的' if all(g in out for g in lost) else '其中有的没有旧数据'}:{'、'.join(lost[:5])}")
+    return list(out.values()), warnings
+
+
 def sync(*, max_lineups: int = 300, interval: float = 1.0, templates: bool = True,
          progress: Progress | None = None, api: OfficialApi | None = None,
          db_path: Path | None = None, export_dir: Path | None = None,
-         templates_dir: Path | None = None) -> SyncResult:
+         templates_dir: Path | None = None, pool: GuidePool | None = None,
+         public: bool = True, memories=None, transport: httpx.BaseTransport | None = None) -> SyncResult:
+    """public:便携版先从 GitHub 换上最新的公共记忆和攻略池(git 克隆的不换);transport 只用于这一步。"""
     report = progress or (lambda stage, msg: None)
+    path = db_path or paths.knowledge_db()
+    pool = pool or GuidePool()
+    public_notes = []
+    if public and not paths.is_git_checkout():
+        report("public", "同步公共记忆和攻略池")
+        public_notes = sync_public(memories=memories, pool=pool, transport=transport)
     own = api is None
     api = api or OfficialApi(interval=interval)
     try:
         report("config", "拉取静态配置")
         config = api.config()
-        report("lineups", "拉取官方阵容")
-        lineups = api.lineups(max_count=max_lineups, on_page=lambda n: report("lineups", f"阵容 {n} 条"))
+        lineups, fetch_warnings = fetch_lineups(api, max_lineups=max_lineups, pool=pool, old=_old_lineups(path),
+                                                report=report)
     finally:
         if own:
             api.close()
 
     report("build", "整理数据")
     knowledge = build(config, lineups, load_companions(), load_affixes(), load_trait_notes())
+    knowledge.warnings += fetch_warnings
     report("write", "写入知识库")
-    db.write(db_path or paths.knowledge_db(), knowledge, {"config": config, "lineups": lineups})
+    db.write(path, knowledge, {"config": config, "lineups": lineups})
     export_yaml(knowledge, export_dir or paths.export_dir())
 
     result = SyncResult(counts=knowledge.counts(), meta=knowledge.meta, warnings=knowledge.warnings,
-                        lineups_fetched=len(lineups))
+                        lineups_fetched=len(lineups), public=public_notes)
     if templates:
         report("templates", "下载模板图标")
         out = templates_dir or paths.templates_dir()

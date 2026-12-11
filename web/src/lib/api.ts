@@ -174,12 +174,32 @@ export interface UpdateJob {
   error: string | null;
 }
 
-export interface MemorySyncResult {
-  added: string[];
-  updated: string[];
-  removed: string[];
-  pruned: string[];
-  source: string;
+export interface GuidePoolRow {
+  id: string;
+  title: string;
+  carries: string[];
+  author: string;
+  published: string;
+  use_count: number;
+  favour: number;
+  recent_favour: number;
+  likes: number;
+  emblem: boolean;
+  sub_expired: boolean;
+  key_traits: string[];
+  status: 'pool' | 'pending' | 'out';
+  source: '本机' | '公共' | '自动' | '';
+  note: string;
+  suggest: string;
+  trusted: boolean;
+  code: string;
+}
+
+export interface GuidePool {
+  items: GuidePoolRow[];
+  fallback: boolean;
+  min_pool: number;
+  synced: boolean;
 }
 
 export interface SyncState {

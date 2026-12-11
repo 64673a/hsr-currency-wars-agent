@@ -67,9 +67,10 @@ def db(tmp_path):
         con.execute("INSERT INTO equipment VALUES (?, ?, ?)", (i, n, json.dumps({"category": c})))
     con.execute("INSERT INTO recipes VALUES ('3', '1', '1', NULL)")
     con.execute("INSERT INTO recipes VALUES ('5', '2', '1', NULL)")
-    board = {"front": [{"name": "阿格莱雅", "equipment": ["反重力皮靴", "反螺旋舞步"]}], "back": []}
-    for uses in (100, 5):
-        con.execute("INSERT INTO guides VALUES (?)", (json.dumps({"use_count": uses, "final_board": board}),))
+    front = [{"name": "阿格莱雅", "equipment": ["反重力皮靴", "反螺旋舞步"]}]
+    for uses, back in ((100, []), (5, [{"name": "银狼"}])):     # 最终阵容不同(一样的只算一篇)
+        con.execute("INSERT INTO guides VALUES (?)",
+                    (json.dumps({"use_count": uses, "final_board": {"front": front, "back": back}}),))
     con.commit()
     con.close()
     return path
@@ -381,7 +382,8 @@ def test_role_description_has_position_and_carry_stats(tmp_path):
             "skills": [{"position": "前台", "name": "人气主播", "tags": ["辅助"], "stars": [{"desc": "让队友再放一次终结技"}]}]}
     con.execute("INSERT INTO roles VALUES ('开拓者', ?)", (json.dumps(role),))
     board = {"front": [{"name": "开拓者", "carry": False}], "back": []}
-    con.execute("INSERT INTO guides VALUES (?)", (json.dumps({"carries": ["阿格莱雅"], "final_board": board}),))
+    con.execute("INSERT INTO guides VALUES (?)", (json.dumps({"carries": ["阿格莱雅"], "final_board": board,
+                                                             "use_count": 1}),))
     con.commit()
     con.close()
     text = NameIndex(path).link(["开拓者"])[0].text
@@ -389,30 +391,35 @@ def test_role_description_has_position_and_carry_stats(tmp_path):
     assert "攻略:" not in NameIndex(path, guide_stats=False).link(["开拓者"])[0].text   # 关掉攻略时不带
 
 
-def test_role_stats_strength_position_and_partners():
-    """攻略统计(维护者 2026-11-19):使用占比和排名、前后台、主 C 配的辅助、辅助跟的主 C;身份不常见时不列搭配。"""
+def test_role_stats_position_and_partners(tmp_path):
+    """攻略统计(维护者 2026-11-19):前后台、主 C 配的辅助、辅助跟的主 C;身份不常见时不列搭配。
+    只算攻略池里的,不再给按使用次数算的热度(2026-12-11)。"""
     from cwagent.knowledge.index import role_stats
+    from cwagent.knowledge.pool import GuidePool, Pick, PoolFile
 
     con = sqlite3.connect(":memory:")
     con.execute("CREATE TABLE guides (data TEXT)")
 
-    def guide(use, front, back, carries, early=()):
+    def guide(gid, use, front, back, carries, early=()):
         board = {"front": [{"name": n} for n in front], "back": [{"name": n} for n in back]}
         con.execute("INSERT INTO guides VALUES (?)", (json.dumps({
-            "use_count": use, "carries": carries, "final_board": board,
+            "id": gid, "use_count": use, "carries": carries, "final_board": board,
             "example_boards": {"early": {"front": list(early), "back": []}}}),))
 
-    guide(900, ["那刻夏", "花火"], ["星期日"], ["那刻夏"])
-    guide(100, ["那刻夏", "花火"], ["刻律德菈"], ["那刻夏"])
-    guide(0, ["黄泉", "花火"], ["星期日"], ["黄泉"], early=["桂乃芬"])
-    stats = role_stats(con)
-    assert stats["那刻夏"].startswith("攻略:终阵2篇(2主C),热度100%(#1/4),全前台")
-    assert "主C配花火/星期日/刻律德菈" in stats["那刻夏"] and "辅助配" not in stats["那刻夏"]
-    assert "全前台" in stats["花火"] and "辅助配那刻夏/黄泉" in stats["花火"]
-    assert "#1/4" in stats["花火"] and "#3/4" in stats["星期日"]                 # 使用次数一样的并列
-    assert "主C配" not in stats["花火"]
-    assert stats["黄泉"].startswith("攻略:终阵1篇(1主C),全前台")                  # 使用次数 0 不算占比
-    assert "主C配" not in stats["黄泉"]                                           # 只有 1 篇,不够列搭配
+    guide("a", 900, ["那刻夏", "花火"], ["星期日"], ["那刻夏"])
+    guide("b", 100, ["那刻夏", "花火"], ["刻律德菈"], ["那刻夏"])
+    guide("c", 0, ["黄泉", "花火"], ["星期日"], ["黄泉"], early=["桂乃芬"])
+    guide("d", 99999, ["帕姆王"], [], ["帕姆王"])                 # 不在池里:不算
+    for i in range(8):                                             # 池里够多篇,不用自动筛选兜底
+        guide(f"x{i}", 1, [f"填充{i}"], [], [f"填充{i}"])
+    pool = GuidePool(tmp_path / "g.yaml", tmp_path / "l.yaml")
+    pool.public_path.write_text(PoolFile(pool=[Pick(g) for g in "abc"] + [Pick(f"x{i}") for i in range(8)]).dump(),
+                                encoding="utf-8")
+    stats = role_stats(con, pool)
+    assert stats["那刻夏"] == "攻略:终阵2篇(2主C),全前台,主C配花火/星期日/刻律德菈"
+    assert "全前台" in stats["花火"] and "辅助配那刻夏/黄泉" in stats["花火"] and "主C配" not in stats["花火"]
+    assert "热度" not in stats["花火"] and "帕姆王" not in stats
+    assert stats["黄泉"] == "攻略:终阵1篇(1主C),全前台"                  # 只有 1 篇,不够列搭配
     assert stats["桂乃芬"] == "攻略:前中1篇(仅过渡)"
 
 

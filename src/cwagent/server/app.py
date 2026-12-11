@@ -35,6 +35,7 @@ from ..config import (
 )
 from ..knowledge import KIND_NAMES, KINDS, KnowledgeDB
 from ..knowledge.guides import GuideAdvisor
+from ..knowledge.pool import GuidePool, GuidePoolError, read_cards
 from ..llm.external import AgentBook
 from ..memory import Cues, Memory, MemoryError, MemoryStore, format_for_prompt, recall
 from ..stream import LiveStream
@@ -109,6 +110,12 @@ class RunsDeleteIn(BaseModel):
     ids: list[str] = Field(min_length=1, max_length=1000)
 
 
+class GuidePickIn(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=1000)
+    pick: str | None = None          # pool 入池 / out 排除;null 撤掉本机的勾选
+    note: str | None = Field(None, max_length=200)
+
+
 class PreviewIn(BaseModel):
     entities: list[str] = []
     texts: list[str] = []
@@ -128,7 +135,8 @@ def create_app(*, config_store: ConfigStore | None = None, knowledge_path: Path 
                runs_dir: Path | None = None, device_factory: Callable[[], Any] | None | str = "default",
                live: LiveStream | None = None, agents_file: Path | None = None,
                prefs_file: Path | None = None, github_transport: httpx.BaseTransport | None = None,
-               updater: Callable[..., dict] | None = None, auto_check: bool = False) -> FastAPI:
+               updater: Callable[..., dict] | None = None, auto_check: bool = False,
+               guide_pool: GuidePool | None = None) -> FastAPI:
     """updater:源码版一键更新(默认 update.apply_git);auto_check:启动后在后台检查一次更新(cwagent serve 打开)。
     服务退出的方法由 cwagent serve 放在 app.state.shutdown。"""
     store = config_store or ConfigStore()
@@ -137,6 +145,11 @@ def create_app(*, config_store: ConfigStore | None = None, knowledge_path: Path 
     try:   # 和公共文件一样的本机副本会盖住公共记忆以后的修改(拉取了导出的记忆之后就是这种)
         memories.prune_local()
     except Exception:  # noqa: BLE001 - 本机库读不了不影响启动,用到记忆时再报
+        pass
+    pool = guide_pool or GuidePool()
+    try:   # 攻略池同理:拉取了导出的勾选之后,本机那份就多余了
+        pool.prune_local()
+    except Exception:  # noqa: BLE001
         pass
     tpl_dir = templates_dir or paths.templates_dir()
     dist = web_dist or paths.web_dist()
@@ -263,7 +276,42 @@ def create_app(*, config_store: ConfigStore | None = None, knowledge_path: Path 
         if not kdb.exists():
             return []
         return [{"id": g.id, "code": g.code, "title": g.title, "carries": g.carries, "traits": g.traits}
-                for g in GuideAdvisor(kdb.path).guides]
+                for g in GuideAdvisor(kdb.path, pool).guides]
+
+    def pool_cards_all() -> list[dict[str, Any]]:
+        import sqlite3
+
+        con = sqlite3.connect(f"file:{kdb.path}?mode=ro", uri=True)
+        try:
+            return read_cards(con)
+        finally:
+            con.close()
+
+    @app.get("/api/guide-pool")
+    def guide_pool_list() -> dict[str, Any]:
+        """攻略审阅:同步来的全部攻略和各自的状态(入池 / 待审 / 排除)。"""
+        if not kdb.exists():
+            return {"items": [], "fallback": False, "synced": False}
+        try:
+            return {**pool.review(pool_cards_all()), "synced": True}
+        except GuidePoolError as e:
+            raise _bad(e, 422) from None
+
+    @app.post("/api/guide-pool")
+    def guide_pool_pick(body: GuidePickIn) -> dict[str, Any]:
+        """本机勾选:入池、排除,或撤掉本机的勾选回到公共表的结果。"""
+        try:
+            pool.set_local(body.ids, body.pick, body.note)
+        except GuidePoolError as e:
+            raise _bad(e) from None
+        return guide_pool_list()
+
+    @app.get("/api/guide-pool/local")
+    def guide_pool_local() -> list[dict[str, Any]]:
+        """本机勾选(cwagent guides export --from 从这里取)。"""
+        info = {c["id"]: c for c in pool_cards_all()} if kdb.exists() else {}
+        return [{"id": gid, **v, "carry": "、".join((info.get(gid) or {}).get("carries") or []),
+                 "title": (info.get(gid) or {}).get("title", "")} for gid, v in pool.local().items()]
 
     @app.post("/api/play/stop")
     def play_stop() -> dict[str, Any]:
@@ -376,7 +424,8 @@ def create_app(*, config_store: ConfigStore | None = None, knowledge_path: Path 
 
         def run(progress):
             return sync_fn(max_lineups=max_lineups, interval=settings.request_interval,
-                           templates=body.templates, progress=progress)
+                           templates=body.templates, progress=progress, pool=pool, memories=memories,
+                           transport=github_transport)
 
         if not sync_job.start(run):
             raise HTTPException(409, "同步正在进行中")
@@ -585,19 +634,6 @@ def create_app(*, config_store: ConfigStore | None = None, knowledge_path: Path 
             return memory_out(memories.set_status(memory_id, body.status), "本机")
         except MemoryError as e:
             raise _bad(e, 404) from None
-
-    @app.post("/api/memories/sync")
-    def memory_sync() -> dict[str, Any]:
-        from ..memory.sync import SyncUnavailable, sync
-
-        try:
-            return sync(memories, transport=github_transport)
-        except SyncUnavailable as e:
-            raise HTTPException(409, str(e)) from None
-        except MemoryError as e:
-            raise HTTPException(422, str(e)) from None
-        except RuntimeError as e:
-            raise HTTPException(502, str(e)) from None
 
     @app.post("/api/memories/preview")
     def memory_preview(body: PreviewIn) -> dict[str, Any]:

@@ -11,7 +11,7 @@ import { Select } from '@/components/arc/select/select';
 import { Skeleton } from '@/components/arc/skeleton/skeleton';
 import { Switch } from '@/components/arc/switch/switch';
 import { Textarea } from '@/components/arc/textarea/textarea';
-import { api, CONFIDENCE, errorText, MEMORY_STATUS, splitList, type AppStatus, type Memory, type MemorySyncResult } from '@/lib/api';
+import { api, CONFIDENCE, errorText, MEMORY_STATUS, splitList, type Memory } from '@/lib/api';
 import page from '@/lib/page.module.css';
 
 import styles from './knowledge.module.css';
@@ -35,9 +35,6 @@ export default function MemoryPanel() {
   const [filter, setFilter] = useState('all');
   const [editing, setEditing] = useState<Memory | 'new' | null>(null);
   const [busy, setBusy] = useState('');
-  const [canSync, setCanSync] = useState(false);
-  const [synced, setSynced] = useState('');
-  const [syncError, setSyncError] = useState('');
 
   const reload = useCallback(async () => {
     try {
@@ -49,31 +46,7 @@ export default function MemoryPanel() {
   }, []);
   useEffect(() => {
     reload();
-    // git 克隆的公共记忆随 git pull 更新,不显示同步
-    api<AppStatus>('/api/status')
-      .then((s) => setCanSync(s.install === 'package'))
-      .catch(() => {});
   }, [reload]);
-
-  async function syncPublic() {
-    setBusy('sync');
-    setSynced('');
-    setSyncError('');
-    try {
-      const r = await api<MemorySyncResult>('/api/memories/sync', { method: 'POST' });
-      const parts = [
-        r.added.length && `新增 ${r.added.length} 条`,
-        r.updated.length && `更新 ${r.updated.length} 条`,
-        r.removed.length && `删除 ${r.removed.length} 条`,
-      ].filter(Boolean);
-      setSynced(parts.length ? `公共记忆已同步:${parts.join(',')}` : '公共记忆已是最新');
-      await reload();
-    } catch (e) {
-      setSyncError(errorText(e));
-    } finally {
-      setBusy('');
-    }
-  }
 
   async function setStatus(m: Memory, status: Memory['status']) {
     setBusy(m.id + status);
@@ -94,18 +67,11 @@ export default function MemoryPanel() {
         <div className={styles.memoryBar}>
           <SegmentedControl label="按状态筛选" options={FILTERS} value={filter} onValueChange={setFilter} />
           <div className={styles.memoryActions}>
-            {canSync && (
-              <Button size="sm" variant="ghost" loading={busy === 'sync'} onClick={syncPublic}>
-                同步公共记忆
-              </Button>
-            )}
             <Button size="sm" variant="secondary" onClick={() => setEditing('new')}>
               添加记忆
             </Button>
           </div>
         </div>
-        {synced && <p className={page.hint}>{synced}</p>}
-        {syncError && <Alert tone="danger" title="同步失败">{syncError}</Alert>}
         {error && <Alert tone="danger" title="读取失败">{error}</Alert>}
         {items === null ? (
           <Skeleton lines={5} />

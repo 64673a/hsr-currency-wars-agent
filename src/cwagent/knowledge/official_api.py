@@ -15,6 +15,7 @@ import httpx
 BASE = "https://act-api-takumi.miyoushe.com/event/rpgcurrencywar/game"
 CONFIG_URL = BASE + "/config"
 LINEUP_URL = BASE + "/lineup/index"
+DETAIL_URL = BASE + "/lineup/detail"
 
 # config 接口必须存在的字段;缺失说明接口结构变了,应报错而不是静默入库
 REQUIRED_CONFIG_KEYS = (
@@ -85,8 +86,10 @@ class OfficialApi:
             raise OfficialApiError(f"config 接口结构变了,缺少字段:{', '.join(missing)}")
         return data
 
-    def lineups(self, *, max_count: int, on_page: Callable[[int], None] | None = None) -> list[dict[str, Any]]:
-        """按热度翻页抓取阵容,直到达到 max_count、没有下一页或整页都已过期。"""
+    def lineups(self, *, max_count: int, hard: bool = False,
+                on_page: Callable[[int], None] | None = None) -> list[dict[str, Any]]:
+        """按热度翻页抓取阵容,直到达到 max_count、没有下一页或整页都已过期。hard:只要标了适合高难的
+        (官方标记不准,只用来多发现几篇;order 除了 Hot,New、Latest、Time 都返回 -502,2026-12-11 试过)。"""
         out: list[dict[str, Any]] = []
         token = ""
         page = 1
@@ -94,7 +97,7 @@ class OfficialApi:
             data = self._call("POST", LINEUP_URL, json={
                 "game": "hkrpg", "page": str(page), "limit": "10", "lineup_type": "Tourn",
                 "next_page_token": token, "role_ids": [], "trait_ids": [], "match_change_job": False,
-                "match_hard": False, "order": "Hot",
+                "match_hard": hard, "order": "Hot",
             })
             items = data.get("list") or []
             if not isinstance(items, list):
@@ -109,3 +112,11 @@ class OfficialApi:
                 break
             page += 1
         return out[:max_count]
+
+    def lineup(self, lineup_id: str) -> dict[str, Any]:
+        """按 id 取一篇阵容(详情接口,结构和列表里的一样):攻略池里不在热度榜上的逐篇拉。"""
+        data = self._call("GET", DETAIL_URL, params={"id": lineup_id, "game": "hkrpg"})
+        item = data.get("lineup")
+        if not isinstance(item, dict) or str(item.get("id", "")) != lineup_id:
+            raise OfficialApiError(f"阵容 {lineup_id} 的详情接口结构变了,或者这篇已经没有了")
+        return item

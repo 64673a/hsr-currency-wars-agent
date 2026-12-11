@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import math
 import re
 import sqlite3
 from collections import Counter
@@ -11,6 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .build import KIND_NAMES
+from .pool import GuidePool, pool_cards
 
 LINK_KINDS = ("portals", "augments", "spotlights", "companions", "equipment", "roles", "traits")
 PARTNERS = 4          # 搭配最多列几个
@@ -61,7 +61,6 @@ def _describe(kind: str, d: dict, stats: str = "") -> str:
 class _RoleTally:
     final: int = 0          # 最终阵容里有这个角色的攻略篇数
     carry: int = 0          # 其中当主 C 的
-    use: int = 0            # 这些攻略的使用次数之和
     front: int = 0
     back: int = 0
     early: int = 0          # 前中期阵容里有这个角色的篇数
@@ -69,26 +68,19 @@ class _RoleTally:
     carries: Counter = field(default_factory=Counter)    # 当辅助时,同一篇最终阵容里的主 C
 
 
-def role_stats(con) -> dict[str, str]:
-    """每个角色在官方阵容攻略里的统计,写进角色的条目说明,随场上、备战席、商店的角色一起发给模型
+def role_stats(con, pool: GuidePool | None = None) -> dict[str, str]:
+    """每个角色在攻略池里的统计,写进角色的条目说明,随场上、备战席、商店的角色一起发给模型
     (维护者 2026-11-19:不查攻略时模型不知道角色该上前台还是后台、哪些角色强,强力角色常在备战席吃灰;
     强度按攻略统计,不光看主 C,还要看主 C 搭配的辅助)。
 
-    强度用「最终阵容有这个角色的攻略,使用次数占全部攻略使用次数的比例」和它在所有角色里的排名;使用次数为 0 的攻略
-    (只按收藏留下的)不计入比例,但计入篇数。搭配按篇数加权,使用次数多的攻略权重大一些(1 + log10(1 + 使用次数))。"""
+    只算攻略池里的(人挑过的);不再给按使用次数算的热度占比和排名:官方使用次数被低难占位的攻略垄断
+    (2026-12-11 改)。搭配按篇数数。"""
     try:
-        rows = con.execute("SELECT data FROM guides").fetchall()
+        cards = pool_cards(con, pool)
     except sqlite3.Error:
         return {}
     tally: dict[str, _RoleTally] = {}
-    total = 0
-    for (data,) in rows:
-        g = json.loads(data)
-        if g.get("expired"):
-            continue
-        use = int(g.get("use_count") or 0)
-        weight = 1 + math.log10(1 + use)
-        total += use
+    for g in cards:
         board = g.get("final_board") or {}
         members = [(side, r.get("name") if isinstance(r, dict) else r, r) for side in ("front", "back")
                    for r in board.get(side) or []]
@@ -97,34 +89,26 @@ def role_stats(con) -> dict[str, str]:
         for side, name, _ in members:
             t = tally.setdefault(name, _RoleTally())
             t.final += 1
-            t.use += use
             setattr(t, side, getattr(t, side) + 1)
             if name in carries:
                 t.carry += 1
                 for _, other, _ in members:
                     if other not in carries:
-                        t.supports[other] += weight
+                        t.supports[other] += 1
             else:
                 for c in carries:
                     if c != name:
-                        t.carries[c] += weight
+                        t.carries[c] += 1
         boards = g.get("example_boards") or {}
         early = {r.get("name") if isinstance(r, dict) else r for stage in ("early", "middle")
                  for side in ("front", "back") for r in (boards.get(stage) or {}).get(side) or []}
         for name in early - {None, ""}:
             tally.setdefault(name, _RoleTally()).early += 1
-    uses = [t.use for t in tally.values() if t.use]
-    rank = {n: 1 + sum(u > t.use for u in uses) for n, t in tally.items() if t.use}   # 一样多的并列
     out = {}
     for name, t in tally.items():
         parts = []
         if t.final:
-            head = f"终阵{t.final}篇({t.carry}主C)"
-            if t.use and total:
-                pct = 100 * t.use / total
-                head += f",热度{pct:.0f}%" if pct >= 1 else ",热度<1%"
-                head += f"(#{rank[name]}/{len(rank)})"
-            parts.append(head)
+            parts.append(f"终阵{t.final}篇({t.carry}主C)")
             if t.front and t.back:
                 parts.append(f"前{t.front}/后{t.back}")
             elif t.front:
@@ -143,7 +127,7 @@ def role_stats(con) -> dict[str, str]:
 
 
 class NameIndex:
-    def __init__(self, db_path: Path, guide_stats: bool = True):
+    def __init__(self, db_path: Path, guide_stats: bool = True, pool: GuidePool | None = None):
         """guide_stats:角色说明里带攻略统计(关掉攻略 use_guides 时不带,对比实验不漏攻略信息)。"""
         self.by_name: dict[str, list[Entity]] = {}
         self._names: list[str] = []
@@ -152,7 +136,7 @@ class NameIndex:
             return
         con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
         try:
-            stats = role_stats(con) if guide_stats else {}
+            stats = role_stats(con, pool) if guide_stats else {}
             for kind in LINK_KINDS:
                 for name, data in con.execute(f"SELECT name, data FROM {kind}"):
                     d = json.loads(data)

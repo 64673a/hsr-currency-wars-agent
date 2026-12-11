@@ -1,15 +1,17 @@
 """官方阵容攻略:由模型自己检索(2026-11-18 维护者定)。程序不再替模型挑方向、不再在检查点列候选;
 模型用 lookup 按角色、羁绊、投资环境查摘要,按编号看全文,想一直看着哪篇就在 guide 字段挂上。
 攻略只是玩家分享的阵容,买谁、怎么站、给谁装备由模型判断(设计文档 1.4、1.5)。
+模型只看攻略池里的(pool.py);不给热度数字,池里都是人挑过的,热度只会让模型去挑最火的那篇。
 """
 
 from __future__ import annotations
 
-import json
 import re
 import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from .pool import GuidePool, read_cards
 
 SEARCH_TOP = 5          # 检索最多返回几篇
 _SPLIT = re.compile(r"[\s,,、;;/|]+")
@@ -35,8 +37,9 @@ class Guide:
     stage_traits: dict = field(default_factory=dict)    # {"early": [{"name", "count"}], "middle": ..., "final": ...}
     augment_groups: dict = field(default_factory=dict)  # {"first": [...], "second": [...]}
     author: str = ""
-    code: str = ""                                      # 给模型用的编号(G1、G2……,按使用次数排,同一份知识库里固定)
+    code: str = ""                                      # 给模型用的编号(G1、G2……,按攻略池的顺序,同一份知识库里固定)
     favour: int = 0
+    note: str = ""                                      # 攻略池里写的前提(练度、星徽、词条、刚需角色)
     emblems: list[str] = field(default_factory=list)    # 最终阵容首选装备里的星徽(星徽攻略)
     sub_expired: bool = False                           # 本期(子赛季)已过期:内容可能有失效的
     expired_items: list[str] = field(default_factory=list)
@@ -47,17 +50,16 @@ class Guide:
 
 
 class GuideAdvisor:
-    def __init__(self, db_path: Path):
+    def __init__(self, db_path: Path, pool: GuidePool | None = None):
         con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
         try:
-            rows = con.execute("SELECT data FROM guides").fetchall()
+            cards = read_cards(con)
         finally:
             con.close()
+        picked = (pool or GuidePool()).select(cards)
+        self.fallback = picked.fallback          # 池里能用的太少,加上了自动筛选的
         self.guides: list[Guide] = []
-        for (data,) in rows:
-            g = json.loads(data)
-            if g.get("expired"):
-                continue
+        for g in picked.cards:
             boards = g.get("example_boards") or {}
 
             def names(stage: str) -> set[str]:
@@ -78,20 +80,20 @@ class GuideAdvisor:
                 hard=bool(g.get("support_hard")), boards=boards, stage_traits=stage_traits,
                 augment_groups=dict(g.get("augments") or {}), author=g.get("author") or "",
                 emblems=list(g.get("emblems") or []), sub_expired=bool(g.get("sub_expired")),
-                expired_items=list(g.get("expired_items") or []), favour=int(g.get("favour") or 0)))
-        self.guides.sort(key=lambda g: (-g.use_count, -g.favour, g.title))
+                expired_items=list(g.get("expired_items") or []), favour=int(g.get("favour") or 0),
+                note=picked.notes.get(g["id"], "")))
         for i, g in enumerate(self.guides, start=1):
             g.code = f"G{i}"
         self.by_id = {g.id: g for g in self.guides}
         self.by_code = {g.code: g for g in self.guides}
 
     def search(self, query: str, owned: list[str] | None = None, top: int = SEARCH_TOP) -> list[Guide]:
-        """按角色、羁绊、投资环境、节奏或标题里的词查攻略:对上的词越多、越是主 C 越靠前,一样时按使用次数。"""
+        """按角色、羁绊、投资环境、节奏或标题里的词查攻略:对上的词越多、越是主 C 越靠前,一样时按编号。"""
         words = [w for w in _SPLIT.split(query or "") if w]
         if not words:
             return []
         scored = []
-        for g in self.guides:
+        for i, g in enumerate(self.guides):
             hit, score = 0, 0.0
             # 最终阵容的羁绊按人数加一点(5 反击比 2 反击更像「反击阵容」);只在前中期出现的羁绊分低
             final = {t["name"]: int(t.get("count") or 0) for t in g.stage_traits.get("final") or []
@@ -106,9 +108,9 @@ class GuideAdvisor:
                 if s:
                     hit, score = hit + 1, score + s
             if hit:
-                scored.append((hit, score, g.use_count, g.favour, g))
-        scored.sort(key=lambda x: x[:4], reverse=True)
-        return [x[4] for x in scored[:top]]
+                scored.append((hit, score, -i, g))
+        scored.sort(key=lambda x: x[:3], reverse=True)
+        return [x[3] for x in scored[:top]]
 
     @property
     def environments(self) -> set[str]:
@@ -145,12 +147,12 @@ def roster_notes(g: Guide) -> str:
 
 
 def brief(g: Guide, owned: list[str] | None = None) -> str:
-    """检索结果里的一篇:编号、标题、主 C、核心羁绊、节奏、投资环境、热度,以及和现在的角色重合的部分。"""
+    """检索结果里的一篇:编号、标题、主 C、前提、核心羁绊、节奏、投资环境,以及和现在的角色重合的部分。"""
     traits = _traits(g.stage_traits.get("final") or []) or "、".join(g.traits[:4])
-    hot = f"{g.use_count} 次使用" if g.use_count else f"{g.favour} 收藏"
-    parts = [f"{g.code}「{g.title}」主 C:{'、'.join(g.carries) or '?'}", f"核心羁绊:{traits}" if traits else "",
+    parts = [f"{g.code}「{g.title}」主 C:{'、'.join(g.carries) or '?'}", f"前提:{g.note}" if g.note else "",
+             f"核心羁绊:{traits}" if traits else "",
              f"节奏:{'、'.join(g.tempo)}" if g.tempo else "",
-             f"适合投资环境:{'、'.join(g.environments)}" if g.environments else "", hot,
+             f"适合投资环境:{'、'.join(g.environments)}" if g.environments else "",
              f"星徽攻略(要 {'、'.join(g.emblems)})" if g.emblems else "", "本期已过期" if g.sub_expired else ""]
     names = g.final_names | g.early | g.middle
     same = [n for n in dict.fromkeys(owned or []) if n in names]
@@ -193,10 +195,11 @@ def card(g: Guide, *, full: bool = True) -> str:
             + (f";星徽攻略(要 {'、'.join(g.emblems)})" if g.emblems else "")
             + (";本期已过期" + (f"(失效:{'、'.join(g.expired_items)})" if g.expired_items else "") if g.sub_expired else ""))
     roster = roster_notes(g)
+    note = [f"  前提:{g.note}"] if g.note else []
     if not full:
-        return "\n".join([head, f"  最终阵容:{board(g.final, False)}", f"  核心羁绊:{final_traits}"]
+        return "\n".join([head, *note, f"  最终阵容:{board(g.final, False)}", f"  核心羁绊:{final_traits}"]
                          + ([f"  试用 / 练度(作者原文):{roster}"] if roster else []))
-    lines = [head]
+    lines = [head, *note]
     if roster:
         lines.append(f"  试用 / 练度(作者原文):{roster}")
     if g.idea:

@@ -22,6 +22,8 @@ regions_app = typer.Typer(help="界面区域坐标(config/regions.yaml)", no_arg
 app.add_typer(regions_app, name="regions")
 memory_app = typer.Typer(help="记忆(积累的游戏经验)", no_args_is_help=True)
 app.add_typer(memory_app, name="memory")
+guides_app = typer.Typer(help="攻略池(人挑过的官方阵容攻略,模型只看池里的)", no_args_is_help=True)
+app.add_typer(guides_app, name="guides")
 companions_app = typer.Typer(help="奇遇伙伴档案(边玩边完善)", no_args_is_help=True)
 app.add_typer(companions_app, name="companions")
 affixes_app = typer.Typer(help="敌人词条档案(对局中点开词条自动记录)", no_args_is_help=True)
@@ -257,6 +259,8 @@ def knowledge_sync(
                    (f",失败 {len(result.template_errors)} 个" if result.template_errors else ""))
         for err in result.template_errors[:5]:
             typer.echo(f"    {err}")
+    for line in result.public:
+        typer.echo(f"  {line}")
     if result.warnings:
         typer.secho(f"  提示 {len(result.warnings)} 条:", fg="yellow")
         for w in result.warnings:
@@ -291,6 +295,95 @@ def knowledge_stats() -> None:
     typer.echo("  " + "  ".join(f"{KIND_NAMES[k]} {v}" for k, v in meta["counts"].items()))
     for w in meta.get("warnings", []):
         typer.echo(f"  - {w}")
+
+
+# ---------------------------------------------------------------- 攻略池
+
+STATUS_NAMES = {"pool": "入池", "pending": "待审", "out": "排除"}
+
+
+def _guide_cards() -> list[dict]:
+    import sqlite3
+
+    from . import paths
+    from .knowledge.pool import read_cards
+
+    if not paths.knowledge_db().exists():
+        _fail("知识库不存在,请先运行 cwagent knowledge sync")
+    con = sqlite3.connect(f"file:{paths.knowledge_db()}?mode=ro", uri=True)
+    try:
+        return read_cards(con)
+    finally:
+        con.close()
+
+
+@guides_app.command("list")
+def guides_list(
+    status: Annotated[str, typer.Option(help="只看某种状态:pool 入池 / pending 待审 / out 排除 / all 全部")] = "pending",
+    full: Annotated[bool, typer.Option(help="带上作者原文和最终阵容(给人或 AI 审阅用)")] = False,
+) -> None:
+    """列出本机知识库里的攻略和各自在攻略池里的状态。"""
+    from .knowledge.pool import GuidePool
+
+    cards = {c["id"]: c for c in _guide_cards()}
+    review = GuidePool().review(list(cards.values()))
+    rows = [r for r in review["items"] if status == "all" or r["status"] == status]
+    if review["fallback"]:
+        typer.secho(f"攻略池里能用的不到 {review['min_pool']} 篇,模型现在还用自动筛选的攻略", fg="yellow")
+    for r in rows:
+        tags = [STATUS_NAMES[r["status"]] + (f"·{r['source']}" if r["source"] else ""), r["code"],
+                "信任作者" if r["trusted"] else "", f"建议排除:{r['suggest']}" if r["suggest"] else ""]
+        typer.echo(f"{r['id']}  [{' '.join(t for t in tags if t)}]  {r['title']}")
+        typer.echo(f"    主 C {'、'.join(r['carries']) or '?'} · 作者 {r['author']} · {r['published']} 发布 · "
+                   f"近期使用 {r['use_count']} · 收藏 {r['favour']}(近期 {r['recent_favour']}) · 赞 {r['likes']}"
+                   + (f" · {r['note']}" if r["note"] else ""))
+        if full:
+            c = cards[r["id"]]
+            board = c.get("final_board") or {}
+            units = [f"{u.get('name')}{u.get('star') or 1}★" + (f"({'/'.join(u['equipment'])})" if u.get("equipment") else "")
+                     for side in ("front", "back") for u in board.get(side) or [] if isinstance(u, dict)]
+            typer.echo(f"    终局:{'、'.join(units)}")
+            if c.get("description"):
+                typer.echo("    原文:" + c["description"].replace("\n", " "))
+    typer.echo(f"共 {len(rows)} 篇")
+
+
+@guides_app.command("export")
+def guides_export(
+    source: Annotated[str | None, typer.Option("--from", help="从另一台机器上运行的 cwagent serve 取本机勾选,如 http://192.168.0.200:8770")] = None,
+) -> None:
+    """把本机勾选写进公共表 knowledge/guides.yaml,之后提交到仓库;导出的本机勾选随后删掉。"""
+    from .knowledge.pool import GuidePool, GuidePoolError
+
+    pool = GuidePool()
+    if source:
+        import httpx
+
+        try:
+            rows = httpx.get(source.rstrip("/") + "/api/guide-pool/local", timeout=15).raise_for_status().json()
+        except httpx.HTTPError as e:
+            _fail(f"读不到 {source} 的攻略勾选:{e}")
+        decisions = {r["id"]: {"pick": r["pick"], "note": r.get("note") or ""} for r in rows}
+        info = {r["id"]: (r.get("carry") or "", r.get("title") or "") for r in rows if r.get("title")}
+    else:
+        decisions = pool.local()
+        info = {c["id"]: ("、".join(c.get("carries") or []), c.get("title", "")) for c in _guide_cards()} \
+            if decisions else {}
+    if not decisions:
+        typer.echo("没有要导出的本机勾选")
+        return
+    try:
+        out = pool.export(decisions, info)
+    except GuidePoolError as e:
+        _fail(str(e))
+    for title in out["pool"]:
+        typer.echo(f"入池  {title}")
+    for title in out["out"]:
+        typer.echo(f"排除  {title}")
+    if not source:
+        pool.prune_local()
+    typer.echo(f"已写入 {pool.public_path},共 {len(decisions)} 篇"
+               + (";那台机器拉取提交后,重启 serve 时会删掉和公共表一样的本机勾选" if source else ""))
 
 
 # ---------------------------------------------------------------- 截图采集与区域校对

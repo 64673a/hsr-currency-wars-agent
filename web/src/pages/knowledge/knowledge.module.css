@@ -37,3 +37,11 @@
 .hitRow { min-height: 52px; }
 @media (max-width: 760px) { .previewGrid { grid-template-columns: minmax(0, 1fr); } }
 .prompt { margin: 0; padding: 16px; border: 1px solid var(--border); border-radius: var(--radius-panel); background: var(--surface-muted); font-size: var(--text-sm); line-height: 1.7; white-space: pre-wrap; color: var(--text-secondary); }
+/* 攻略池:勾选框 + 可点开的行 */
+.poolSearch { width: min(320px, 100%); }
+.poolBar { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: var(--control-height-sm); padding: 0 20px; }
+.poolRow { justify-content: flex-start; padding-top: 0; padding-bottom: 0; }
+.poolRowText { align-self: stretch; display: flex; align-items: center; padding: 14px 0; }
+.poolRowText:hover { background: transparent; }
+.poolCode { font-variant-numeric: tabular-nums; color: var(--accent-strong); }
+.poolDecide { display: grid; gap: 12px; padding-bottom: 20px; margin-bottom: 20px; border-bottom: 1px solid var(--border-subtle); }

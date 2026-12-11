@@ -304,19 +304,6 @@ def test_version_check(tmp_path, monkeypatch):
     assert client.get("/api/version/latest").json()["state"] == "latest"
 
 
-def test_memory_sync_endpoint(tmp_path, monkeypatch):
-    import httpx
-
-    from cwagent import paths
-
-    remote = "- id: m-x\n  kind: 机制\n  title: 远端\n  content: 远端说明\n  status: approved\n"
-    client = _github_app(tmp_path, lambda request: httpx.Response(200, text=remote))
-    monkeypatch.setattr(paths, "is_git_checkout", lambda: True)
-    assert client.post("/api/memories/sync").status_code == 409
-    monkeypatch.setattr(paths, "is_git_checkout", lambda: False)
-    r = client.post("/api/memories/sync").json()
-    assert r["added"] == ["远端"] and [m["title"] for m in client.get("/api/memories").json()] == ["远端"]
-
 def test_update_check_states():
     import httpx
 

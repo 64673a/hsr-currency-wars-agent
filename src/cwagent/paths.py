@@ -63,6 +63,14 @@ def trait_notes_file() -> Path:
     return root() / "knowledge" / "traits.yaml"
 
 
+def guide_pool_file() -> Path:
+    return root() / "knowledge" / "guides.yaml"
+
+
+def guide_local_file() -> Path:
+    return data_dir() / "guides.local.yaml"
+
+
 def web_dist() -> Path:
     return root() / "web" / "dist"
 

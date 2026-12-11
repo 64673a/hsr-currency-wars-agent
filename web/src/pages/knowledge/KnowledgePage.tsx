@@ -14,6 +14,7 @@ import page from '@/lib/page.module.css';
 import { useToast } from '@/lib/toast';
 
 import { Detail, RowBadges, summaryLine } from './details';
+import GuidePanel from './GuidePanel';
 import styles from './knowledge.module.css';
 import MemoryPanel from './MemoryPanel';
 
@@ -26,7 +27,7 @@ const KINDS = [
   { kind: 'spotlights', name: '主角光环' },
   { kind: 'companions', name: '奇遇' },
   { kind: 'affixes', name: '敌人词条' },
-  { kind: 'guides', name: '指引卡' },
+  { kind: 'guides', name: '攻略' },
   { kind: 'memories', name: '记忆' },
 ];
 const PAGE_SIZE = 30;
@@ -38,10 +39,14 @@ function syncPercent(s: SyncState | null): number {
   switch (s.stage) {
     case 'config':
       return 5;
+    case 'public':
+      return 3;
     case 'lineups': {
       const m = num(/(\d+)/);
-      return 10 + Math.min(60, (Number(m?.[1] ?? 0) / 300) * 60);
+      return 10 + Math.min(55, (Number(m?.[1] ?? 0) / 300) * 55);
     }
+    case 'pool':
+      return 68;
     case 'build':
       return 72;
     case 'write':
@@ -75,7 +80,9 @@ export default function KnowledgePage() {
     setSync(s);
     if (s.running) timer.current = window.setTimeout(poll, 800);
     else if (s.result) {
-      toast('知识库同步完成', '已更新为官方最新数据');
+      // 便携版同步时还换上了 GitHub 上最新的公共记忆和攻略池
+      const extra = (s.result.public as string[] | undefined) ?? [];
+      toast('知识库同步完成', ['已更新为官方最新数据', ...extra].join(';'));
       loadMeta();
     }
   }, [loadMeta, toast]);
@@ -161,7 +168,13 @@ export default function KnowledgePage() {
         {KINDS.map((k) => (
           <TabsContent key={k.kind} value={k.kind}>
             {tab === k.kind &&
-              (k.kind === 'memories' ? <MemoryPanel /> : <KindList kind={k.kind} name={k.name} total={counts[k.kind]} synced={synced} />)}
+              (k.kind === 'memories' ? (
+                <MemoryPanel />
+              ) : k.kind === 'guides' ? (
+                <GuidePanel syncedAt={meta?.synced_at} />
+              ) : (
+                <KindList kind={k.kind} name={k.name} total={counts[k.kind]} synced={synced} />
+              ))}
           </TabsContent>
         ))}
       </Tabs>
