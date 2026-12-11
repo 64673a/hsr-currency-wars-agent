@@ -301,6 +301,37 @@ def test_set_shop_close_waits_until_animation_settles_before_caching():
     assert captured == [(200, 200, 200)]
 
 
+def test_set_shop_open_waits_until_animation_settles():
+    """点商店后滑入动画中途卡片文字已落进 SHOP_NAME_Y(2026-12-11 那局 1-6 第 46 步),
+    set_shop 展开时也要等画面静止才返回,避免把半开的面板交给感知层。"""
+    sliding = Image.new("RGB", (64, 64), (10, 10, 10))
+    sliding2 = Image.new("RGB", (64, 64), (90, 90, 90))
+    settled = Image.new("RGB", (64, 64), (200, 200, 200))
+    open_with_cards = OPEN_BOXES + [TextBox("椒丘", 0.255, 0.28, 0.05, 0.02, 0.9),
+                                    TextBox("3", 0.295, 0.28, 0.02, 0.02, 0.9)]
+
+    class AnimatedOpenDevice(ToggleShopDevice):
+        def __init__(self):
+            super().__init__(shop_open=False)
+            self.frames = [sliding, sliding2, settled, settled]
+            self.idx = 0
+
+        def grab(self) -> Frame:
+            im = self.frames[min(self.idx, len(self.frames) - 1)]
+            self.idx += 1
+            return Frame(image=im, timestamp=0)
+
+        def ocr(self, img, region=None):
+            return open_with_cards if self.shop_open else CLOSED_BOXES
+
+    dev = AnimatedOpenDevice()
+    ex = PrepareExecutor(dev, dev.ocr, raw=lambda a, b: "", sleep=lambda s: None)
+    ex.set_shop(prep.PrepareResult(), CLOSED_BOXES, True)
+    assert ex.shop and dev.shop_open
+    # 不会在动画中途的 sliding / sliding2 上返回,直到连续两帧 settled 才停下
+    assert ex.frame is not None and ex.frame.image.getpixel((0, 0)) == (200, 200, 200) and dev.idx == 4
+
+
 def test_cache_items_no_shrink_preserves_slot3_on_transient_grab(tmp_path, monkeypatch):
     """主动开商店前的单帧抓图如果恰好被开始展开的商店挡住第 3 格，不裁掉已有缓存的第 3 格。"""
     wrench = Consumable(1, 350101, "拆装扳手", 3, 0.961, 0.152, 0.86)

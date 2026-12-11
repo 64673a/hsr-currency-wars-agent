@@ -369,17 +369,17 @@ class PrepareExecutor:
         points = (SHOP_BUTTON,) if want_open else (SHOP_BUTTON, BOARD_BLANK)
         for point in points:
             self._click(out, *point)
-            last, prev, closed = None, None, 0
+            last, prev, closed, opened = None, None, 0, 0
             for i in range(SHOP_TRIES):
                 self.sleep(POLL)
                 boxes = self._glance()
                 image, prev = prev, self.frame.image
                 state = shop_state(boxes)
                 if state is None:
-                    closed = 0
+                    closed = opened = 0
                     continue                     # 一时看不出开合(动画中),再看一眼
                 if state is not want_open:
-                    closed = 0
+                    closed = opened = 0
                     if i >= 4:
                         break                    # 点出了反效果(比如收起时点到了商店),别在同一个点上反复等
                     continue                     # 刚点完画面还没动,前几眼看到的还是原样
@@ -393,9 +393,11 @@ class PrepareExecutor:
                         return boxes
                     continue
                 cards = read_shop(boxes)
-                # 展开要等卡片读稳:连续两眼一样;五格全空(买空了或卡片还没滑进来)时还要画面静止
-                if cards == last and (any(n for _, n, _ in cards)
-                                      or image is not None and frame_diff(image, prev) < STILL):
+                opened = opened + 1 if cards == last else 1
+                still = image is not None and frame_diff(image, prev) < STILL
+                # 展开要等卡片读稳且面板滑完(2026-12-11 那局 1-6 第 46 步:滑入中途文字已进 SHOP_NAME_Y,
+                # 只比名字一样会截到半开面板挡住血量和前排);有局部光效卡住静止时最多等 4 眼
+                if cards == last and (still or (any(n for _, n, _ in cards) and opened >= 4)):
                     self.shop = True
                     return boxes
                 last = cards
