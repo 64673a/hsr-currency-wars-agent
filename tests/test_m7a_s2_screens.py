@@ -139,7 +139,8 @@ def test_ready_button_variants_and_paired_strategy(tmp_path):
 
 
 def test_peppy_recognized_by_avatar():
-    """2026-11-16 那局拿到「可爱的佩佩」后的后台最右格(对局记录缩略图放大,M7A 的头像模板 0.95 分)。"""
+    """2026-11-16 那局拿到「可爱的佩佩」后的后台最右格(对局记录缩略图放大,M7A 的头像模板 0.95 分);
+    商店展开时后台卡片缩小,2026-12-11 那局未缩放模板仅 0.45 分,按比例缩放后 0.92 分。"""
     from pathlib import Path
 
     import cv2
@@ -150,6 +151,10 @@ def test_peppy_recognized_by_avatar():
     crop = cv2.imread(str(Path(__file__).parent / "fixtures" / "board" / "peppy-back.png"))
     assert is_peppy(crop, 120, 100)
     assert not is_peppy(np.full_like(crop, 70), 120, 100)
+    shop_crop = cv2.imread(str(Path(__file__).parent / "fixtures" / "board" / "peppy-back-shop.png"))
+    assert not is_peppy(shop_crop, 120, 100, shop_open=False)
+    assert is_peppy(shop_crop, 120, 100, shop_open=True)
+    assert not is_peppy(np.full_like(shop_crop, 70), 120, 100, shop_open=True)
 
 
 def test_supply_four_card_layout_and_pick_count(monkeypatch):

@@ -105,6 +105,16 @@ def match(img: np.ndarray, name: str, box: tuple[int, int, int, int]) -> float:
 
 PEPPY = "佩佩"
 FIXED_UNITS = frozenset((PEPPY, "杨叔"))
+# 商店展开时后台卡片尺寸从 (0.066, 0.120) 缩到 (0.054, 0.094),佩佩模板需按比例缩放(2026-12-11 实机:不缩放得分 0.45,缩放后 0.92)
+PEPPY_SHOP_SCALE = (0.054 / 0.066, 0.094 / 0.120)
+
+
+@lru_cache(maxsize=2)
+def _peppy_template(shop_open: bool) -> np.ndarray | None:
+    t = template("s2_peppy")
+    if t is None or not shop_open:
+        return t
+    return cv2.resize(t, None, fx=PEPPY_SHOP_SCALE[0], fy=PEPPY_SHOP_SCALE[1], interpolation=cv2.INTER_AREA)
 
 
 @lru_cache(maxsize=1)
@@ -124,10 +134,18 @@ def fixed_companion(card: np.ndarray) -> tuple[str | None, float]:
     return None, 0.0
 
 
-def is_peppy(img: np.ndarray, x: int, y: int) -> bool:
+def is_peppy(img: np.ndarray, x: int, y: int, *, shop_open: bool = False) -> bool:
     """后台格子 (x, y)(1920x1080 像素)站的是不是佩佩:占后台格和上场人数,不能拖动、不能出售。
-    照 M7A v2026.11.18 对每个后台格子匹配头像(之前有误拖佩佩的 bug),不假设它只站在最右边。"""
-    return match(img, "s2_peppy", (x - 52, y - 54, x + 52, y + 39)) >= 0.85
+    照 M7A v2026.11.18 对每个后台格子匹配头像(之前有误拖佩佩的 bug),不假设它只站在最右边。
+    shop_open 时按后台格子缩小比例缩放模板再匹配。"""
+    t = _peppy_template(shop_open)
+    if t is None:
+        return False
+    x0, y0, x1, y1 = (x - 48, y - 48, x + 48, y + 38) if shop_open else (x - 52, y - 54, x + 52, y + 39)
+    area = img[max(0, y0):y1, max(0, x0):x1]
+    if area.shape[0] < t.shape[0] or area.shape[1] < t.shape[1]:
+        return False
+    return float(cv2.matchTemplate(area, t, cv2.TM_CCOEFF_NORMED).max()) >= 0.85
 
 
 def bench_marks(img: np.ndarray, x: int, y: int) -> str:

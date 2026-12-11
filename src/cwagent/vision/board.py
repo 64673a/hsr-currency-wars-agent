@@ -379,7 +379,7 @@ class Portraits:
             if not _filled(card) or s.mark == "乱流格":     # 空的乱流格上只有一个标记,不是角色
                 out.append(s)
                 continue
-            if s.zone == "back" and is_peppy(img, round(s.x * 1920), round(s.y * 1080)):
+            if s.zone == "back" and is_peppy(img, round(s.x * 1920), round(s.y * 1080), shop_open=shop_open):
                 s.name, s.score, s.mark = PEPPY, 1.0, "固定,不能拖动或出售"
                 out.append(s)
                 continue
