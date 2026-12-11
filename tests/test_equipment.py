@@ -640,3 +640,70 @@ def test_ledger_hack_mod_outside_three_slots():
     assert ledger.equipped["银狼LV.999"] == ["骇客改件", "折叠小刀", "斩首行动", "武器大师"]
     ledger.equip("银狼LV.999", "杀红眼")
     assert ledger.equipped["银狼LV.999"] == ["骇客改件", "斩首行动", "武器大师", "杀红眼"]
+
+
+# ---------------------------------------------------------------- 星核猎手剧本装备名单
+def script_panel_image() -> Image.Image:
+    """星核猎手羁绊详情顶部 3 个剧本装备图标的实机截取(2026-12-11 2-2,像素 240~500、215~305)。"""
+    img = Image.new("RGB", (1920, 1080), (20, 20, 30))
+    img.paste(Image.open(REAL / "script-panel.png").convert("RGB"), (240, 215))
+    return img
+
+
+def test_script_panel_icons():
+    """详情里只有图标没有名字:用装备模板认(点开第 1 个图标弹出的装备卡写着虫洞掘进钻头,和模板一致)。"""
+    r = EquipmentReader(REAL / "templates", REAL_NAMES, REAL_CATEGORIES)
+    assert r.read_script_panel(script_panel_image()) == ["虫洞掘进钻头", "武器大师", "斩首行动"]
+
+
+def test_script_items_marked_by_name():
+    """与揭示装备同名的都是剧本装备(羁绊备注);自己合成的同名装备角标是黄色、和发放的淡紫角标不同,
+    所以按名单标。阿哈装备不算。"""
+    r = EquipmentReader(REAL / "templates", REAL_NAMES, REAL_CATEGORIES)
+    r.script_names = {"杀红眼", "轮滑鞋"}
+    items = r.read(real_bar("bar-aha-skates.png"))
+    assert [(i.name, i.scripted, i.aha) for i in items] == [
+        ("生命之花", False, False), ("轮滑鞋", False, True), ("流星飞翼", False, False), ("杀红眼", True, False),
+        ("骇客改件", False, False)]
+
+
+def test_runner_reads_script_list_from_hunter_detail(tmp_path, monkeypatch):
+    """星核猎手出现在左侧羁绊里:程序点开羁绊详情读 3 件剧本装备、点空白关掉,名单记进整局事实,只读一次。"""
+    from cwagent.capture import Frame
+    from cwagent.orchestrator import loop
+    from cwagent.orchestrator.loop import Runner, Trace
+    from cwagent.vision.annotate import BOND_ICON_X
+    from cwagent.vision.boxes import CLOSE_POINT
+
+    prep = [TextBox("备战阶段", 0.149, 0.065, 0.05, 0.03, 0.95), TextBox("星核猎手", 0.079, 0.386, 0.05, 0.03, 0.95),
+            TextBox("2/3/5/7", 0.080, 0.418, 0.04, 0.03, 0.95)]
+    detail = prep + [TextBox("星核猎手", 0.199, 0.146, 0.05, 0.03, 0.95),
+                     TextBox("剧本装备，并随羁绊等级解锁并发放。", 0.24, 0.336, 0.2, 0.03, 0.95)]
+
+    class Device:
+        def __init__(self):
+            self.clicks, self.open = [], False
+
+        def click(self, x, y):
+            self.clicks.append((round(x, 3), round(y, 3)))
+            self.open = (x, y) != CLOSE_POINT
+
+        def grab(self):
+            return Frame(image=script_panel_image() if self.open else Image.new("RGB", (1920, 1080)), timestamp=0.0)
+
+    class Brain:
+        system = ""
+
+    monkeypatch.setattr(loop.time, "sleep", lambda _: None)
+    device = Device()
+    r = Runner(device, Brain(), Trace(tmp_path / "run"), ocr=lambda _image: detail if device.open else prep,
+               log=lambda _: None)
+    r.equipment_reader = EquipmentReader(REAL / "templates", REAL_NAMES, REAL_CATEGORIES)
+    r.ready_prepare = lambda **_: (device.grab(), prep)
+    assert r._read_scripts(1, prep) is not None
+    assert device.clicks == [(BOND_ICON_X, round(0.386 + 0.016, 3)), CLOSE_POINT]
+    assert r.equipment_reader.script_names == {"虫洞掘进钻头", "武器大师", "斩首行动"}
+    assert any(f.startswith("星核猎手本局揭示的剧本装备:虫洞掘进钻头、武器大师、斩首行动") for f in r.ledger.facts)
+    assert r._read_scripts(2, prep) is None and len(device.clicks) == 2       # 读到了就不再点
+    r.equipment_reader.script_names, r._script_tries = set(), 0
+    assert r._read_scripts(3, [prep[0]]) is None and len(device.clicks) == 2   # 列表里没有星核猎手:不点

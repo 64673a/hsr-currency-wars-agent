@@ -47,6 +47,15 @@ AHA_PANEL = {False: (0.17, 0.25, 0.31, 0.305), True: (0.235, 0.348, 0.36, 0.393)
 AHA_RED = 0.15
 
 
+def bond_icon(boxes: list[TextBox], name: str) -> tuple[float, float] | None:
+    """左侧羁绊列表里名为 name 的羁绊图标位置(点它打开羁绊详情);列表里没有返回 None。"""
+    bx, by, bw, bh = BOND_AREA
+    for b in boxes:
+        if b.text == name and bx <= b.x <= bx + bw and by <= b.y <= by + bh:
+            return BOND_ICON_X, b.y + 0.016
+    return None
+
+
 def clickable(text: str) -> bool:
     """能点的东西多半是短词(按钮、选项名);长句和带句中标点的是说明文字。"""
     return len(text) <= 12 and not SENTENCE.search(text)

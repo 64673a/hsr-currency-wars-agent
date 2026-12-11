@@ -45,7 +45,7 @@ from ..vision.supply import describe as describe_supply
 from ..vision.supply import read_supply
 from ..vision.supply import required as supply_required
 from ..vision.shop import format_shop, free_refreshes, read_prices, read_shop, reread_names, shop_state, trial_slots, two_star
-from ..vision.annotate import annotate, legend, save_image
+from ..vision.annotate import annotate, bond_icon, legend, save_image
 from ..llm.base import ImageInput
 from . import difficulty as difficulty_select
 from .entry import EntryNavigator
@@ -61,9 +61,10 @@ from .macros import (
     read_hp_detail,
     survey_plane,
 )
-from ..vision.boxes import item_slots
+from ..vision.boxes import CLOSE_POINT, item_slots
 from ..vision.equipment import (
     HACK_MOD,
+    SCRIPT_PANEL_TITLE,
     cancel_point,
     family,
     find_compose_confirm,
@@ -369,6 +370,7 @@ class Runner:
         self.prepare.guide_roles = lambda: (self._guide.final_names if self._guide is not None else set())
         self.prepare.garden_tiers = lambda names: self._role_facts().tiers(GARDEN, names)
         self._chimeras: dict[str, tuple[str, str]] = {}        # 这局读过详情的奇美拉:名字 →(效果, 连携效果)
+        self._script_tries = 0                                 # 读星核猎手剧本装备名单试过几次(整局最多 2 次)
         self.guides = guides
         self._guide: Guide | None = None                       # 模型挂上的攻略(guide 字段)
         self._assigned = guide                                 # 用户开局指定的攻略:一直挂着,模型换不了
@@ -1148,6 +1150,46 @@ class Runner:
         frame = self.device.grab()
         return frame, self.ocr(frame.image)
 
+    def _read_scripts(self, n: int, boxes: list[TextBox]) -> tuple | None:
+        """星核猎手第一次出现在左侧羁绊列表时,点开羁绊详情读本局揭示的 3 件剧本装备(详情里只有图标,用装备模板认),
+        关掉详情,名单记进整局事实。羁绊备注写着与它们同名的装备都是剧本装备,自己合成的同名装备角标是黄色、
+        和发放的淡紫角标不同,所以装备栏按名单标(EquipmentReader.script_names)。整局最多试 2 次。
+        动过画面返回最新的(画面, 文字),没动返回 None。"""
+        reader = self.equipment_reader
+        if reader is None or reader.script_names or self._script_tries >= 2 or bond_icon(boxes, "星核猎手") is None:
+            return None
+        self._script_tries += 1
+        ready = self.ready_prepare()                 # 收起商店、画面静止:商店展开时详情会被盖住
+        if ready is None:
+            return None
+        icon = bond_icon(ready[1], "星核猎手")
+        if icon is None:
+            return ready
+        self.device.click(*icon)
+        names: list[str | None] = []
+        for _ in range(10):
+            time.sleep(0.2)
+            frame = self.device.grab()
+            seen = self.ocr(frame.image)
+            if find(seen, "^星核猎手$", region=SCRIPT_PANEL_TITLE) is not None and has(seen, "剧本装备"):
+                time.sleep(0.3)                          # 图标有淡入
+                names = reader.read_script_panel(self.device.grab().image)
+                break
+        self.device.click(*CLOSE_POINT)
+        time.sleep(0.6)
+        known = list(dict.fromkeys(x for x in names if x))
+        if known:
+            reader.script_names = set(known)
+            missing = sum(1 for x in names if not x)
+            self.ledger.add_fact(f"星核猎手本局揭示的剧本装备:{'、'.join(known)}"
+                                 + (f"(还有 {missing} 件图标没认出)" if missing else "")
+                                 + ";与它们同名的装备都是剧本装备(包括自己合成的),装备栏里标「星核猎手剧本装备」")
+            self.log(f"[{n}] 星核猎手剧本装备:{'、'.join(x or '认不出' for x in names)}")
+        else:
+            self.log(f"[{n}] 星核猎手详情没打开或图标都没认出")
+        frame = self.device.grab()
+        return frame, self.ocr(frame.image)
+
     def _read_chimeras(self, n: int, boxes: list[TextBox]) -> tuple | None:
         """奇兽花园弹窗:没读过的角色专属奇美拉,逐个点「详情」读效果和连携效果,再关掉面板,交给模型时一起列出。
         原来模型要自己一张张点详情(2026-11-30 那局 1-1 为此问了 4 轮,还点错一次标号)。
@@ -1813,6 +1855,9 @@ class Runner:
             if fresh is not None:
                 frame, boxes = fresh
             fresh = self._identify_unknown(n, frame, boxes)
+            if fresh is not None:
+                frame, boxes = fresh
+            fresh = self._read_scripts(n, boxes)
             if fresh is not None:
                 frame, boxes = fresh
             # 固定流程做完了(或这轮没有固定流程),再把角色商店打开给模型看。

@@ -66,6 +66,10 @@ AHA_BADGE = CONFIRM.with_name("aha-badge.png")
 HACK_BADGE = CONFIRM.with_name("hack-badge.png")
 HACK_MOD = "骇客改件"
 PRIVILEGE = "·特权"
+# 星核猎手羁绊详情(点左侧羁绊图标打开)顶部的 3 个图标就是本局揭示的剧本装备,只有图标没有名字(2026-12-11 实机,
+# 约 72x72;点图标弹出的装备卡上名字和模板认出的一致)
+SCRIPT_PANEL_TITLE = (0.15, 0.11, 0.12, 0.06)   # 详情标题「星核猎手」所在区域(x, y, 宽, 高)
+SCRIPT_PANEL_ICONS = ((281, 259), (367, 259), (453, 259))
 # 各类别可能带的变种:简易装备不会变特权(维护者 2026-12-11),剧本装备都是进阶装备;阿哈装备是从商店买的简易装备,
 # 在阿哈身上合成后、被阿哈·拆装扳手取下时是进阶装备。认不出图标(或没有类别数据)时只认剧本和阿哈
 VARIANTS = {"进阶装备": frozenset({"privileged", "scripted", "aha"}), "简易装备": frozenset({"aha"})}
@@ -149,6 +153,9 @@ class EquipmentReader:
                 t = (t[:, :, :3] * a + np.array([30, 24, 28]) * (1 - a)).astype(np.uint8)
             self.templates[p.stem] = [cv2.resize(t, (s, s), interpolation=cv2.INTER_AREA) for s in SIZES]
         self.masks = {s: _badge_mask(s) for s in SIZES}
+        # 本局星核猎手揭示的剧本装备名(去掉「·特权」):与它们同名的装备都是剧本装备(羁绊备注原文),
+        # 自己合成的同名装备角标是黄色、和发放的淡紫角标不同,所以按名字标,不只靠角标
+        self.script_names: set[str] = set()
 
     def identify(self, cell: np.ndarray) -> tuple[str | None, float, tuple | None]:
         """返回(装备 id, 分数, 匹配位置)。特权版和普通版的官方图标完全一样,按「家族」(去掉「·特权」)比,
@@ -293,12 +300,24 @@ class EquipmentReader:
                 continue
             key, score, _ = self.identify(cell)
             privileged, scripted, aha = self.variants(cell, self.categories.get(key, "") if key else "")
+            if key is not None and not aha and family(self.names[key]) in self.script_names:
+                scripted = True
             if key is None:
                 items.append(Item(index, x, y, None, None, score=score, scripted=scripted, aha=aha))
                 continue
             items.append(Item(index, x, y, key, self.names[key], self.categories.get(key, ""), score,
                               privileged=privileged, scripted=scripted, aha=aha))
         return items
+
+
+    def read_script_panel(self, image: Image.Image) -> list[str | None]:
+        """星核猎手羁绊详情顶部的 3 件剧本装备(名字去掉「·特权」;认不出的为 None)。"""
+        img = _bgr(image)
+        out: list[str | None] = []
+        for cx, cy in SCRIPT_PANEL_ICONS:
+            key, _, _ = self.identify(img[cy - 36:cy + 36, cx - 36:cx + 36])
+            out.append(family(self.names[key]) if key else None)
+        return out
 
 
 def corner_color(cell: np.ndarray) -> tuple[int, int, int]:
