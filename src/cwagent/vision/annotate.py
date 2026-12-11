@@ -16,6 +16,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 from ..llm.base import ImageInput
+from .aha import AHA_PANEL_OPEN, aha_panel
 from .equipment import cell_center, privilege_confirm, privilege_options
 from .files import imread
 from .items import SHOP_VISIBLE_SLOTS
@@ -41,10 +42,9 @@ PREP_BUTTONS = {"出战": 0, "选择主角": 0, "开启": 1, "商店": 2, "收�
 CELL = (35 / 1920, 35 / 1080)     # 装备栏、道具栏格子的半宽、半高(1920x1080 下 70x70)
 BOND_AREA = (0.0, 0.15, 0.14, 0.65)   # 左侧羁绊列表
 BOND_ICON_X, BOND_ICON_W = 0.04, 0.036   # 羁绊图标的中心 x 和宽;图标在名字和档位两行中间
-# 阿哈面板(欢愉召唤阿哈后出现在棋盘左上方的深红横条,阿哈装备拖到这里):随商店开合移动。
-# 2026-11-19 那局 126 张备战截图:有面板时这块区域红色占 0.26~0.5,没有时 0~0.03
-AHA_PANEL = {False: (0.17, 0.25, 0.31, 0.305), True: (0.235, 0.348, 0.36, 0.393)}
-AHA_RED = 0.15
+# 阿哈面板只有一块面板时的位置(商店收起 / 展开),给 prepare 把模型按展开态给的拖拽终点换算到收起态用;
+# 认面板用 vision.aha.aha_panel(收起时在整个面板合集里找)
+AHA_PANEL = {False: (0.17, 0.25, 0.31, 0.305), True: AHA_PANEL_OPEN}
 
 
 def bond_icon(boxes: list[TextBox], name: str) -> tuple[float, float] | None:
@@ -59,22 +59,6 @@ def bond_icon(boxes: list[TextBox], name: str) -> tuple[float, float] | None:
 def clickable(text: str) -> bool:
     """能点的东西多半是短词(按钮、选项名);长句和带句中标点的是说明文字。"""
     return len(text) <= 12 and not SENTENCE.search(text)
-
-
-def aha_panel(image: Image.Image, shop_open: bool) -> tuple[float, float, float, float] | None:
-    """阿哈面板的中心和宽高(归一化),没有面板返回 None。"""
-    import numpy as np
-
-    x0, y0, x1, y1 = AHA_PANEL[bool(shop_open)]
-    rgb = np.asarray(image.convert("RGB")).astype(int)
-    h, w = rgb.shape[:2]
-    area = rgb[int(y0 * h):int(y1 * h), int(x0 * w):int(x1 * w)]
-    if area.size == 0:
-        return None
-    r, g, b = area[..., 0], area[..., 1], area[..., 2]
-    if float(((r > 110) & (r > g + 45) & (r > b + 25)).mean()) < AHA_RED:
-        return None
-    return (x0 + x1) / 2, (y0 + y1) / 2, x1 - x0, y1 - y0
 
 
 def crosses(image: Image.Image) -> list[tuple[float, float]]:
@@ -132,7 +116,7 @@ def annotate(image: Image.Image, boxes: list[TextBox], *, screen: str, shop_open
         panel = aha_panel(image, shop_open)
         if panel is not None:
             x, y, w, h = panel
-            add(x, y, "阿哈面板(阿哈装备拖到这里)", w, h, "right")
+            add(x, y, "阿哈面板", w, h, "right")
         bx, by, bw, bh = BOND_AREA
         for b in sorted(boxes, key=lambda b: b.y):   # 左侧羁绊:落点是图标,点开看羁绊说明(巡海游侠在这里任命)
             if (bx <= b.x <= bx + bw and by <= b.y <= by + bh and len(re.findall(r"[\u4e00-\u9fff]", b.text)) >= 2

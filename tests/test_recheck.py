@@ -130,6 +130,6 @@ def test_prepare_marks_bonds_and_aha_panel_not_slots():
     boxes = [TextBox("幻月游戏·唱名", 0.092, 0.230, 0.07, 0.03, 0.95), TextBox("3/5/7/10", 0.083, 0.261, 0.05, 0.03, 0.95),
              TextBox("出战", 0.947, 0.694, 0.03, 0.03, 0.95), TextBox("商店", 0.845, 0.909, 0.03, 0.03, 0.95)]
     _, marks = annotate(img, boxes, screen="prepare", shop_open=False)
-    assert [m.label for m in marks] == ["阿哈面板(阿哈装备拖到这里)", "羁绊 幻月游戏·唱名", "出战", "商店"]
+    assert [m.label for m in marks] == ["阿哈面板", "羁绊 幻月游戏·唱名", "出战", "商店"]
     _, marks = annotate(img, boxes, screen="prepare", shop_open=True)   # 商店开着时面板在别处,这里没有
-    assert "阿哈面板(阿哈装备拖到这里)" not in [m.label for m in marks]
+    assert "阿哈面板" not in [m.label for m in marks]

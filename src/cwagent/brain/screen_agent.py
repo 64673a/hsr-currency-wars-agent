@@ -64,7 +64,7 @@ class Action(BaseModel):
     seconds: float | None = Field(default=None, ge=0, le=60)
     notches: int | None = Field(default=None, ge=-30, le=30)  # scroll:正数向上,负数向下
     slot: int | None = Field(default=None, ge=1, le=5)        # buy:商店第几格,从左到右 1~5
-    zone: str | None = Field(default=None, pattern="^(front|back|bench)$")
+    zone: str | None = Field(default=None, pattern="^(front|back|bench|aha)$")   # aha 只用于 equip:交给阿哈
     index: int | None = Field(default=None, ge=1, le=9)       # 格子编号,从左到右从 1 开始
     to_zone: str | None = Field(default=None, pattern="^(front|back|bench)$")
     to_index: int | None = Field(default=None, ge=1, le=9)
@@ -85,7 +85,8 @@ class Action(BaseModel):
                 "buy": ["slot"], "sell": ["zone", "index"], "move": ["zone", "index", "to_zone", "to_index"],
                 # compose / equip 的装备可以写编号(item、onto),也可以在 text 里写名字:compose 写成品名,equip 写装备名
                 "compose": [] if self.text else ["item", "onto"],
-                "equip": ["zone", "index"] if self.text else ["item", "zone", "index"], "open": ["zone", "index"],
+                "equip": ["zone"] + ([] if self.zone == "aha" else ["index"]) + ([] if self.text else ["item"]),
+                "open": ["zone", "index"],
                 "take": ["zone", "index", "text"]}
         missing = [f for f in need.get(self.type, []) if getattr(self, f) in (None, "") or getattr(self, f) == []]
         if self.type in ("compose", "equip") and missing and "item" in missing:
@@ -94,6 +95,8 @@ class Action(BaseModel):
             missing.append("targets(或 stop_min_cost)")
         if missing:
             raise ValueError(f"{self.type} 操作缺少 {', '.join(missing)}")
+        if self.zone == "aha" and self.type != "equip":
+            raise ValueError("zone 填 aha 只用于 equip(把阿哈装备交给阿哈)")
         if self.region is not None:
             x, y, w, h = self.region
             if min(x, y) < 0 or min(w, h) <= 0 or x + w > 1 or y + h > 1:
@@ -128,6 +131,8 @@ class ActInput(BaseModel):
 
 
 _SLOT = {"type": "string", "enum": list(ZONES)}
+_EQUIP_SLOT = {"type": "string", "enum": [*ZONES, "aha"],
+               "description": "front 前台 / back 后台 / bench 备战席;equip 把阿哈装备交给阿哈时填 aha(不用 index)"}
 ACT_TOOL = ToolSpec(
     name="act",
     description="提交局势判断和要按顺序执行的操作。可以附上其他可行做法。",
@@ -150,7 +155,7 @@ ACT_TOOL = ToolSpec(
                         "mark": {"type": "integer", "minimum": 1, "maximum": 100},
                         "region": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4},
                         "mode": {"type": "string", "enum": ["hover", "click"]},
-                        "slot": {"type": "integer"}, "zone": _SLOT, "index": {"type": "integer"},
+                        "slot": {"type": "integer"}, "zone": _EQUIP_SLOT, "index": {"type": "integer"},
                         "to_zone": _SLOT, "to_index": {"type": "integer"}, "times": {"type": "integer"},
                         "item": {"type": "integer"}, "onto": {"type": "integer"},
                         "text": {"type": "string",
@@ -655,6 +660,8 @@ def _f(v: float | None) -> str:
 
 
 def slot_text(zone: str | None, index: int | None) -> str:
+    if zone == "aha":
+        return "阿哈"
     return f"{ZONE_NAMES.get(zone or '', zone)}{index}号"
 
 

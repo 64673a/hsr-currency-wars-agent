@@ -126,7 +126,7 @@ class Dev:
 def test_executor_compose_then_equip(monkeypatch):
     bag = Bag(["轮滑鞋", "轮滑鞋", "红钻"])
     dev = Dev(bag)
-    monkeypatch.setattr(prep, "find_compose_confirm", lambda image: (0.948, 0.301) if bag.confirm else None)
+    monkeypatch.setattr(prep, "find_compose_confirm", lambda image, *_: (0.948, 0.301) if bag.confirm else None)
     ex = PrepareExecutor(dev, lambda image: [], raw=lambda a, b: "", sleep=lambda s: None, equipment=bag)
     from cwagent.vision.board import Slot
 
@@ -157,7 +157,7 @@ def test_equip_onto_simple_item_confirms_the_merge(monkeypatch):
         pending["merge"] = False
 
     dev.drag, dev.click = drag, click
-    monkeypatch.setattr(prep, "find_compose_confirm", lambda image: (0.948, 0.301) if pending["merge"] else None)
+    monkeypatch.setattr(prep, "find_compose_confirm", lambda image, *_: (0.948, 0.301) if pending["merge"] else None)
     ex = PrepareExecutor(dev, lambda image: [], raw=lambda a, b: "", sleep=lambda s: None, equipment=bag)
     from cwagent.vision.board import Slot
 
@@ -175,7 +175,7 @@ def test_shift_indices():
 
 
 def executor(monkeypatch, bag, dev, book=None):
-    monkeypatch.setattr(prep, "find_compose_confirm", lambda image: (0.948, 0.301) if bag.confirm else None)
+    monkeypatch.setattr(prep, "find_compose_confirm", lambda image, *_: (0.948, 0.301) if bag.confirm else None)
     ex = PrepareExecutor(dev, lambda image: [], raw=lambda a, b: "", sleep=lambda s: None, equipment=bag)
     ex.book = book
     return ex
@@ -391,7 +391,7 @@ def test_compose_confirm_retry_then_cancel(monkeypatch):
                 self.bag.confirm = None
 
     dev = Stuck(bag)
-    monkeypatch.setattr(prep, "find_compose_confirm", lambda image: (0.948, 0.301) if bag.confirm else None)
+    monkeypatch.setattr(prep, "find_compose_confirm", lambda image, *_: (0.948, 0.301) if bag.confirm else None)
     ex = PrepareExecutor(dev, lambda image: [], raw=lambda a, b: "", sleep=lambda s: None, equipment=bag)
     out = ex.run([Action(type="compose", item=2, onto=1), Action(type="ready")], [], None)
     clicks = [a for a in dev.actions if a[0] == "click"]

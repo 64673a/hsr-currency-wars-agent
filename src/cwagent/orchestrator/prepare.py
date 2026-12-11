@@ -16,11 +16,13 @@ from dataclasses import dataclass, field
 from ..brain.screen_agent import ROLL_MAX, ROLL_REFRESHES, Action, action_text, slot_text
 from .. import paths
 from ..device import UserInterrupt
+from ..vision import aha as aha_view
 from ..vision.annotate import AHA_PANEL
 from ..vision.board import SHOP_X, Slot, occupied_slots, slot_changed, slots
 from ..vision.cards import FIXED_UNITS
 from ..vision.boxes import CLOSE_POINT, read_panel
 from ..vision.equipment import (
+    CONFIRM_AREA,
     PRIVILEGE,
     EquipmentReader,
     Item,
@@ -33,7 +35,7 @@ from ..vision.equipment import (
 from ..vision.hud import read_gold, read_level
 from ..vision.motion import frame_diff
 from ..vision.ocr import Ocr, TextBox, find
-from ..vision.shop import format_shop, read_prices, read_shop, reread_names, shop_state, two_star
+from ..vision.shop import aha_card, format_shop, read_prices, read_shop, reread_names, shop_state, two_star
 from .screens import SCREEN_NAMES, classify
 
 SHOP_BUTTON = (0.845, 0.909)      # 右下「商店」/「收起」(同一个位置,1920x1080 实测)
@@ -195,6 +197,8 @@ class PrepareExecutor:
         self.book = None          # EquipmentBook(Runner 给):按成品名找材料、合成后认不出时按配方推断成品
         # 合成出来但图标认不出的装备,按配方推断的名字(装备栏里认不出的格子按顺序对上;件数对不上就不用)
         self.unknown_names: list[str] = []
+        self.aha: aha_view.AhaCard | None = None   # 阿哈详情卡(装备格):整局读一次,交给阿哈合成后按确认框更新
+        self.aha_stale = False    # 阿哈的装备可能被别的东西改了(道具拖到阿哈面板上、选了投资策略):Runner 下一步重读
         # 场上的角色名 → 奇兽花园已经凑到的各档(Runner 按知识库给);这局已经凑到过的档不会再弹免费招聘
         self.garden_tiers: Callable[[list[str]], set[int]] | None = None
         self.garden_seen: set[int] = set()
@@ -498,6 +502,10 @@ class PrepareExecutor:
 
     # ---------------------------------------------------------------- D 牌
 
+    def _gear(self) -> set[str]:
+        """知识库里的装备名(商店里出现的装备卡都是阿哈装备)。"""
+        return set(self.book.by_name) if self.book is not None else set()
+
     def _gold(self) -> int | None:
         try:
             return read_gold(self.frame.image, self.ocr) if self.frame is not None else None
@@ -507,8 +515,8 @@ class PrepareExecutor:
     def _shop_cards(self, boxes: list[TextBox]) -> list[tuple[int, str | None, int | None]]:
         """商店五张卡(名字、价格):名字认不出时重读,价格漏检时按金币图标补读,和交给模型的商店一样。"""
         cards = read_shop(boxes)
-        known = ({_dots(n) for n in self.roster()} | {"开拓者"}) if self.roster else set()
-        if self.frame is not None and known and any(n and _dots(n) not in known for _, n, _ in cards):
+        known = ({_dots(n) for n in self.roster()} | {"开拓者"} | self._gear()) if self.roster else set()
+        if self.frame is not None and known and any(n and _dots(n) not in known and not aha_card(n) for _, n, _ in cards):
             cards = reread_names(self.frame.image, cards, self.ocr, known)
         if self.frame is not None and any(n and p is None for _, n, p in cards):
             prices = read_prices(self.frame.image, self.ocr)
@@ -641,8 +649,10 @@ class PrepareExecutor:
             # 刷中智能刹车只在刷新后的新商店触发(当前商店模型已看过,避免不买再续 roll 死循环)
             if refreshed:
                 # 买走的都是目标,刹车本来就跳过目标,直接用这一轮开头读到的商店,不再重读一遍
-                hits = self._roll_brakes(cards, norm_targets=norm_targets, have=have, norm_costs=norm_costs,
-                                         guide_missing=guide_missing, min_cost=min_cost)
+                gear = self._gear()          # 阿哈装备、阿哈小道具的价格不是费用,不按费用停
+                hits = self._roll_brakes([c for c in cards if not aha_card(c[1], gear)], norm_targets=norm_targets,
+                                         have=have, norm_costs=norm_costs, guide_missing=guide_missing,
+                                         min_cost=min_cost)
                 if hits:
                     reason = "刷出值得看的卡(" + "、".join(hits) + "),停下来给你看"
                     break
@@ -787,6 +797,17 @@ class PrepareExecutor:
                     if name is None:
                         out.results.append(f"{text}:这一格没认出角色(可能已经买走了)")
                         failed = True
+                        continue
+                    kind = aha_card(name, self._gear())
+                    if kind == "阿哈装备":     # 进装备栏(按类别插进去,后面的编号顺移),不占备战席
+                        out.results.append(f"{text}({name}):阿哈装备进了装备栏,交给阿哈用 equip 的 zone 写 aha")
+                        continue
+                    if kind:                   # 阿哈小道具(阿哈·简易武装箱等)放在备战席,不是角色
+                        if occupied is not None:
+                            free = [i for i in range(9) if ("bench", i) not in occupied]
+                            if free:
+                                occupied[("bench", free[0])] = f"{ITEM_PREFIX}({name})"
+                        out.results.append(f"{text}({name}):阿哈小道具,放在备战席,点「开启」看选项")
                         continue
                     costs = self.roster() if self.roster else {}
                     added = 3 if two_star(name, price, costs) else 1
@@ -1009,8 +1030,12 @@ class PrepareExecutor:
                         boxes = self.set_shop(out, boxes, False)   # 商店开着时点不到这些按钮
                     elif a.type == "drag":
                         boxes = self._close_shop(out, boxes)       # 拖道具/角色/阿哈装备前先关商店,露全道具栏和棋盘
+                        panel = aha_view.aha_panel(self._grab().image, self.shop)
                         if decision_shop and not self.shop:
-                            a = _remap_drag(a, self.counts)        # 模型看的是商店展开态坐标,收起后把棋盘与面板坐标换算过去
+                            # 模型看的是商店展开态坐标,收起后把棋盘与面板坐标换算过去;阿哈面板收起后的位置随面板块数变,按画面找
+                            a = _remap_drag(a, self.counts, panel)
+                        if panel is not None and None not in (a.x2, a.y2) and _inside(panel, a.x2, a.y2):
+                            self.aha_stale = True                  # 阿哈小道具(拆装扳手、冶金炉、特权赋予卡)改了阿哈的装备
                     out.results.append(self.raw(a, boxes))
                     if a.type != "wait":
                         boxes = self._look()
@@ -1124,14 +1149,14 @@ class PrepareExecutor:
             self.sleep(POLL)
         return items
 
-    def _confirm_compose(self, out: PrepareResult, ok, text: str) -> bool:
+    def _confirm_compose(self, out: PrepareResult, ok, text: str, area=CONFIRM_AREA) -> bool:
         """点合成确认框的 ✓。确认框有弹出动画,动画中点击会落空(2026-11-14 实机);点了还在就再点,
         最后取消,不能把它留在屏幕上。点不下去返回 False(结果里记下原因)。"""
         for _ in range(3):
             self.sleep(0.4)
-            ok = find_compose_confirm(self._grab().image) or ok
+            ok = find_compose_confirm(self._grab().image, area) or ok
             self._click(out, *ok)
-            _, gone = self._until(lambda _: find_compose_confirm(self.frame.image) is None, tries=8, read=False)
+            _, gone = self._until(lambda _: find_compose_confirm(self.frame.image, area) is None, tries=8, read=False)
             if gone:
                 return True
         self._click(out, *cancel_point(ok))
@@ -1146,7 +1171,7 @@ class PrepareExecutor:
         if self.equipment is None:
             out.results.append(f"{text}:没有装备识别(知识库还没同步)")
             return None, boxes
-        if a.type == "equip":
+        if a.type == "equip" and a.zone != "aha":
             src = (a.zone, a.index - 1)
             if occupied is not None and src not in occupied:
                 out.results.append(f"{text}:{slot_text(a.zone, a.index)}没有角色")
@@ -1190,6 +1215,17 @@ class PrepareExecutor:
                     out.results.append(f"{text}:装备栏没有第 {a.onto} 件")
                     out.observe = True
                     return None, boxes
+        if a.type == "compose" and (item.aha or target.aha):
+            out.results.append(f"{text}:阿哈装备不能在装备栏里合成,只能交给阿哈(equip 的 zone 写 aha),"
+                               f"拖到阿哈面板上和阿哈身上的装备合成;装备栏现在是 {format_items(before, coords=True)}")
+            out.observe = True
+            return None, boxes
+        if a.type == "equip" and a.zone == "aha":
+            return self._equip_aha(text, out, item, before, boxes)
+        if a.type == "equip" and item.aha:
+            out.results.append(f"{text}:{item.name or '这件'}是阿哈装备,只能交给阿哈(equip 的 zone 写 aha),不能给角色")
+            out.observe = True
+            return None, boxes
         if a.type == "compose":
             self.device.drag(item.x, item.y, target.x, target.y, duration=0.6)
             self._park()
@@ -1277,6 +1313,65 @@ class PrepareExecutor:
             self.bag_seen = [i.name for i in after]    # 后面的编号由 _shift 跟着顺移,和这一栏对得上
         return item.index, boxes
 
+    def _equip_aha(self, text: str, out: PrepareResult, item: Item, before: list[Item],
+                   boxes: list[TextBox] | None) -> tuple[int | None, list[TextBox] | None]:
+        """把阿哈装备拖到阿哈面板上:和阿哈标着「可合成」的那一格合成,弹出贴在面板旁的确认框,读出「A + B = C」再点 ✓。
+        商店已经收起(面板在面板合集里的位置随羁绊变,按颜色找)。合成后按确认框更新阿哈的装备格,拿不准时重新点开详情读。"""
+        panel = aha_view.aha_panel(self._grab().image, False)
+        if panel is None:
+            out.results.append(f"{text}:没找到左上的阿哈面板(欢愉羁绊没激活时没有阿哈)")
+            out.observe = True
+            return None, boxes
+        name = item.name or "认不出的装备"
+        self.device.drag(item.x, item.y, panel[0], panel[1], duration=0.6)
+        self._park()
+        out.marks.append({"type": "drag", "x": item.x, "y": item.y, "x2": panel[0], "y2": panel[1]})
+        area = aha_view.CONFIRM_AREA
+        self._until(lambda _: find_compose_confirm(self.frame.image, area) is not None
+                    or len(self.equipment.read(self.frame.image)) != len(before), tries=EQUIP_TRIES, read=False)
+        ok = find_compose_confirm(self.frame.image, area)
+        parts: list[str | None] = []
+        if ok is not None:
+            parts = aha_view.read_confirm(self.frame.image, ok, self.equipment)
+            if not self._confirm_compose(out, ok, text, area):
+                return None, boxes
+        after = self._settled_bag()
+        if len(after) != len(before) - 1:
+            out.results.append(f"{text}({name}):装备栏没有变化,阿哈没有收下。只有阿哈装备(右下角粉色面具)能交给阿哈;"
+                               "也可能是阿哈开着的格子里已经没有能合成的简易装备")
+            out.observe = True
+            return None, boxes
+        self._bag(after)
+        _, b_name, c_name = (parts + [None, None, None])[:3]
+        if ok is not None:
+            done = f"和阿哈身上的 {b_name or '认不出的装备'} 合成了 {c_name or '认不出的装备'}"
+        else:
+            done = "放进了阿哈的空格(没有弹出合成确认)"
+        # 阿哈的装备整局固定,合成结果确认框里写着:按它更新,不用再点开详情卡;拿不准(没读过卡、成品认不出、没弹确认)才重读
+        if not (ok is not None and c_name and self.aha is not None and self.aha.merged(c_name, self.book)):
+            self.aha = self.read_aha(out)
+        card = f";阿哈的装备:{aha_view.describe(self.aha, self.book)}" if self.aha else ""
+        out.results.append(f"{text}:{name} 交给了阿哈,{done}{card};装备栏现在是 {format_items(after)}")
+        if self.bag_seen is not None:
+            self.bag_seen = [i.name for i in after]
+        return item.index, boxes
+
+    def read_aha(self, out: PrepareResult | None = None) -> "aha_view.AhaCard | None":
+        """点开阿哈详情卡读装备格,再点空白处关掉。商店要收着(展开时点面板商店会自己收起,面板也换了位置)。
+        没有面板、卡没打开返回 None。"""
+        if self.equipment is None:
+            return None
+        out = out or PrepareResult()
+        panel = aha_view.aha_panel(self._grab().image, False)
+        if panel is None:
+            return None
+        self._click(out, panel[0], panel[1])
+        boxes, _ = self._until(aha_view.card_open, tries=10)
+        card = aha_view.read_card(self.frame.image, boxes, self.equipment) if aha_view.card_open(boxes) else None
+        self._click(out, *CLOSE_POINT)
+        self._until(lambda b: not aha_view.card_open(b), tries=8)
+        return card
+
     def name_unknown(self, items: list[Item]) -> list[Item]:
         """装备栏里认不出的格子,按合成时推断的名字依次对上(件数对不上就不填)。Runner 每轮读装备栏后也调用。"""
         return self._bag(items)
@@ -1303,8 +1398,13 @@ class PrepareExecutor:
             return [i for i in items if i.name and _dots(family(i.name)) == _dots(family(n)) and i is not skip]
 
         if a.type == "equip":
-            found = sorted(named(want), key=lambda i: i.privileged != raw.endswith(PRIVILEGE))
+            # 同名的阿哈版和普通版可能同时在栏里(2026-12-11 实机:普通光能电池和阿哈光能电池):给阿哈挑阿哈版,给角色挑普通版
+            to_aha = a.zone == "aha"
+            found = sorted(named(want), key=lambda i: (i.aha != to_aha, i.privileged != raw.endswith(PRIVILEGE)))
             return ((found[0], None), "") if found else (None, f"装备栏里没有「{raw}」")
+        plain = [i for i in items if not i.aha]          # 阿哈装备不能在装备栏里合成
+        if len(plain) != len(items):
+            items = plain
         parts = [p for p in re.split(r"\s*[+＋]\s*", raw) if p]
         if len(parts) == 2:
             pairs = [(parts[0], parts[1])]
@@ -1323,8 +1423,10 @@ class PrepareExecutor:
         return None, f"装备栏里凑不齐「{raw}」的材料({need})"
 
 
-def _remap_point(x: float, y: float, counts: dict[str, int] | None) -> tuple[float, float]:
-    """把商店展开时的棋盘(前/后台)或左上面板(阿哈面板、奇兽花园)坐标换算到商店收起后的位置。"""
+def _remap_point(x: float, y: float, counts: dict[str, int] | None,
+                 aha: tuple[float, float, float, float] | None = None) -> tuple[float, float]:
+    """把商店展开时的棋盘(前/后台)或左上面板(阿哈面板、奇兽花园)坐标换算到商店收起后的位置。
+    aha 是收起后在画面上找到的阿哈面板(中心和宽高);没给时按只有一块面板的位置算。"""
     opened = {(s.zone, s.index): s for s in slots(True, counts) if s.zone in ("front", "back")}
     closed = {(s.zone, s.index): s for s in slots(False, counts) if s.zone in ("front", "back")}
     hit = min(
@@ -1338,17 +1440,27 @@ def _remap_point(x: float, y: float, counts: dict[str, int] | None) -> tuple[flo
     ox0, oy0, ox1, oy1 = AHA_PANEL[True]
     if ox0 - 0.015 <= x <= ox1 + 0.015 and oy0 - 0.015 <= y <= oy1 + 0.015:
         cx0, cy0, cx1, cy1 = AHA_PANEL[False]
+        if aha is not None:
+            px, py, pw, ph = aha
+            cx0, cy0, cx1, cy1 = px - pw / 2, py - ph / 2, px + pw / 2, py + ph / 2
         rx = max(0.0, min(1.0, (x - ox0) / (ox1 - ox0)))
         ry = max(0.0, min(1.0, (y - oy0) / (oy1 - oy0)))
         return cx0 + rx * (cx1 - cx0), cy0 + ry * (cy1 - cy0)
     return x, y
 
 
-def _remap_drag(a: Action, counts: dict[str, int] | None) -> Action:
+def _inside(box: tuple[float, float, float, float], x: float, y: float) -> bool:
+    """(x, y) 落在以(中心 x, 中心 y, 宽, 高)给出的框里(四边各放宽 0.01)。"""
+    cx, cy, w, h = box
+    return abs(x - cx) <= w / 2 + 0.01 and abs(y - cy) <= h / 2 + 0.01
+
+
+def _remap_drag(a: Action, counts: dict[str, int] | None,
+                aha: tuple[float, float, float, float] | None = None) -> Action:
     if None in (a.x, a.y, a.x2, a.y2):
         return a
-    x, y = _remap_point(a.x, a.y, counts)
-    x2, y2 = _remap_point(a.x2, a.y2, counts)
+    x, y = _remap_point(a.x, a.y, counts, aha)
+    x2, y2 = _remap_point(a.x2, a.y2, counts, aha)
     if (x, y, x2, y2) == (a.x, a.y, a.x2, a.y2):
         return a
     return a.model_copy(update={"x": x, "y": y, "x2": x2, "y2": y2})

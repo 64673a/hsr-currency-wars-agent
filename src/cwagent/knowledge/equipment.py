@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -69,7 +70,7 @@ class EquipmentBook:
     def combos(self, items: list[Item]) -> list[tuple[int, int, str]]:
         """装备栏里两两能合成的:(编号, 编号, 成品名),同样的组合只列一次。"""
         out, seen = [], set()
-        known = [i for i in items if i.name]
+        known = [i for i in items if i.name and not i.aha]     # 阿哈装备只能交给阿哈,不在装备栏里合成
         for n, a in enumerate(known):
             for b in known[n + 1:]:
                 pair = tuple(sorted((a.name, b.name)))
@@ -92,8 +93,9 @@ class EquipmentBook:
     def with_boxes(self, items: list[Item], boxes: dict[int, tuple[str, list[str]]]) -> list[str]:
         """缺的那一件在备战席道具里有的配方:装备栏的一件 + 道具里选一件,或两个道具各选一件。"""
         out, seen = [], set()
-        have = [(f"装备栏{i.index}号", i.name) for i in items if i.name]
-        offers = [(f"备战席{k}号的{title}", o) for k, (title, opts) in sorted(boxes.items()) for o in opts]
+        have = [(f"装备栏{i.index}号", i.name) for i in items if i.name and not i.aha]
+        offers = [(f"备战席{k}号的{title}", o) for k, (title, opts) in sorted(boxes.items()) for o in opts
+                  if not re.sub(r"[·•・]", "·", title).startswith("阿哈·")]     # 阿哈的箱子开出来的是阿哈装备
         for (wa, a), (wb, b) in [(x, y) for x in have for y in offers] + [
                 (x, y) for n, x in enumerate(offers) for y in offers[n + 1:] if x[0] != y[0]]:
             product = self.recipes.get(tuple(sorted((a, b))))

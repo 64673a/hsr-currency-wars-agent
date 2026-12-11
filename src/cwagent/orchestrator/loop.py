@@ -44,7 +44,9 @@ from ..vision.cards import FIXED_UNITS
 from ..vision.supply import describe as describe_supply
 from ..vision.supply import read_supply
 from ..vision.supply import required as supply_required
-from ..vision.shop import format_shop, free_refreshes, read_prices, read_shop, reread_names, shop_state, trial_slots, two_star
+from ..vision.shop import (aha_card, format_shop, free_refreshes, read_prices, read_shop, reread_names, shop_state,
+                           trial_slots, two_star)
+from ..vision import aha as aha_view
 from ..vision.annotate import annotate, bond_icon, legend, save_image
 from ..llm.base import ImageInput
 from . import difficulty as difficulty_select
@@ -371,6 +373,8 @@ class Runner:
         self.prepare.garden_tiers = lambda names: self._role_facts().tiers(GARDEN, names)
         self._chimeras: dict[str, tuple[str, str]] = {}        # 这局读过详情的奇美拉:名字 →(效果, 连携效果)
         self._script_tries = 0                                 # 读星核猎手剧本装备名单试过几次(整局最多 2 次)
+        self._aha_tier: int | None = None                      # 读阿哈详情卡以来欢愉到过的最高档(升到更高档会开新格子,要重读)
+        self._aha_failed: str | None = None                    # 详情卡没打开的节点(这个节点不再试)
         self.guides = guides
         self._guide: Guide | None = None                       # 模型挂上的攻略(guide 字段)
         self._assigned = guide                                 # 用户开局指定的攻略:一直挂着,模型换不了
@@ -832,8 +836,9 @@ class Runner:
                     free_refresh = seen_free
                     free_refresh_stale = seen_node != node
             cards = read_shop(boxes)
-            known = set(self._role_costs()) | {"开拓者"}
-            if known and any(name and name not in known for _, name, _ in cards):
+            gear = set(self.equipment.by_name) if self.equipment is not None else set()
+            known = set(self._role_costs()) | {"开拓者"} | gear     # 商店里的装备卡是阿哈装备,读错了也按装备名纠正
+            if known and any(name and name not in known and not aha_card(name) for _, name, _ in cards):
                 try:
                     cards = reread_names(image, cards, self.ocr, known)
                 except Exception as e:  # noqa: BLE001 - 重读不了就照整屏识别的给
@@ -848,9 +853,9 @@ class Runner:
                          for i, name, price in cards]
             self._shop_names = [name for _, name, _ in cards if name]
             trial = trial_slots(boxes)
-            self._note_roster({name: i in trial for i, name, _ in cards if name})
+            self._note_roster({name: i in trial for i, name, _ in cards if name and not aha_card(name, gear)})
             lines.append("商店(从左到右;「2星」是价格为费用 3 倍的二星卡;[试用] 是账号里没有、给的试用版):"
-                         + format_shop(cards, self._role_costs(), trial))
+                         + format_shop(cards, self._role_costs(), trial, gear))
         else:
             seen_node, seen_free = self._free_refresh
             if seen_free is not None and seen_free > 0:
@@ -917,6 +922,9 @@ class Runner:
             text, equip_names = self.equipment.describe(items, names, self.ledger.items)
             lines.append(text)
             names = names + equip_names
+            aha_lines = self._aha_lines(image, shop, items, cards)
+            if aha_lines:
+                lines.append(aha_lines)
         try:
             costs = self._role_costs()
             two = {slot for slot, name, price in cards if name and two_star(name, price, costs)}
@@ -935,6 +943,29 @@ class Runner:
         if node and not self.ledger.node(node).start:
             self.ledger.node(node).start = hud.text().replace(f"节点 {node},", "")
         return "\n".join(lines), state, names
+
+    def _aha_lines(self, image, shop: bool, items: list, cards: list) -> str:
+        """阿哈的装备格(本节点读到的详情卡),以及装备栏、商店里每件阿哈装备交给阿哈会和哪一格合成出什么。
+        没有阿哈面板(欢愉没激活)时不写。"""
+        card = self.prepare.aha
+        if card is None or self.equipment is None or aha_view.aha_panel(image, shop) is None:
+            return ""
+        lines = ["阿哈的装备(点左上阿哈面板读到的详情卡,从左到右):" + aha_view.describe(card, self.equipment)]
+        target = card.target(self.equipment)
+        gear = set(self.equipment.by_name)
+        offers = [(f"装备栏{i.index}号{i.name}", i.name) for i in items if i.aha and i.name]
+        offers += [(f"商店第{slot}格{name}", name) for slot, name, _ in cards if aha_card(name, gear) == "阿哈装备"]
+        if target is not None and target.name:
+            made = []
+            for where, name in offers:
+                product = self.equipment.recipes.get(tuple(sorted((name, target.name))))
+                if product:
+                    made.append(f"{where} → 和{target.name}合成{product}")
+            if made:
+                lines.append("阿哈装备交给阿哈(equip 的 zone 写 aha)会和下一格合成:" + ";".join(made))
+        elif offers:
+            lines.append("阿哈开着的格子里没有还能合成的简易装备")
+        return "\n".join(lines)
 
     def _role_facts(self) -> situation.RoleFacts:
         if self._facts is None:
@@ -1149,6 +1180,42 @@ class Runner:
             return None
         frame = self.device.grab()
         return frame, self.ocr(frame.image)
+
+    def _read_aha(self, n: int, frame, boxes: list[TextBox]) -> tuple | None:
+        """激活了欢愉(左上有阿哈面板)时点开阿哈详情卡读装备格(阿哈身上有什么、哪格锁着、下一件阿哈装备和哪格合成),
+        关掉后交给模型。阿哈的装备整局固定(维护者 2026-12-12),读一次就够:交给阿哈合成后执行层按确认框更新;
+        道具拖到阿哈面板上、选了投资策略(aha_stale)、欢愉升到读卡以来没到过的档(开新格子)时再读;降档再升回来
+        装备不变,不重读(棋盘识别偶尔少认一个人也不会反复点)。面板下的「有装备可合成」在面板合集满了时不显示,
+        不靠它。动过画面返回最新的(画面, 文字),没动返回 None。"""
+        if self.equipment_reader is None or self._node is None or self._aha_failed == self._node:
+            return None
+        tier = self._joy_tier()
+        if self.prepare.aha is not None and not self.prepare.aha_stale:
+            if tier is None or self._aha_tier is None or tier <= self._aha_tier:
+                if tier is not None:
+                    self._aha_tier = max(tier, self._aha_tier or 0)
+                return None
+        if aha_view.aha_panel(frame.image, bool(self.prepare.shop_now(boxes))) is None:
+            return None
+        ready = self.ready_prepare()                 # 收起商店:展开时点面板商店会自己收起,面板也换位置
+        if ready is None:
+            return None
+        card = self.prepare.read_aha()
+        if card is not None:
+            self.prepare.aha, self.prepare.aha_stale = card, False
+            self._aha_tier = max(tier, self._aha_tier or 0) if tier is not None else self._aha_tier
+            self.log(f"[{n}] 阿哈的装备:{aha_view.describe(card, self.equipment)}")
+        else:
+            self._aha_failed = self._node
+            self.log(f"[{n}] 阿哈详情卡没打开")
+        frame = self.device.grab()
+        return frame, self.ocr(frame.image)
+
+    def _joy_tier(self) -> int | None:
+        """上一次识别的场上欢愉凑到的档位(和羁绊那一行一样算);还没识别过棋盘时为 None。"""
+        if not self._board:
+            return None
+        return situation.reached(self._board, self._role_facts(), aha_view.TRAIT, self.ledger.equipped)
 
     def _read_scripts(self, n: int, boxes: list[TextBox]) -> tuple | None:
         """星核猎手第一次出现在左侧羁绊列表时,点开羁绊详情读本局揭示的 3 件剧本装备(详情里只有图标,用装备模板认),
@@ -1655,6 +1722,7 @@ class Runner:
             if picked:
                 choice = f"选了「{picked[0]}」"
                 self.ledger.strategies.append(picked[0])
+                self.prepare.aha_stale = True     # 投资策略可能改阿哈的装备:下个备战阶段重读详情卡
                 self.ledger.add_fact(f"投资策略 {picked[0]}({ep.node or '开局'} 拿到):{picked[1]}")
         if ep.screen == "spotlight_choice":
             picked = ep.chosen.get("spotlights") or self._picked(ep.done, "spotlights")
@@ -1858,6 +1926,9 @@ class Runner:
             if fresh is not None:
                 frame, boxes = fresh
             fresh = self._read_scripts(n, boxes)
+            if fresh is not None:
+                frame, boxes = fresh
+            fresh = self._read_aha(n, frame, boxes)
             if fresh is not None:
                 frame, boxes = fresh
             # 固定流程做完了(或这轮没有固定流程),再把角色商店打开给模型看。

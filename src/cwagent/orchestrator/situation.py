@@ -239,6 +239,12 @@ def _field_counts(board: list, facts: RoleFacts,
     return count, heads, via
 
 
+def reached(board: list, facts: RoleFacts, trait: str, equipped: dict[str, list[str]] | None = None) -> int:
+    """场上某个羁绊凑到的最高档(没激活为 0),人数和羁绊那一行一样算(场上角色 + 程序记下的星徽)。"""
+    count, _, _ = _field_counts(board, facts, equipped)
+    return max((n for n in facts.layers.get(trait, []) if count[trait] >= n), default=0)
+
+
 def tiles(board: list, facts: RoleFacts, equipped: dict[str, list[str]] | None = None) -> list[str]:
     """地格在哪一格、现在站的是谁。档位和羁绊那一行一样算(场上角色 + 程序记下的星徽)。"""
     count, _, _ = _field_counts(board, facts, equipped)

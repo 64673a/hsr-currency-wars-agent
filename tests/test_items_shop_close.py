@@ -153,7 +153,7 @@ def test_compose_and_equip_close_shop_first(monkeypatch):
 
     dev.drag = drag
     dev.click = click
-    monkeypatch.setattr(prep, "find_compose_confirm", lambda image: (0.948, 0.301) if bag.confirm else None)
+    monkeypatch.setattr(prep, "find_compose_confirm", lambda image, *_: (0.948, 0.301) if bag.confirm else None)
     ex = PrepareExecutor(dev, dev.ocr, raw=lambda a, b: "", sleep=lambda s: None, equipment=bag)
     board = [Slot("front", 0, 0.410, 0.451, name="那刻夏", score=0.9)]
 

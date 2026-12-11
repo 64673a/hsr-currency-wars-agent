@@ -167,13 +167,25 @@ def two_star(name: str, price: int | None, costs: dict[str, set[int]]) -> bool:
     return price is not None and price not in c and any(price == 3 * x for x in c)
 
 
+def aha_card(name: str | None, equipment: set[str] | frozenset[str] = frozenset()) -> str:
+    """商店卡是不是阿哈的东西:「阿哈装备」「阿哈小道具」或空串。商店里只有激活欢愉才会出现装备卡,
+    卖的装备都是阿哈装备(维护者 2026-12-11);阿哈·简易武装箱等道具名字以「阿哈·」开头。"""
+    if not name:
+        return ""
+    if re.sub(r"[·•・]", "·", name).startswith("阿哈·"):
+        return "阿哈小道具"
+    return "阿哈装备" if name in equipment else ""
+
+
 def format_shop(cards: list[tuple[int, str | None, int | None]], costs: dict[str, set[int]] | None = None,
-                trial: set[int] | None = None) -> str:
+                trial: set[int] | None = None, equipment: set[str] | frozenset[str] = frozenset()) -> str:
     def one(i: int, name: str | None, price: int | None) -> str:
         if not name:
             return f"{i}号 (空)"
-        star = " 2星" if costs and two_star(name, price, costs) else ""
-        return (f"{i}号 {name}{star}" + ("[试用]" if trial and i in trial else "")
+        kind = aha_card(name, equipment)
+        tag = {"阿哈装备": "[阿哈装备,只能交给阿哈]", "阿哈小道具": "[阿哈小道具]"}.get(kind, "")
+        star = " 2星" if costs and not kind and two_star(name, price, costs) else ""
+        return (f"{i}号 {name}{star}{tag}" + ("[试用]" if trial and i in trial else "")
                 + (f"({price} 金币)" if price is not None else ""))
 
     return ";".join(one(*c) for c in cards)

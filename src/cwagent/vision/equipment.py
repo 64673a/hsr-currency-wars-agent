@@ -379,13 +379,14 @@ CONFIRM_MIN = 0.7          # 模板匹配的门槛(原来 0.8;界面稍微变一
 CONFIRM_AREA = (1200, 100, 1920, 1040)   # 找 ✓ 的范围(像素):右侧一整条,原来只到 y=900
 
 
-def find_compose_confirm(image: Image.Image) -> tuple[float, float] | None:
-    """合成确认框里的 ✓ 按钮(归一化坐标);没有确认框时返回 None。"""
+def find_compose_confirm(image: Image.Image, area: tuple[int, int, int, int] = CONFIRM_AREA) -> tuple[float, float] | None:
+    """合成确认框里的 ✓ 按钮(归一化坐标);没有确认框时返回 None。area 是找的范围(像素):装备栏合成的框在右侧,
+    阿哈的框贴在左上的阿哈面板旁边(vision.aha.CONFIRM_AREA)。"""
     t = imread(str(CONFIRM))
     if t is None:
         return None
     img = _bgr(image)
-    x0, y0, x1, y1 = CONFIRM_AREA
+    x0, y0, x1, y1 = area
     roi = img[y0:y1, x0:x1]
     # 多尺度:界面缩放或分辨率不一样时,单一尺寸的模板会直接匹配不上(合成因此误报「不能合成」)
     best, hit = 0.0, None
