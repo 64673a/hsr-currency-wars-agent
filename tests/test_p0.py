@@ -94,13 +94,17 @@ def test_node_briefs_and_hud_label(tmp_path):
 
 
 def test_public_memories_are_in_the_catalog(tmp_path):
-    """经验 2026-11-18 起由模型自己查:公共经验(已采纳的)都在系统提示词的目录里,原文要 lookup 才给。"""
+    """无触发条件的通用公共经验常驻系统提示词;带触发条件的条件经验留在记忆库按局面召回和 lookup。"""
+    from cwagent.brain.screen_agent import is_generic_memory
+
     memories = MemoryStore(ROOT / "knowledge" / "memories.yaml", tmp_path / "m.sqlite").public()
     brain = agent(memories)
     for m in memories:
-        if m.status == "approved":
+        if is_generic_memory(m):
             assert f"[{m.kind}] {m.title}" in brain.system
-    assert "{memories}" not in brain.system and "{rules}" not in brain.system
+        elif m.status == "approved":
+            assert m.id in brain.memory_codes
+    assert "{general_memories}" not in brain.system and "{memories}" not in brain.system and "{rules}" not in brain.system
 
 
 def test_public_memory_content_has_no_play_log(tmp_path):

@@ -1877,7 +1877,7 @@ class Runner:
         for n in self._shop_names:
             if n:
                 levels[n] = "full"
-        for n in self._guide_roles():
+        for n in (self._guide.final_names if self._guide is not None else ()):
             if n:
                 levels[n] = "full"
         return levels, field_roles
