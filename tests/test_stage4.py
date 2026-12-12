@@ -123,10 +123,23 @@ def test_4_2_sync_role_skills_and_fallback(tmp_path):
     roles, warn = sync_role_skills(target=target, transport=transport)
     assert warn is None and "1001" in roles and target.exists()
 
-    # 拉取失败时沿用上次缓存并给警告
+    # raw 和 cdn.jsdelivr.net 都失败时退到 fastly.jsdelivr.net
+    seen = []
+
+    def fastly_only(req: httpx.Request) -> httpx.Response:
+        seen.append(req.url.host)
+        if req.url.host == "fastly.jsdelivr.net" and "@gamedata/role_skills.json" in str(req.url):
+            return httpx.Response(200, json=payload)
+        raise httpx.ConnectError("connection reset")
+
+    roles_f, warn_f = sync_role_skills(target=target, transport=httpx.MockTransport(fastly_only))
+    assert warn_f is None and "1001" in roles_f
+    assert seen == ["raw.githubusercontent.com", "cdn.jsdelivr.net", "fastly.jsdelivr.net"]
+
+    # 拉取失败时沿用上次缓存并给带细节的警告
     bad = httpx.MockTransport(lambda req: httpx.Response(503))
     roles2, warn2 = sync_role_skills(target=target, transport=bad)
-    assert "1001" in roles2 and warn2 and "沿用上次缓存" in warn2
+    assert "1001" in roles2 and warn2 and "沿用上次缓存" in warn2 and "503" in warn2
 
 
 def test_4_3_and_4_4_and_4_5_tiered_roles_mcp_upgrade_plane1_traits_and_lookup(tmp_path):

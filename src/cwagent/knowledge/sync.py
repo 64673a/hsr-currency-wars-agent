@@ -95,10 +95,11 @@ def sync_role_skills(*, target: Path | None = None,
         os.replace(tmp, dest)
         return parsed["roles"], None
     except (RuntimeError, ValueError, OSError) as e:
+        detail = " | ".join(line.strip() for line in str(e).splitlines() if line.strip())[:240]
         cached = load_role_skills(dest)
         if cached:
-            return cached, f"角色技能数值未更新(沿用上次缓存):{str(e).splitlines()[0][:160]}"
-        return {}, f"角色技能数值未下载(沿用官方简述):{str(e).splitlines()[0][:160]}"
+            return cached, f"角色技能数值未更新(沿用上次缓存):{detail}"
+        return {}, f"角色技能数值未下载(沿用官方简述):{detail}"
 
 
 def refresh_local(db_path: Path | None = None) -> None:

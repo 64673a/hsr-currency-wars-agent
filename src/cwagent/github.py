@@ -21,9 +21,10 @@ def repo_url() -> str:
 
 
 def file_urls(path: str, *, branch: str = BRANCH) -> list[str]:
-    """仓库指定分支上一个文件的下载地址,按优先顺序(raw → jsDelivr)。"""
+    """仓库指定分支上一个文件的下载地址,按优先顺序(raw → jsDelivr 主站 → jsDelivr Fastly 镜像)。"""
     return [f"https://raw.githubusercontent.com/{REPO}/{branch}/{path}",
-            f"https://cdn.jsdelivr.net/gh/{REPO}@{branch}/{path}"]
+            f"https://cdn.jsdelivr.net/gh/{REPO}@{branch}/{path}",
+            f"https://fastly.jsdelivr.net/gh/{REPO}@{branch}/{path}"]
 
 
 def fetch_file(path: str, *, branch: str = BRANCH, transport: httpx.BaseTransport | None = None) -> tuple[str, str]:
