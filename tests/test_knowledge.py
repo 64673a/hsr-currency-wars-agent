@@ -124,8 +124,11 @@ def test_db_roundtrip(tmp_path):
     assert db.list("roles", q="千星")[0] == 1
     assert db.get("equipment", "4701")["name"] == "反重力皮靴" and db.get("roles", "nope") is None
     assert db.find_by_name("traits", "连击")[0]["id"] == "200402"
-    with sqlite3.connect(path) as con:
+    con = sqlite3.connect(path)
+    try:
         assert json.loads(con.execute("SELECT json FROM raw_snapshots WHERE name='config'").fetchone()[0]) == {"a": 2}
+    finally:
+        con.close()
     with pytest.raises(KeyError):
         db.list("nope")
 
@@ -180,10 +183,14 @@ def test_sync_end_to_end(tmp_path, monkeypatch):
     assert any("gone" in w for w in result.warnings) and result.public == []   # git 克隆不从 GitHub 换公共文件
 
     # 「gone」上次同步时有:这次拉不到就沿用上次的
-    with sqlite3.connect(tmp_path / "k.sqlite") as con:
-        raw = json.loads(con.execute("SELECT json FROM raw_snapshots WHERE name='lineups'").fetchone()[0])
-        raw.append(lineup("gone", use=0, extra="gone"))
-        con.execute("UPDATE raw_snapshots SET json = ? WHERE name='lineups'", (json.dumps(raw, ensure_ascii=False),))
+    con = sqlite3.connect(tmp_path / "k.sqlite")
+    try:
+        with con:
+            raw = json.loads(con.execute("SELECT json FROM raw_snapshots WHERE name='lineups'").fetchone()[0])
+            raw.append(lineup("gone", use=0, extra="gone"))
+            con.execute("UPDATE raw_snapshots SET json = ? WHERE name='lineups'", (json.dumps(raw, ensure_ascii=False),))
+    finally:
+        con.close()
     result = sync(max_lineups=20, api=api, templates=False, pool=pool,
                   db_path=tmp_path / "k.sqlite", export_dir=tmp_path / "export", templates_dir=tmp_path / "tpl")
     assert KnowledgeDB(tmp_path / "k.sqlite").get("guides", "gone") and any("沿用上次" in w for w in result.warnings)

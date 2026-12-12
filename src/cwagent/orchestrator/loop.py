@@ -1009,11 +1009,14 @@ class Runner:
             db = paths.knowledge_db()
             if db.exists():
                 try:
-                    with sqlite3.connect(db) as con:
+                    con = sqlite3.connect(db)
+                    try:
                         for name, summary in con.execute("SELECT name, summary FROM roles"):
                             cost = json.loads(summary).get("cost")
                             if cost:
                                 self._costs.setdefault(re.sub(r"[·•・]", "·", name), set()).add(int(cost))
+                    finally:
+                        con.close()
                 except (sqlite3.Error, ValueError) as e:
                     self.log(f"读角色费用出错:{e}")
         return self._costs

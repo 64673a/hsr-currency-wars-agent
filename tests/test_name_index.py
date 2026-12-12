@@ -17,11 +17,15 @@ def index(tmp_path):
     path = tmp_path / "knowledge.sqlite"
     role = {"cost": 4, "position": "前后台", "traits": [], "skills": [
         {"position": "后台", "name": "我身即刃", "stars": [{"desc": "强化装备最多的队员。"}]}]}
-    with sqlite3.connect(path) as con:
-        for kind in LINK_KINDS:
-            con.execute(f"CREATE TABLE {kind} (name TEXT, data TEXT)")
-        con.executemany("INSERT INTO roles VALUES (?, ?)",
-                        [(n, json.dumps(role)) for n in ("千冶•刃", "知更鸟", "知更鸟•晴歌", "银狼LV.999")])
+    con = sqlite3.connect(path)
+    try:
+        with con:
+            for kind in LINK_KINDS:
+                con.execute(f"CREATE TABLE {kind} (name TEXT, data TEXT)")
+            con.executemany("INSERT INTO roles VALUES (?, ?)",
+                            [(n, json.dumps(role)) for n in ("千冶•刃", "知更鸟", "知更鸟•晴歌", "银狼LV.999")])
+    finally:
+        con.close()
     return NameIndex(path, guide_stats=False)
 
 
