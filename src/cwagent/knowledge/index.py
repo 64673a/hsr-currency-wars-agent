@@ -15,6 +15,7 @@ from .pool import GuidePool, pool_cards
 LINK_KINDS = ("portals", "augments", "spotlights", "companions", "equipment", "roles", "traits")
 PARTNERS = 4          # 搭配最多列几个
 _GUIDE_STATS_RE = re.compile(r"\(攻略:[^\n]+\)$")
+_NAME_DOTS = str.maketrans("•・", "··")
 
 
 @dataclass(frozen=True)
@@ -130,6 +131,7 @@ class NameIndex:
     def __init__(self, db_path: Path, guide_stats: bool = True, pool: GuidePool | None = None):
         """guide_stats:角色说明里带攻略统计(关掉攻略 use_guides 时不带,对比实验不漏攻略信息)。"""
         self.by_name: dict[str, list[Entity]] = {}
+        self._by_key: dict[str, list[Entity]] = {}
         self._names: list[str] = []
         self._ignore: list[str] = []  # 词条名等容易误命中短羁绊名的长词(如「能量逃逸」不能算提到「能量」羁绊)
         if not db_path.exists():
@@ -149,40 +151,45 @@ class NameIndex:
                         self.by_name.setdefault(name, []).append(ent)
             try:
                 affixes = [r[0] for r in con.execute("SELECT name FROM affixes") if r[0]]
-                self._ignore = sorted({a for a in affixes if len(a) >= 3}, key=len, reverse=True)
+                self._ignore = sorted({a.translate(_NAME_DOTS) for a in affixes if len(a) >= 3}, key=len, reverse=True)
             except sqlite3.Error:
                 pass
         finally:
             con.close()
+        # 间隔点只在匹配时统一,条目仍用知识库原名。
+        for name, entries in self.by_name.items():
+            self._by_key.setdefault(name.translate(_NAME_DOTS), []).extend(entries)
         # 长名字优先匹配,避免「特战资金」被「资金」之类的短名字抢先
-        self._names = sorted(self.by_name, key=len, reverse=True)
+        self._names = sorted(self._by_key, key=len, reverse=True)
 
     def link(self, texts: list[str]) -> list[Entity]:
         """在一组界面文字里找出出现的条目(完全相同,或文字包含条目名且名字至少 2 个字)。"""
         found: dict[tuple[str, str], Entity] = {}
         for text in texts:
-            hits = self.by_name.get(text)
+            hits = self.get(text)
             if not hits:
+                text = text.translate(_NAME_DOTS)
                 for name in self._names:
                     if len(name) >= 2 and name in text:
-                        hits = self.by_name[name]
+                        hits = self._by_key[name]
                         break
             for e in hits or []:
                 found.setdefault((e.kind, e.name), e)
         return list(found.values())
 
     def get(self, name: str) -> list[Entity]:
-        return self.by_name.get(name, [])
+        return self.by_name.get(name) or self._by_key.get(name.translate(_NAME_DOTS), [])
 
     def mentions(self, text: str) -> list[Entity]:
         """一段自由文字(模型的笔记)里提到的所有条目;link 每段文字只认一个,这里全找出来。"""
+        text = text.translate(_NAME_DOTS)
         for ignore in self._ignore:
-            if ignore in text and ignore not in self.by_name:
+            if ignore in text and ignore not in self._by_key:
                 text = text.replace(ignore, " ")    # 先遮掉词条名(如「能量逃逸」),避免误命中「能量」羁绊
         found: dict[tuple[str, str], Entity] = {}
         for name in self._names:
             if len(name) >= 2 and name in text:
-                for e in self.by_name[name]:
+                for e in self._by_key[name]:
                     found.setdefault((e.kind, e.name), e)
                 text = text.replace(name, " ")    # 长名字先占掉,「特战资金」不再算出「资金」
         return list(found.values())

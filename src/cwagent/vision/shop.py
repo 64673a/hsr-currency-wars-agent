@@ -17,7 +17,7 @@ from .board import SHOP_NAME_Y, SHOP_X
 from .ocr import Ocr, TextBox, find
 
 HALF_CARD = 0.065
-NAME = r"[\u3400-\u9fffA-Za-z&＆·•.★☆]{2,18}(?:\d{1,3})?"   # M7A 的角色名写法
+NAME = r"[\u3400-\u9fffA-Za-z&＆·•・.★☆]{2,18}(?:\d{1,3})?"   # M7A 的角色名写法
 
 
 # 刷新按钮上的字:有免费刷新时写的是「免费刷新」。原来只认「刷新」两个字,免费刷新时判定不出来,
