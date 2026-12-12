@@ -12,6 +12,7 @@ from __future__ import annotations
 import gzip
 import json
 import math
+import os
 import re
 import urllib.request
 from datetime import datetime, timezone
@@ -334,15 +335,20 @@ def fetch_and_extract(*, repo: str = DEFAULT_REPO, ref: str = "main",
                       season_id: int = 2) -> dict[str, Any]:
     """直接从 GitHub 拉取 7 张原始表(gzip)并抽取。"""
     commit = ref
+    msg = ""
     if len(ref) < 40:
-        req = urllib.request.Request(f"https://api.github.com/repos/{repo}/commits/{ref}",
-                                     headers={"User-Agent": "cwagent-gamedata"})
-        with urllib.request.urlopen(req, timeout=30) as r:
-            info = json.loads(r.read().decode("utf-8"))
-            commit = info.get("sha") or ref
-            msg = (info.get("commit") or {}).get("message") or ""
-    else:
-        msg = ""
+        headers = {"User-Agent": "cwagent-gamedata", "Accept": "application/vnd.github+json"}
+        token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        try:
+            req = urllib.request.Request(f"https://api.github.com/repos/{repo}/commits/{ref}", headers=headers)
+            with urllib.request.urlopen(req, timeout=30) as r:
+                info = json.loads(r.read().decode("utf-8"))
+                commit = info.get("sha") or ref
+                msg = (info.get("commit") or {}).get("message") or ""
+        except Exception:
+            commit = ref
 
     base = f"https://raw.githubusercontent.com/{repo}/{commit}/"
 

@@ -28,6 +28,8 @@ jobs:
       - uses: astral-sh/setup-uv@v5
       - run: uv sync --frozen --no-dev
       - name: 抽取并校验角色技能数值
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           mkdir -p dist-gamedata
           uv run python scripts/extract_role_skills.py \
