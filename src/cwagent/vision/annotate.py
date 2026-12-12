@@ -56,9 +56,23 @@ def bond_icon(boxes: list[TextBox], name: str) -> tuple[float, float] | None:
     return None
 
 
+_GARBAGE_LATIN = re.compile(r"[\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u024f\u1e00-\u1eff]")   # OCR 乱码常见的带重音拉丁字母(è、à 等,避开 × ÷)
+_KEEP_SINGLE = set("×+−-∧∨<>")
+
+
 def clickable(text: str) -> bool:
-    """能点的东西多半是短词(按钮、选项名);长句和带句中标点的是说明文字。"""
-    return len(text) <= 12 and not SENTENCE.search(text)
+    """能点的东西多半是短词(按钮、选项名);滤掉长句、带句中标点的说明文字以及明显 OCR 乱码碎片。"""
+    s = text.strip()
+    if not s or len(s) > 12 or SENTENCE.search(s):
+        return False
+    if _GARBAGE_LATIN.search(s):
+        return False
+    if len(s) == 1:
+        # 单个非中文、非数字、非常见符号(如 D、è、i、.)大概率是图标 OCR 碎片
+        return bool(re.match(r"[\u4e00-\u9fff0-9]", s)) or s in _KEEP_SINGLE
+    if not re.search(r"[\u4e00-\u9fffA-Za-z0-9]", s):
+        return False
+    return True
 
 
 def crosses(image: Image.Image) -> list[tuple[float, float]]:

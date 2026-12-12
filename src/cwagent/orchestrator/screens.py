@@ -284,6 +284,29 @@ def meaningful(boxes: list[TextBox]) -> list[TextBox]:
             and not (top and b.y < OVERLAY_Y)]
 
 
+_INTRO_NOISE = re.compile(r"^(?:本场对局首领|本局奇遇|阵营|敌人难度\d*|下一步|本次挑战|货币战争|标准博弈|超频博弈|入画奇航|.*?非常简单.*)$")
+
+
+def intro_bosses(boxes: list[TextBox]) -> str:
+    """开局界面只提取首领名称/阵营等结构化信息,滤掉「本场对局首领」「阵营」「本局奇遇」等固定标题和杂字。"""
+    comp = companion_name(boxes)
+    label = find(boxes, "^本场对局首领$")
+    y_top = (label.y - 0.02) if label else 0.12
+    y_bot = (label.y + 0.38) if label else 0.62
+    seen: list[str] = []
+    for b in sorted(meaningful(boxes), key=lambda b: (round(b.y * 25), b.x)):
+        t = b.text.strip()
+        if not (y_top <= b.y <= y_bot) or _INTRO_NOISE.match(t):
+            continue
+        if comp and t == comp:
+            continue
+        if not re.search(r"[\u4e00-\u9fff]{2,}", t):
+            continue
+        if t not in seen:
+            seen.append(t)
+    return "、".join(seen[:6])
+
+
 def intro_text(boxes: list[TextBox]) -> str:
     """开局介绍界面的文字(首领、怪物词条、奇遇伙伴),按行拼起来记进本局档案。"""
     rows: dict[int, list[TextBox]] = {}

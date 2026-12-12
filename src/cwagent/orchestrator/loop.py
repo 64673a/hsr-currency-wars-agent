@@ -112,6 +112,7 @@ from .screens import (
     PAIRED_INVEST_X,
     PAIRED_INVEST_TITLE_Y,
     trait_shop,
+    intro_bosses,
     intro_text,
     meaningful,
     node_of,
@@ -1569,7 +1570,9 @@ class Runner:
                 intro = intro_text(boxes)[:600]
                 if intro and intro != self.ledger.intro:
                     self.ledger.intro = intro
-                    self.ledger.add_fact("开局界面:" + intro.replace("\n", " "), replace_prefix="开局界面:")
+                bosses = intro_bosses(boxes)
+                if bosses:
+                    self.ledger.add_fact(f"本局首领:{bosses}", replace_prefix="本局首领:")
                 return [Action(type="click_text", text="下一步", reason="开局介绍")]
             case "home":
                 return [Action(type="click_text", text="开始「货币战争」")]
@@ -1865,6 +1868,8 @@ class Runner:
             hints = DIFFICULTY_HINT.format(target=self.difficulty)
         elif opening and screen == "spotlight_choice":
             hints = SPOTLIGHT_LAYOUT
+        if screen in ("spotlight_choice", "spotlight_replace") and self._board:
+            names = [s.name for s in self._board if s.zone in ("front", "back") and s.name]
         elif opening and screen == "environment_choice":
             hints = investment_hint(boxes, "environment_choice", self._env_left)
         elif screen == "tea_break":

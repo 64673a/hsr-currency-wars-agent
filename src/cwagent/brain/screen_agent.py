@@ -320,6 +320,7 @@ class Episode:
     view: str = ""                                     # 上一轮发出去的完整局面块(界面提示、识别的局面、标号表)
     last_screen: str = ""                              # 上一轮的界面类型(切换界面时发完整局面)
     last_annotation: str = ""                          # 上一轮的标号对照表(标号变化时发完整局面)
+    last_look_only: bool = False                       # 上一轮是否只做了 zoom/inspect/recheck(不贴新条目)
     request_messages: list[Message] = field(default_factory=list)
     request_records: list[dict[str, Any]] = field(default_factory=list)   # 这一轮决策里的每个子请求(lookup、撤回重问、网络重试)
     recalled_ids: list[str] = field(default_factory=list)                 # 这一轮注入的记忆 id(供 mark_injected)
@@ -453,29 +454,66 @@ class ScreenAgent:
             return [e for e in items if not exclude or e.kind not in exclude]
 
     def _entities(self, boxes: list[TextBox], names: list[str] | None, episode: Episode) -> tuple[str, set[str]]:
-        """界面上这段对话里还没给过说明的条目;有本局档案时同时存进档案。"""
+        """界面上这段对话里还没给过说明的条目;有本局档案时同时存进档案。
+        与开场一致:不展开来自界面文字(商店卡面)的羁绊全文。"""
         found = [e for e in self._link_for_screen([b.text for b in boxes] + (names or []), episode.screen)
-                 if self._entry_key(e) not in episode.seen]
+                 if e.kind != "traits" and self._entry_key(e) not in episode.seen]
         if episode.book is not None:
             for e in found:
                 episode.book.add_entry(self._entry_key(e), format_entities([e]))
         episode.seen.update(self._entry_key(e) for e in found)
         return (format_entities(found) if found else ""), {e.name for e in found}
 
+    @staticmethod
+    def _brief_role_entry(e) -> str:
+        """光环界面用精简角色行:只保留费用、站位、定位和羁绊,省略长技能描述与攻略统计。"""
+        head = e.text.split("。", 1)[0]
+        return f"- [角色] {e.name}:{head}"
+
     def _relevant(self, book, boxes: list[TextBox], names: list[str] | None, *,
                   plane: int | None = None, screen: str = "prepare") -> list[str]:
-        """当前相关的条目(设计文档 6.2,2026-11-18):界面上的(场上、备战席、商店、选项)、场上和备战席角色的羁绊、
-        选的投资和光环、身上的装备和道具、笔记里提到的。不在里面的说明留在档案里,不再自动发。
-
-        位面 2 起(阵容已有雏形),场上 + 备战席连最低激活档都凑不齐的边角羁绊不再自动展开全文(模型要看可 lookup);
-        位面 1 仍在定方向,全部展开。"""
+        """当前相关的条目(设计文档 6.2):
+        - prepare / supply / 专属商店:界面条目 + 场上/备战席角色羁绊 + kept(环境/策略/光环/装备/道具) + 笔记提到的角色和装备;
+        - encounter_choice:只带当前界面选项相关条目;
+        - environment_choice / strategy_choice:只带候选环境/策略(及显式传入的 names),不带全棋盘装备与笔记全文;
+        - spotlight_choice / spotlight_replace:带候选光环、可能当主角的场上角色(精简版)与相关羁绊,不带全棋盘装备全文。"""
         out: list[str] = []
 
-        def take(e) -> None:
-            key = self._entry_key(e)
-            book.add_entry(key, format_entities([e]))
+        def take(e, *, text_override: str | None = None, key_suffix: str = "") -> None:
+            key = self._entry_key(e) + key_suffix
+            book.add_entry(key, text_override or format_entities([e]))
             if key not in out:
                 out.append(key)
+
+        if screen == "encounter_choice":
+            for e in self._link_for_screen([b.text for b in boxes] + (names or []), screen):
+                if e.kind not in ("traits", "roles", "equipment"):
+                    take(e)
+            return out
+
+        if screen in ("environment_choice", "strategy_choice"):
+            wanted_box = {"portals"} if screen == "environment_choice" else {"augments"}
+            for e in self._link_for_screen([b.text for b in boxes], screen):
+                if e.kind in wanted_box:
+                    take(e)
+            for e in self._link_for_screen(names or [], screen):
+                if e.kind != "traits":
+                    take(e)
+            return out
+
+        if screen in ("spotlight_choice", "spotlight_replace"):
+            for e in self._link_for_screen([b.text for b in boxes] + (names or []), screen):
+                if e.kind == "spotlights":
+                    take(e)
+                elif e.kind == "roles":
+                    take(e, text_override=self._brief_role_entry(e), key_suffix="#brief")
+                    for trait in getattr(e, "links", ()):
+                        for t in self._get_typed(trait, "traits"):
+                            take(t)
+            for s in book.spotlights:
+                for e in self._get_typed(s, "spotlights"):
+                    take(e)
+            return out
 
         board_roles = [e for e in self._link_for_screen(names or [], screen) if e.kind == "roles"]
         board = {e.name for e in board_roles}
@@ -487,7 +525,7 @@ class ScreenAgent:
                     if m:
                         trait_counts[m.group(1)] += 1
         for e in self._link_for_screen([b.text for b in boxes] + (names or []), screen):
-            # 羁绊跟着角色走:界面上的羁绊名多是商店卡面上的标签,只带场上和备战席角色的(下面展开)和笔记里提到的
+            # 羁绊跟着角色走:界面上的羁绊名多是商店卡面上的标签,只带场上和备战席角色的(下面展开)
             if e.kind == "traits":
                 continue
             take(e)
@@ -504,8 +542,10 @@ class ScreenAgent:
                 out.append(name)
             for e in self._get_typed(name, kind):
                 take(e)
+        # 笔记里提到的名字只拉角色和装备,不拉羁绊全文(写「不走能量」不会把能量羁绊拉回来)
         for e in getattr(self.index, "mentions", lambda text: [])(book.direction):
-            take(e)
+            if e.kind in ("roles", "equipment"):
+                take(e)
         return out
 
     @staticmethod
@@ -581,7 +621,10 @@ class ScreenAgent:
                     hints: str = "", names: list[str] | None = None) -> tuple[str, list[str]]:
         """回合内后续每轮:上一组操作的执行结果 + 现在的界面。新出现的条目(刷新商店后的角色、合成出的装备等)
         对上了经验的触发条件、这段对话里还没给过的,把经验原文一起附上。返回(文字, 附上的经验「编号 标题」)。"""
-        described, new = self._entities(boxes, names, episode)
+        if episode.last_look_only:
+            described, new = "", set()
+        else:
+            described, new = self._entities(boxes, names, episode)
         view = episode.annotation or "## 界面文字(坐标, 文字)\n" + "\n".join(str(b) for b in boxes)
         full = (hints + "\n" + view) if hints else view
         # 回合内后续轮只发和上一轮不同的行(设计文档 6.2;2026-11-19 报告 P1-7);
@@ -725,6 +768,7 @@ class ScreenAgent:
                             if over else ""))
                     episode.pending = [call.id] + [i for i in ids if i != call.id]
                     episode.waiting = all(a.type == "wait" for a in data.actions)
+                    episode.last_look_only = all(a.type in LOOKS for a in data.actions)
                     episode.analysis = data.analysis
                     if data.summary:
                         episode.summary = data.summary.strip()[:200]
