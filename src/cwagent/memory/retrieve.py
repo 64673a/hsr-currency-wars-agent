@@ -30,7 +30,7 @@ class Recalled:
     reasons: list[str]
 
 
-def score(memory: Memory, cues: Cues, *, include_draft: bool = False) -> Recalled | None:
+def score(memory: Memory, cues: Cues, *, include_draft: bool = False, include_generic: bool = True) -> Recalled | None:
     if memory.status in ("rejected", "archived") or (memory.status == "draft" and not include_draft):
         return None
     if memory.scope and cues.layer and cues.layer not in memory.scope:
@@ -52,6 +52,8 @@ def score(memory: Memory, cues: Cues, *, include_draft: bool = False) -> Recalle
         total += SCREEN_WEIGHT
         reasons.append(f"界面:{cues.screen}")
     if t.empty():
+        if not include_generic and not t.planes:
+            return None
         total, reasons = GENERIC_SCORE, ["通用"]
     elif total == 0:
         return None
@@ -63,11 +65,11 @@ def score(memory: Memory, cues: Cues, *, include_draft: bool = False) -> Recalle
 
 
 def recall(memories: list[Memory], cues: Cues, *, limit: int | None = None, max_chars: int | None = None,
-           include_draft: bool = False) -> list[Recalled]:
-    """触发条件对上的全部给出,按分数排序。默认不限条数和字数(2026-11-23 维护者定):原来默认 6 条、1500 字,
-    按名字命中的装备经验(M22、M23 每局出现 16~23 次)把只按界面触发的 M17(连败、血线告急时断利息补战力)挤掉,
-    三局各只出现 1 次;全部 26 条经验加起来才约 4k token,不值得截。limit、max_chars 留给要限量的调用方。"""
-    hits = [r for m in memories if (r := score(m, cues, include_draft=include_draft)) is not None]
+           include_draft: bool = False, include_generic: bool = True) -> list[Recalled]:
+    """触发条件对上的全部给出,按分数排序。默认不限条数和字数(2026-11-23 维护者定)。
+    include_generic=False 用于决策每回合动态召回:无触发条件的通用经验已常驻系统提示词,不每回合重复注入。"""
+    hits = [r for m in memories if (r := score(m, cues, include_draft=include_draft,
+                                               include_generic=include_generic)) is not None]
     hits.sort(key=lambda r: (-r.score, r.memory.created))
     out, used = [], 0
     for r in hits:

@@ -206,7 +206,7 @@ LOOKUP_TOOL = ToolSpec(
     description=("查资料,不操作游戏,结果直接返回。what 选查什么,query 填关键词或编号:"
                  "guides 按角色、羁绊、投资环境的名字查玩家分享的阵容攻略(多个词用空格分开),返回最多 5 篇摘要和编号;"
                  "guide 按攻略编号看全文(作者思路、前期中期和最终阵容、装备顺序、推荐投资策略);"
-                 "memory 按经验编号或关键词查经验原文;"
+                 "memory 按关键词查经验原文(多个词用空格分开);"
                  "equipment 按角色名查他在攻略最终阵容里常配的装备;"
                  "recipe 按装备成品名查合成材料,多个名字用空格分开;"
                  "role 按角色名查全部星级的前后台完整技能与数值(多个名字用空格分开);"
@@ -375,17 +375,38 @@ def pin_text(assigned=None) -> str:
             "站位,装备和推荐投资策略以它为准;商店没刷到它要的角色时先用手上的角色过渡,往它的阵容靠。这局 guide 字段不起作用。")
 
 
+def is_generic_memory(m: Memory) -> bool:
+    """无触发条件且不限位面的已采纳记忆属于通用经验,整段放进系统提示词,不再每回合重复注入。"""
+    return m.status == "approved" and m.triggers.empty() and not m.triggers.planes
+
+
+def _lesson_body(m: Memory) -> str:
+    body = "\n  ".join(line.strip() for line in m.content.strip().splitlines())
+    return f"- [{m.kind}] {m.title}\n  {body}"
+
+
 def system_prompt(rules: str, memories: list[Memory], guides=None, assigned=None) -> tuple[str, dict[str, Memory]]:
-    """系统提示词和经验编号。这里只放目录(编号、类型和标题;来源、置信度留在记忆库,2026-11-20 维护者),全量、整局不变;攻略全文由模型用 lookup 取(2026-11-18),
-    经验原文在触发条件对上时由程序附上(2026-11-19 维护者:经验可以主动推),其余也能用 lookup 查。"""
-    codes = {f"M{i}": m for i, m in enumerate((m for m in memories if m.status == "approved"), start=1)}
-    catalog = "\n".join(f"- {code} [{m.kind}] {m.title}" for code, m in codes.items()) or "(暂无)"
+    """系统提示词和已采纳记忆表。无触发条件的通用经验整段放进系统提示词(整局不变、可缓存);
+    带触发条件的经验在对上局面时由程序附上原文,其余可用 lookup memory 按关键词查。展示给模型的文本不带 M 编号。"""
+    approved = [m for m in memories if m.status == "approved"]
+    codes = {m.id: m for m in approved}
+    generics = [m for m in approved if is_generic_memory(m)]
+    if generics:
+        general_block = (
+            "## 通用经验\n\n"
+            "维护者和过去对局整理的常规经验,只供参考,请结合当前局面判断(其余按条件触发的经验会在对上局面时附上,也可用 lookup memory 按关键词查):\n\n"
+            + "\n".join(_lesson_body(m) for m in generics)
+        )
+    else:
+        general_block = ""
     guide_list = "\n".join(f"- {g.code} {g.title[:30]} 主 C {'、'.join(g.carries) or '?'}" + (f"({g.note})" if g.note else "")
                            for g in guides.guides) \
         if guides is not None and guides.guides else "(攻略没有开启)"
-    text = ((PROMPTS / "system.md").read_text(encoding="utf-8").replace("{memories}", catalog)
+    text = ((PROMPTS / "system.md").read_text(encoding="utf-8")
+            .replace("{general_memories}", general_block)
             .replace("{guides}", guide_list).replace("{pin}", pin_text(assigned))
             .replace("{rules}", rules))
+    text = re.sub(r"\n{3,}", "\n\n", text)
     return text, codes
 
 
@@ -401,32 +422,31 @@ class ScreenAgent:
         self.lookup_handler: Callable[[str, str], str] | None = None
 
     def lookup_memory(self, query: str, top: int = 3) -> str:
-        """按编号(M3)或关键词查经验原文。关键词按空格分开,标题、内容、触发条件里对上越多越靠前。"""
-        key = query.strip().upper()
-        if key in self.memory_codes:
-            found = [(key, self.memory_codes[key])]
+        """按关键词(或记忆 id)查经验原文。关键词按空格分开,标题、内容、触发条件里对上越多越靠前。"""
+        q = query.strip()
+        if q in self.memory_codes:
+            found = [(q, self.memory_codes[q])]
         else:
-            words = [w for w in re.split(r"[\s,,、;;]+", query) if w]
+            words = [w for w in re.split(r"[\s,，、;；]+", q) if w]
             scored = []
-            for code, m in self.memory_codes.items():
+            for idx, (mid, m) in enumerate(self.memory_codes.items()):
                 text = " ".join([m.content, *m.triggers.entities, *m.triggers.nodes, *m.triggers.screens])
                 hit = sum(2 if w in m.title else 1 if w in text else 0 for w in words)   # 标题里对上的排前面
                 if hit:
-                    scored.append((-hit, int(code[1:]), code, m))
-            found = [(code, m) for *_, code, m in sorted(scored)[:top]]
+                    scored.append((-hit, idx, mid, m))
+            found = [(mid, m) for *_, mid, m in sorted(scored)[:top]]
         if not found:
             return f"没有找到和「{query}」相关的经验"
-        return "\n".join(f"{code} [{m.kind}] {m.title}\n{m.content.strip()}" for code, m in found)
+        return "\n".join(f"[{m.kind}] {m.title}\n{m.content.strip()}" for _, m in found)
 
     def recall(self, cues: Cues) -> list[tuple[str, Memory]]:
-        """按触发条件挑当前适用的经验(已采纳的),返回(编号, 经验)。"""
-        hits = recall(list(self.memory_codes.values()), cues)
-        return [(self.memory_by_id[r.memory.id], r.memory) for r in hits]
+        """按触发条件挑当前适用的条件经验(无触发条件的通用经验已常驻系统提示词,不重复召回)。"""
+        hits = recall(list(self.memory_codes.values()), cues, include_generic=False)
+        return [(r.memory.id, r.memory) for r in hits]
 
     @staticmethod
     def lesson_text(code: str, m: Memory) -> str:
-        body = "\n  ".join(line.strip() for line in m.content.strip().splitlines())
-        return f"- {code} [{m.kind}] {m.title}\n  {body}"
+        return _lesson_body(m)
 
     def endpoint(self, role: str) -> ModelEndpoint:
         return self.endpoints.get(role) or self.endpoints["default"]
@@ -650,7 +670,7 @@ class ScreenAgent:
         if book is not None:
             episode.snapshot += "\n\n" + "\n\n".join(parts[len(head):])
         episode.recalled_ids = [m.id for _, m in hits]
-        return text, [f"{code} {m.title}" for code, m in hits]
+        return text, [f"[{m.kind}] {m.title}" for _, m in hits]
 
     def observation(self, episode: Episode, results: list[str], boxes: list[TextBox], *, screen: str,
                     hints: str = "", names: list[str] | None = None) -> tuple[str, list[str]]:
@@ -695,7 +715,7 @@ class ScreenAgent:
         if episode.book is not None:   # 压缩上下文后靠 snapshot 恢复,要完整的局面
             episode.snapshot = episode.book.render() + "\n\n" + "\n\n".join(whole + parts[2:])
         episode.recalled_ids = [m.id for _, m in hits]
-        return text, [f"{code} {m.title}" for code, m in hits]
+        return text, [f"[{m.kind}] {m.title}" for _, m in hits]
 
     @staticmethod
     def _ask(episode: Episode) -> str:

@@ -26,21 +26,22 @@ def agent():
 
 
 def test_memories_catalog_pushed_and_looked_up(tmp_path):
-    """系统提示词里是经验目录(编号、类型和标题);触发条件对上的经验程序在开场附上原文(维护者 2026-11-19),
-    lookup memory 按编号或关键词取原文(标题里对上的排前面)。"""
+    """通用经验整段进系统提示词(不带 M 编号);带触发条件的经验在对上局面时附上原文;
+    lookup memory 按关键词或 id 取原文(标题里对上的排前面)。"""
     from cwagent.memory import MemoryStore
 
     memories = MemoryStore(local_path=tmp_path / "memory.sqlite").public()
     a = ScreenAgent(endpoint(), FakeIndex(), memories, "规则")
-    piggy = next(code for code, m in a.memory_codes.items() if m.id == "m-20261114-piggy-bank")
-    assert f"- {piggy} [打法] 次元扑满主题" in a.system and "掉落超多战利品" not in a.system
+    # 通用经验在系统提示词里;条件经验(次元扑满)不放进系统提示词
+    assert "## 通用经验" in a.system and "没有连败奖励" in a.system
+    assert "掉落超多战利品" not in a.system and "## 经验目录" not in a.system
     book = RunLedger(environment="经济严重过热")
     ep = Episode(id=1, key=("prepare", "1-1"), screen="prepare", node="1-1", role="tactical", max_turns=4)
     text, recalled = a.opening(ep, [], ledger=book, nodes={"reward"})
-    assert any(r.startswith(f"{piggy} 次元扑满主题") for r in recalled)          # 选的投资环境触发
+    assert any("次元扑满主题" in r for r in recalled)          # 选的投资环境触发
     assert "## 相关经验" in text and "掉落超多战利品" in text
-    found_by_id = a.lookup_memory(piggy.lower())
-    assert found_by_id.startswith(f"{piggy} [打法] 次元扑满主题")
+    found_by_id = a.lookup_memory("m-20261114-piggy-bank")
+    assert found_by_id.startswith("[打法] 次元扑满主题")
     assert not any(note in found_by_id + text for note in ("来源", "已采纳", "已核实", "有依据未核实"))
     found = a.lookup_memory("扑满")
     assert found.splitlines()[0].endswith("抓次元扑满要带「基础伤害」的羁绊或击破角色,破韧能防止扑满逃跑") or \
@@ -339,7 +340,7 @@ def test_shop_cards_do_not_recall_memories():
     assert recalled == []
     ep = Episode(id=2, key=("prepare", "1-7"), screen="prepare", node="1-7", role="tactical", max_turns=4)
     _, recalled = a.opening(ep, shop_open + [box("开拓银轨", 0.07, 0.23)], ledger=RunLedger(), nodes={"battle"})
-    assert recalled == ["M1 开拓商店不会自动刷新"]
+    assert recalled == ["[机制] 开拓商店不会自动刷新"]
 
 
 def test_prepare_actions_in_rail_shop_say_close_first(monkeypatch):

@@ -52,7 +52,7 @@ def test_stale_entries_leave_the_input_but_stay_in_the_ledger():
     first, recalled = brain.opening(episode(1, "environment_choice"),
                                     boxes("能量概念股", "经济严重过热", "持续伤害概念股"), ledger=book)
     assert "奖励节点换成超级次元扑满" in first
-    assert "抓猪要带基础伤害" in first and recalled == ["M1 抓猪要带基础伤害"]   # 界面上出现了触发条目
+    assert "抓猪要带基础伤害" in first and recalled == ["[打法] 抓猪要带基础伤害"]   # 界面上出现了触发条目
     book.environment = "持续伤害概念股"                 # 选完环境
 
     # 商店里有托帕,卡面上带着「千星商会」标签
@@ -68,7 +68,7 @@ def test_stale_entries_leave_the_input_but_stay_in_the_ledger():
     assert "托帕&账账" not in third                                           # 商店里没买的不再带着
     assert "后期主 C" in third                                               # 笔记里的计划涉及的条目
     assert {"经济严重过热", "能量概念股", "托帕&账账"} <= set(book.entries)       # 档案里都还在
-    assert "M1" in book.lessons and book.active == []
+    assert len(book.lessons) == 1 and book.active == []
 
 
 def test_api_observation_redescribes_entry_that_left_the_current_set():
@@ -92,8 +92,8 @@ def test_observation_pushes_lesson_for_new_entry():
     first, recalled = brain.opening(ep, boxes(), ledger=book)
     assert "永动机" not in first and recalled == []
     text, recalled = brain.observation(ep, ["D 牌"], boxes("托帕&账账"), screen="prepare")
-    assert "## 新对上的经验" in text and "不戴放不出终结技" in text and recalled == ["M1 试用昔涟要戴永动机"]
-    assert book.active == ["M1"]
+    assert "## 新对上的经验" in text and "不戴放不出终结技" in text and recalled == ["[机制] 试用昔涟要戴永动机"]
+    assert book.active == [cyrene.id]
     again, recalled = brain.observation(ep, ["买下"], boxes("托帕&账账"), screen="prepare")
     assert "永动机" not in again and recalled == []
 

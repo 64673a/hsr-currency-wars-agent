@@ -354,13 +354,22 @@ class RunLedger:
                 self.delivered_levels.setdefault(n, set()).add(self.entry_levels.get(n, "full"))
         active = tuple(c for c in self.active if c in self.lessons)
         if active != self.delivered_lessons:
-            if active:
-                lines = [self.lessons[c] if c not in self.lessons_sent
-                         else self.lessons[c].splitlines()[0] + "(原文之前给过)" for c in active]
-                parts.append("## 当前适用的经验(已更新;之前给过、这里没列出的不再适用)\n" + "\n".join(lines))
-            else:
-                parts.append("## 当前适用的经验\n(之前给过的经验都不再适用)")
-            self.lessons_sent.update(active)
+            prev_set = set(self.delivered_lessons)
+            cur_set = set(active)
+            added = [c for c in active if c not in prev_set]
+            removed = [c for c in self.delivered_lessons if c not in cur_set]
+            lines = []
+            for c in added:
+                if c not in self.lessons_sent:
+                    lines.append(self.lessons[c])
+                else:
+                    lines.append(self.lessons[c].splitlines()[0] + "(再次适用,原文之前给过)")
+            for c in removed:
+                head = self.lessons[c].splitlines()[0].removeprefix("- ") if c in self.lessons else c
+                lines.append(f"- 不再适用:{head}")
+            if lines:
+                parts.append("## 适用经验变更(其余之前给过的适用经验不变)\n" + "\n".join(lines))
+            self.lessons_sent.update(added)
             self.delivered_lessons = active
         sections = self.state_sections()
         changed = [(t, c) for t, c in sections if self.delivered_state.get(t) != c]
