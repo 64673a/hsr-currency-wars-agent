@@ -32,7 +32,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--repo", default=DEFAULT_REPO, help="上游数据仓库")
     ap.add_argument("--ref", default="main", help="上游分支或 commit SHA")
     ap.add_argument("--season", type=int, default=2, help="赛季编号(默认 2)")
-    ap.add_argument("--check-official", action="store_true", help="校验 S2 角色 ID 与官方接口 role_list 100% 一一对应")
+    ap.add_argument("--min-roles", type=int, default=60, help="最少应抽到的赛季角色数(CI 自检)")
+    ap.add_argument("--check-official", action="store_true", help="校验 S2 角色 ID 与官方接口 role_list 100% 一一对应(需能连米游社)")
     ap.add_argument("--out", type=Path, required=True, help="输出 JSON 路径")
     args = ap.parse_args(argv)
 
@@ -43,6 +44,8 @@ def main(argv: list[str] | None = None) -> int:
     else:
         data = fetch_and_extract(repo=args.repo, ref=args.ref, season_id=args.season,
                                  official_role_ids=official_ids)
+    if len(data["roles"]) < args.min_roles:
+        raise ValueError(f"抽到的角色数过少:{len(data['roles'])} < {args.min_roles}")
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")

@@ -34,7 +34,7 @@ jobs:
           mkdir -p dist-gamedata
           uv run python scripts/extract_role_skills.py \
             --ref "${{ github.event.inputs.ref || 'main' }}" \
-            --check-official \
+            --min-roles 60 \
             --out dist-gamedata/role_skills.json
           sha256sum dist-gamedata/role_skills.json | cut -d' ' -f1 > dist-gamedata/role_skills.json.sha256
       - name: 发布到 gamedata 分支

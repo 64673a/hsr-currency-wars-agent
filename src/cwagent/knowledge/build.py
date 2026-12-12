@@ -154,6 +154,11 @@ def build(config: dict[str, Any], lineups: list[dict[str, Any]],
         if r.get("big_icon"):
             icons["roles_big"][rid] = r["big_icon"]
 
+    if role_skills:
+        missing_skills = [r.name for r in roles if r.id not in role_skills]
+        if missing_skills:
+            warnings.append(f"角色技能数值未覆盖 {len(missing_skills)} 个角色(沿用官方简述):{'、'.join(missing_skills[:5])}")
+
     # ---------------------------------------------------------------- 羁绊档位(从阵容合并)
     layers: dict[str, dict[int, tuple[int, str]]] = {}
     remarks: dict[str, list[str]] = {}
