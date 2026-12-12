@@ -47,6 +47,8 @@ function syncPercent(s: SyncState | null): number {
     }
     case 'pool':
       return 68;
+    case 'role_skills':
+      return 70;
     case 'build':
       return 72;
     case 'write':
@@ -265,8 +267,8 @@ function KindList({ kind, name, total, synced }: { kind: string; name: string; t
       )}
       <Drawer open={!!open} onOpenChange={(o) => !o && setOpen(null)}>
         {open && (
-          <DrawerContent title={open.name ?? open.title} description={name} side="right">
-            <Detail kind={kind} d={open} />
+          <DrawerContent title={open.name ?? open.title} description={name} side="right" className={kind === 'roles' ? styles.roleDrawer : undefined}>
+            <Detail key={open.id} kind={kind} d={open} />
           </DrawerContent>
         )}
       </Drawer>

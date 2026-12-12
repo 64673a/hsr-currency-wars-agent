@@ -1,9 +1,10 @@
 // 知识库条目的列表徽标、摘要行和详情(抽屉内容)。
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 
 import { Alert } from '@/components/arc/alert/alert';
 import { Badge, type BadgeColor } from '@/components/arc/badge/badge';
 import { CopyButton } from '@/components/arc/copy-button/copy-button';
+import SegmentedControl from '@/components/arc/segmented-control/segmented-control';
 import type { Item } from '@/lib/api';
 
 import styles from './knowledge.module.css';
@@ -11,6 +12,15 @@ import styles from './knowledge.module.css';
 // 费用沿用游戏里的颜色梯度:白、绿、蓝、紫、金,7 费阿哈单独一色
 const COST_COLOR: Record<number, BadgeColor | undefined> = { 2: 'teal', 3: 'sky', 4: 'violet', 5: 'amber', 7: 'rose' };
 const QUALITY_COLOR: Record<string, BadgeColor | undefined> = { 金色: 'amber', 棱彩: 'orchid' };
+const SKILL_TYPE_COLOR: Record<string, BadgeColor | undefined> = {
+  战技: 'sky',
+  终结技: 'amber',
+  天赋: 'teal',
+  固有行迹: 'teal',
+  欢愉技: 'orchid',
+  忆灵技: 'violet',
+  忆灵天赋: 'violet',
+};
 
 function Chips({ items, color }: { items?: string[]; color?: BadgeColor }) {
   if (!items?.length) return null;
@@ -115,7 +125,122 @@ function Flow({ d }: { d: Item }) {
   );
 }
 
+interface SkillNumItem {
+  type?: string;
+  name: string;
+  desc: string;
+  cond?: string;
+  trial_level?: number;
+}
+
+interface SkillNumbers {
+  stars?: number[];
+  star_stats?: string;
+  front?: SkillNumItem[];
+  back?: SkillNumItem[];
+}
+
+const SLASH_NUM_RE = /\d+(?:\.\d+)?%?(?:\/\d+(?:\.\d+)?%?)+/g;
+
+/** 把「生命增幅+0%/30%/60%/90%、速度增幅+0%/10%/20%/30%」拆成属性项。 */
+function parseStarStats(raw?: string): { name: string; value: string }[] {
+  if (!raw) return [];
+  return raw
+    .split('、')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((part) => {
+      const m = part.match(/^([^+-]+)([+-].*)$/);
+      return m ? { name: m[1].trim(), value: m[2].trim() } : { name: part, value: '' };
+    });
+}
+
+/** 识别按星级分行的技能描述(1星:...\n2星:...)。 */
+function parseStarBlocks(desc: string): { star: number; text: string }[] | null {
+  if (!/^\d+星:/.test(desc)) return null;
+  const blocks: { star: number; text: string }[] = [];
+  for (const chunk of desc.split(/(?=^\d+星:)/m)) {
+    const m = chunk.match(/^(\d+)星:([\s\S]*)$/);
+    if (m) blocks.push({ star: Number(m[1]), text: m[2].trim() });
+  }
+  return blocks.length > 0 ? blocks : null;
+}
+
+/** 渲染含星级斜杠数值的文本:选中单星时取对应星级值,选全部时高亮整段数值。 */
+function renderStarText(text: string, starIndex: number, starCount: number): ReactNode {
+  if (!text || starCount < 2) return text;
+  const nodes: ReactNode[] = [];
+  let last = 0;
+  for (const m of text.matchAll(SLASH_NUM_RE)) {
+    const idx = m.index ?? 0;
+    const prev = idx > 0 ? text[idx - 1] : '';
+    const token = m[0];
+    const parts = token.split('/');
+    const samePct = parts.every((p) => p.endsWith('%') === parts[0].endsWith('%'));
+    if (prev === '.' || prev === '/' || parts.length !== starCount || !samePct) continue;
+    if (idx > last) nodes.push(text.slice(last, idx));
+    const shown = starIndex >= 0 ? parts[starIndex] : token;
+    nodes.push(
+      <span key={idx} className={styles.starNum}>
+        {shown}
+      </span>,
+    );
+    last = idx + token.length;
+  }
+  if (last === 0) return text;
+  if (last < text.length) nodes.push(text.slice(last));
+  return nodes;
+}
+
+function SkillCard({ s, starIndex, selectedStar, starCount }: { s: SkillNumItem; starIndex: number; selectedStar: number | null; starCount: number }) {
+  const starBlocks = parseStarBlocks(s.desc);
+  const pickedBlock = starBlocks && selectedStar !== null ? starBlocks.find((b) => b.star === selectedStar) ?? starBlocks[0] : null;
+  return (
+    <article className={styles.skillCard}>
+      <div className={styles.skillHead}>
+        {s.type && (
+          <Badge size="sm" color={SKILL_TYPE_COLOR[s.type]}>
+            {s.type}
+          </Badge>
+        )}
+        <span className={styles.skillName}>{s.name}</span>
+        {s.trial_level != null && <Badge size="sm">试用 Lv.{s.trial_level}</Badge>}
+      </div>
+      {s.cond && <p className={styles.skillCond}>{renderStarText(s.cond, starIndex, starCount)}</p>}
+      {starBlocks ? (
+        pickedBlock ? (
+          <p className={styles.text}>{pickedBlock.text}</p>
+        ) : (
+          <div className={styles.steps}>
+            {starBlocks.map((b) => (
+              <div key={b.star} className={styles.step}>
+                <span className={styles.stepKey}>{b.star} 星</span>
+                <span className={styles.stepText}>{b.text}</span>
+              </div>
+            ))}
+          </div>
+        )
+      ) : (
+        <p className={styles.text}>{renderStarText(s.desc, starIndex, starCount)}</p>
+      )}
+    </article>
+  );
+}
+
 function Role({ d }: { d: Item }) {
+  const sn = d.skill_numbers as SkillNumbers | undefined;
+  const stars = sn?.stars ?? [];
+  const front = sn?.front ?? [];
+  const back = sn?.back ?? [];
+  const hasBoth = front.length > 0 && back.length > 0;
+  const [starVal, setStarVal] = useState('all');
+  const [side, setSide] = useState<'front' | 'back'>(front.length > 0 ? 'front' : 'back');
+
+  const selectedStar = starVal === 'all' ? null : Number(starVal);
+  const starIndex = selectedStar === null ? -1 : stars.indexOf(selectedStar);
+  const starStats = parseStarStats(sn?.star_stats);
+  const activeSkills = side === 'front' ? front : back;
+
   return (
     <>
       <Head d={d} sub={`${d.cost} 费 · ${d.position}${d.hidden ? ' · 隐藏角色' : ''}`} />
@@ -127,18 +252,77 @@ function Role({ d }: { d: Item }) {
         <dt>定位</dt>
         <dd>{d.tags.join('、') || '—'}</dd>
       </dl>
-      {d.skills.map((s: any) => (
-        <Block key={s.position} title={`${s.position}技能:${s.name}`}>
-          <div className={styles.steps}>
-            {s.stars.map((st: any) => (
-              <div key={st.star} className={styles.step}>
-                <span className={styles.stepKey}>{st.star} 星</span>
-                <span>{st.desc}</span>
+
+      {sn && (front.length > 0 || back.length > 0) ? (
+        <>
+          {stars.length > 1 && (
+            <div className={styles.roleBar}>
+              <SegmentedControl
+                label="星级"
+                value={starVal}
+                onValueChange={setStarVal}
+                options={[
+                  { value: 'all', label: '全部' },
+                  ...stars.map((st) => ({ value: String(st), label: `${st} 星` })),
+                ]}
+              />
+            </div>
+          )}
+
+          {starStats.length > 0 && (
+            <Block title="升星属性">
+              <div className={styles.statGrid}>
+                {starStats.map((st) => (
+                  <div key={st.name} className={styles.statCell}>
+                    <span className={styles.statName}>{st.name}</span>
+                    <span className={styles.statValue}>{renderStarText(st.value, starIndex, stars.length)}</span>
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
-        </Block>
-      ))}
+            </Block>
+          )}
+
+          {hasBoth ? (
+            <section className={styles.block}>
+              <SegmentedControl
+                label="站位技能"
+                value={side}
+                onValueChange={(v) => setSide(v as 'front' | 'back')}
+                options={[
+                  { value: 'front', label: '前台技能', accessory: <span className={styles.sideCount}>{front.length}</span> },
+                  { value: 'back', label: '后台技能', accessory: <span className={styles.sideCount}>{back.length}</span> },
+                ]}
+              />
+              <div className={styles.skillList}>
+                {activeSkills.map((s, i) => (
+                  <SkillCard key={`${side}-${i}-${s.name}`} s={s} starIndex={starIndex} selectedStar={selectedStar} starCount={stars.length} />
+                ))}
+              </div>
+            </section>
+          ) : (
+            <Block title={front.length > 0 ? '前台技能' : '后台技能'}>
+              <div className={styles.skillList}>
+                {activeSkills.map((s, i) => (
+                  <SkillCard key={`${side}-${i}-${s.name}`} s={s} starIndex={starIndex} selectedStar={selectedStar} starCount={stars.length} />
+                ))}
+              </div>
+            </Block>
+          )}
+        </>
+      ) : (
+        d.skills.map((s: any) => (
+          <Block key={s.position} title={`${s.position}技能:${s.name}`}>
+            <div className={styles.steps}>
+              {s.stars.map((st: any) => (
+                <div key={st.star} className={styles.step}>
+                  <span className={styles.stepKey}>{st.star} 星</span>
+                  <span>{st.desc}</span>
+                </div>
+              ))}
+            </div>
+          </Block>
+        ))
+      )}
     </>
   );
 }
