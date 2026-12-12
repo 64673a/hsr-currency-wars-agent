@@ -26,11 +26,24 @@ class ToolCall(BaseModel):
 
 
 class Usage(BaseModel):
+    """统一的 token 用量口径:input_tokens 始终是总输入(含缓存读/写),uncached_input_tokens 是未命中缓存的部分。"""
+
     input_tokens: int = 0
+    uncached_input_tokens: int = 0
     output_tokens: int = 0
     cache_read_tokens: int = 0
     cache_write_tokens: int = 0
     reasoning_tokens: int = 0   # 输出中用于思考的部分(接口提供时才有)
+
+    def __add__(self, other: "Usage") -> "Usage":
+        return Usage(
+            input_tokens=self.input_tokens + other.input_tokens,
+            uncached_input_tokens=self.uncached_input_tokens + other.uncached_input_tokens,
+            output_tokens=self.output_tokens + other.output_tokens,
+            cache_read_tokens=self.cache_read_tokens + other.cache_read_tokens,
+            cache_write_tokens=self.cache_write_tokens + other.cache_write_tokens,
+            reasoning_tokens=self.reasoning_tokens + other.reasoning_tokens,
+        )
 
 
 class ImageInput(BaseModel):

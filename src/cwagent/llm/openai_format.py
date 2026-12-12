@@ -136,15 +136,20 @@ def parse_response(data: dict[str, Any]) -> LLMResponse:
     usage = data.get("usage") or {}
     prompt_details = usage.get("prompt_tokens_details") or {}
     completion_details = usage.get("completion_tokens_details") or {}
+    total_input = usage.get("prompt_tokens") or 0
+    # DeepSeek 用 prompt_cache_hit_tokens 表示缓存命中
+    cache_read = prompt_details.get("cached_tokens") or usage.get("prompt_cache_hit_tokens") or 0
+    cache_write = usage.get("cache_creation_input_tokens") or 0
+    uncached = max(0, total_input - cache_read - cache_write)
     return LLMResponse(
         text=text.strip(),
         reasoning=reasoning.strip(),
         tool_calls=calls,
-        usage=Usage(input_tokens=usage.get("prompt_tokens") or 0,
+        usage=Usage(input_tokens=total_input,
+                    uncached_input_tokens=uncached,
                     output_tokens=usage.get("completion_tokens") or 0,
-                    # DeepSeek 用 prompt_cache_hit_tokens 表示缓存命中
-                    cache_read_tokens=(prompt_details.get("cached_tokens")
-                                       or usage.get("prompt_cache_hit_tokens") or 0),
+                    cache_read_tokens=cache_read,
+                    cache_write_tokens=cache_write,
                     reasoning_tokens=completion_details.get("reasoning_tokens") or 0),
         stop_reason=choice.get("finish_reason") or "",
         model=data.get("model", ""),

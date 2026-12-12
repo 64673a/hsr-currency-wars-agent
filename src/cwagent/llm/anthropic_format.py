@@ -116,14 +116,19 @@ def parse_response(data: dict[str, Any]) -> LLMResponse:
                 parse_error=None if isinstance(args, dict) else "参数不是 JSON 对象",
             ))
     usage = data.get("usage") or {}
+    # Anthropic 的 input_tokens 只含未缓存部分;统一归一化成总输入,未缓存另记在 uncached_input_tokens
+    uncached = usage.get("input_tokens") or 0
+    cache_read = usage.get("cache_read_input_tokens") or 0
+    cache_write = usage.get("cache_creation_input_tokens") or 0
     return LLMResponse(
         text="\n".join(texts).strip(),
         reasoning="\n\n".join(thoughts).strip(),
         tool_calls=calls,
-        usage=Usage(input_tokens=usage.get("input_tokens") or 0,
+        usage=Usage(input_tokens=uncached + cache_read + cache_write,
+                    uncached_input_tokens=uncached,
                     output_tokens=usage.get("output_tokens") or 0,
-                    cache_read_tokens=usage.get("cache_read_input_tokens") or 0,
-                    cache_write_tokens=usage.get("cache_creation_input_tokens") or 0),
+                    cache_read_tokens=cache_read,
+                    cache_write_tokens=cache_write),
         stop_reason=data.get("stop_reason") or "",
         model=data.get("model", ""),
         message_raw=data.get("content") or [],

@@ -368,6 +368,12 @@ function ConfigForm({ settings, models, onSaved }: { settings: Settings; models:
               <Switch aria-labelledby={`${id}-guides`} checked={s.agent.use_guides} onCheckedChange={(on) => agent({ use_guides: on })} />
             </div>
           </div>
+          <div className={page.field}>
+            <span id={`${id}-memories`} className={page.fieldLabel}>启用经验记忆</span>
+            <div className={page.switchControl}>
+              <Switch aria-labelledby={`${id}-memories`} checked={s.agent.use_memories} onCheckedChange={(on) => agent({ use_memories: on })} />
+            </div>
+          </div>
         </div>
       </section>
 

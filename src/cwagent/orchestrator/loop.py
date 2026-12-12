@@ -296,8 +296,7 @@ class Trace:
         img.save(self.root / name, quality=72)
         return name
 
-    def request(self, step: int, system: str, messages) -> str:
-        """保存实际请求,图片按内容引用,回放保留消息角色和工具结果。"""
+    def _serialize_messages(self, messages) -> list[dict]:
         serialized = []
         for message in messages:
             item = message.model_dump(exclude={"images", "snapshot"})
@@ -308,9 +307,26 @@ class Trace:
                     self._image_paths[digest] = save_image(self.root, digest + ".jpg", image)
                 item["images"].append({**image.model_dump(exclude={"data"}), "path": self._image_paths[digest]})
             serialized.append(item)
+        return serialized
+
+    def request(self, step: int, system: str, messages, *, tools: list[dict] | None = None,
+                subrequests: list[dict] | None = None) -> str:
+        """保存实际请求,图片按内容引用,回放保留消息角色、工具定义和本轮所有子请求(lookup、无效重问、网络重试)。"""
+        payload: dict = {"system": system, "messages": self._serialize_messages(messages)}
+        if tools is not None:
+            payload["tools"] = tools
+        if subrequests:
+            subs = []
+            for sub in subrequests:
+                entry = {k: v for k, v in sub.items() if k not in ("messages", "system", "tools")}
+                if sub.get("system") and sub["system"] != system:
+                    entry["system"] = sub["system"]
+                entry["messages"] = self._serialize_messages(sub.get("messages") or [])
+                subs.append(entry)
+            payload["subrequests"] = subs
         path = self.root / "requests" / f"{step:04d}.json"
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"system": system, "messages": serialized}, ensure_ascii=False, default=_plain), encoding="utf-8")
+        path.write_text(json.dumps(payload, ensure_ascii=False, default=_plain), encoding="utf-8")
         return path.relative_to(self.root).as_posix()
 
     def pending(self, step: int, **info) -> PendingDecision:
@@ -339,7 +355,8 @@ class Runner:
                  on_companion: Callable[[str, str], None] | None = None, log: Callable[[str], None] = print,
                  difficulty: str = "A8-1", portraits: Portraits | None = None, prepare_turns: int = 8,
                  settle: bool = True, equipment: EquipmentBook | None = None, guides: GuideAdvisor | None = None,
-                 trailblazer: str = "", guide: Guide | None = None):
+                 trailblazer: str = "", guide: Guide | None = None,
+                 on_memories_injected: Callable[[list[str]], None] | None = None):
         self.device = device
         self.difficulty = difficulty
         self.brain = brain
@@ -348,6 +365,7 @@ class Runner:
         self.ocr = Timed(Aliased(ocr or Ocr(), {trailblazer: "开拓者"}) if trailblazer.strip() else (ocr or Ocr()))
         self.portraits = portraits
         self.on_companion = on_companion
+        self.on_memories_injected = on_memories_injected
         self.log = log
         self.prepare_turns = prepare_turns
         self.settle_frames = settle
@@ -2020,8 +2038,21 @@ class Runner:
         record["decision"] = to_jsonable(decision)
         if self._lookups:   # 这一轮(接口模型)或上一轮以来(外部 agent 通过 MCP)查过的资料
             record["decision"]["lookups"], self._lookups = self._lookups, []
-        if ep.request_messages:
-            record["request"] = self.trace.request(n, self.brain.system, ep.request_messages)
+        if decision.recalled_ids and self.on_memories_injected is not None:
+            try:
+                self.on_memories_injected(decision.recalled_ids)
+            except Exception as e:  # noqa: BLE001 - 统计写入失败不影响对局
+                self.log(f"记录记忆注入次数出错:{type(e).__name__}: {e}")
+        records = getattr(ep, "request_records", None)
+        if records:
+            last = records[-1]
+            record["request"] = self.trace.request(
+                n, last.get("system") or self.brain.system, last.get("messages") or ep.request_messages,
+                tools=last.get("tools"), subrequests=records,
+            )
+        elif ep.request_messages:
+            sent_sys = profile.with_prompt(self.brain.system) if profile is not None else self.brain.system
+            record["request"] = self.trace.request(n, sent_sys, ep.request_messages)
         if decision.perception_issues:
             record["perception_issues"] = decision.perception_issues
         if decision.error:

@@ -84,7 +84,8 @@ def build_runner(cfg: AppConfig, device, *, model: str | None = None, effort: Ef
                  guide: str | None = None, log=print) -> tuple[Runner, Path]:
     eps = endpoints(cfg, model, effort)
     endpoint = eps["default"]
-    memories = [m for m, _ in MemoryStore().all()]
+    memory_store = MemoryStore() if cfg.agent.use_memories else None
+    memories = [m for m, _ in memory_store.all()] if memory_store is not None else []
     guides = load_guides() if cfg.agent.use_guides else None
     assigned = find_guide(guide, guides) if guide else None
     index = NameIndex(paths.knowledge_db(), guide_stats=cfg.agent.use_guides)
@@ -98,10 +99,12 @@ def build_runner(cfg: AppConfig, device, *, model: str | None = None, effort: Ef
     runner = Runner(device, brain, trace, ocr=ocr, log=log, difficulty=cfg.agent.difficulty, portraits=load_portraits(),
                     on_companion=lambda name, desc: book.record(name, desc=desc, screenshot=str(run_dir / "shots")),
                     prepare_turns=cfg.agent.max_tactical_calls_per_stage, equipment=load_equipment(),
-                    guides=guides, trailblazer=cfg.agent.trailblazer_name, guide=assigned)
+                    guides=guides, trailblazer=cfg.agent.trailblazer_name, guide=assigned,
+                    on_memories_injected=memory_store.mark_injected if memory_store is not None else None)
     trace.meta(profile=endpoint.name, model=endpoint.model, effort=endpoint.reasoning_effort,
                session_id=endpoint.session_id, ocr=ocr.backend,
                difficulty=cfg.agent.difficulty, roles={k: v.name for k, v in eps.items() if k != "default"},
+               use_guides=cfg.agent.use_guides, use_memories=cfg.agent.use_memories,
                guide=f"{assigned.code} {assigned.title}" if assigned else None,
                started_at=time.strftime("%Y-%m-%d %H:%M:%S"),
                # 跑这局的进程:网页据此判断对局还在不在跑(崩溃、被结束时写不进结束时间)

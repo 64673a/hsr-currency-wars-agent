@@ -65,6 +65,20 @@ def _int(v) -> int | None:
         return None
 
 
+def _total_input(usage: dict | None) -> int:
+    """总输入 token:新记录的 input_tokens 已按格式归一化;旧 Anthropic 记录的 input_tokens 只含未缓存部分,兼容补齐。"""
+    if not isinstance(usage, dict):
+        return 0
+    inp = _int(usage.get("input_tokens")) or 0
+    if "uncached_input_tokens" in usage:
+        return inp
+    cr = _int(usage.get("cache_read_tokens")) or 0
+    cw = _int(usage.get("cache_write_tokens")) or 0
+    if cw > 0 or (cr > 0 and inp < cr):
+        return inp + cr + cw
+    return inp
+
+
 def _plain(texts: list[str]) -> list[str]:
     """记录里的文字带坐标前缀「(0.499,0.212) 挑战结束」,去掉坐标。"""
     return [re.sub(r"^\([\d.]+,[\d.]+\) ", "", t) for t in texts]
@@ -144,7 +158,7 @@ def node_rows(steps: list[dict]) -> list[NodeRow]:
         if decision and current:
             rw = row(current)
             rw.calls += 1
-            rw.tokens += _int((decision.get("usage") or {}).get("input_tokens")) or 0
+            rw.tokens += _total_input(decision.get("usage"))
         actions = [str(a) for a in (r.get("actions") or [])]
         picks: list[str] = []
         if screen in CHOICE_NAMES and decision:
@@ -247,7 +261,7 @@ def render(run: Path) -> str:
             meta = {}
     rows = node_rows(steps)
     calls = sum(1 for r in steps if r.get("decision"))
-    tokens = sum(_int(((r.get("decision") or {}).get("usage") or {}).get("input_tokens")) or 0 for r in steps)
+    tokens = sum(_total_input((r.get("decision") or {}).get("usage")) for r in steps)
     fights = [r for r in rows if r.result]
     # 外部 agent 用的是它自己工具里的模型,请求次数和 token 程序看不到;「调用」只是交上来的回答次数
     external = (meta.get("profile") or meta.get("model")) == EXTERNAL

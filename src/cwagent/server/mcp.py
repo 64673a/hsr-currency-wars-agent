@@ -149,12 +149,15 @@ def _turn_text(turn: Turn) -> str:
 def _rules_text() -> str:
     if BRIDGE.system:
         return BRIDGE.system
+    from ..config import ConfigStore
     from ..memory import MemoryStore
-
     from ..orchestrator.session import load_guides
 
+    cfg = ConfigStore().load()
     rules = load_rules(paths.root() / "knowledge" / "rules.md")
-    return system_prompt(rules, [m for m, _ in MemoryStore().all()], load_guides())[0]
+    memories = [m for m, _ in MemoryStore().all()] if cfg.agent.use_memories else []
+    guides = load_guides() if cfg.agent.use_guides else None
+    return system_prompt(rules, memories, guides)[0]
 
 
 class Tools:

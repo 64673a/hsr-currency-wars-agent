@@ -43,11 +43,18 @@ def _fail(message: str) -> None:
 
 @app.command("replay")
 def replay_run(run: Path, models: str = typer.Option(..., "--models"),
-               start: int = typer.Option(0, "--start"), end: int | None = typer.Option(None, "--end")) -> None:
+               start: int = typer.Option(0, "--start"), end: int | None = typer.Option(None, "--end"),
+               lookup: str = typer.Option("saved_or_live", "--lookup",
+                                          help="lookup 数据来源:saved_or_live / saved / live / none"),
+               system_file: Path | None = typer.Option(None, "--system-file", help="用指定文件覆盖系统提示词"),
+               out_tag: str = typer.Option("", "--out-tag", help="输出文件名后缀,便于同一模型多组对比")) -> None:
     """把历史局面及原样截图交给指定模型,只比较回答、不操作游戏。"""
     from .replay.runner import replay
     from . import paths
 
+    if lookup not in ("saved_or_live", "saved", "live", "none"):
+        _fail("lookup 只能是 saved_or_live、saved、live 或 none")
+    system_override = system_file.read_text(encoding="utf-8") if system_file else None
     directory = run if run.is_dir() else paths.runs_dir() / run
     cfg = ConfigStore().load()
     for name in models.split(","):
@@ -55,7 +62,8 @@ def replay_run(run: Path, models: str = typer.Option(..., "--models"),
         if endpoint.format == "external":
             _fail("离线回放请指定 API 模型档案")
         try:
-            typer.echo(str(replay(directory, endpoint, start=start, end=end)))
+            typer.echo(str(replay(directory, endpoint, start=start, end=end, lookup_mode=lookup,
+                                  system_override=system_override, out_tag=out_tag)))
         except (OSError, ValueError) as e:
             _fail(str(e))
 

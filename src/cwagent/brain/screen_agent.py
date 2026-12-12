@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from ..config import ModelEndpoint
 from ..knowledge.index import NameIndex, format_entities
-from ..llm import ImageInput, LLMError, LLMResponse, Message, ToolSpec, complete
+from ..llm import ImageInput, LLMError, LLMResponse, Message, ToolSpec, Usage, complete
 from ..memory import Cues, Memory, recall
 from ..vision.ocr import TextBox
 from ..vision.shop import off_shop
@@ -289,6 +289,8 @@ class Episode:
     annotation: str = ""
     view: str = ""                                     # 上一轮发出去的完整局面块(界面提示、识别的局面、标号表)
     request_messages: list[Message] = field(default_factory=list)
+    request_records: list[dict[str, Any]] = field(default_factory=list)   # 这一轮决策里的每个子请求(lookup、撤回重问、网络重试)
+    recalled_ids: list[str] = field(default_factory=list)                 # 这一轮注入的记忆 id(供 mark_injected)
     chosen: dict[str, tuple[str, str]] = field(default_factory=dict)
     spotlight_role: str = ""
     free_looks: int = 0                                # 只做了 zoom / inspect 的轮数(不占决策次数,有上限)
@@ -308,6 +310,8 @@ class Decision:
     prompt: str                    # 这一轮发给模型的新内容(开场或执行结果 + 新界面)
     response: LLMResponse | None
     recalled: list[str] = field(default_factory=list)
+    recalled_ids: list[str] = field(default_factory=list)
+    usage: Usage | None = None     # 本轮所有子请求汇总用量(单次请求时等于 response.usage)
     error: str = ""
     episode: int = 0
     turn: int = 0
@@ -508,6 +512,7 @@ class ScreenAgent:
         text = "\n\n".join(p for p in parts if p)
         if book is not None:
             episode.snapshot += "\n\n" + "\n\n".join(parts[len(head):])
+        episode.recalled_ids = [m.id for _, m in hits]
         return text, [f"{code} {m.title}" for code, m in hits]
 
     def observation(self, episode: Episode, results: list[str], boxes: list[TextBox], *, screen: str,
@@ -544,6 +549,7 @@ class ScreenAgent:
         text = "\n\n".join(parts)
         if episode.book is not None:   # 压缩上下文后靠 snapshot 恢复,要完整的局面
             episode.snapshot = episode.book.render() + "\n\n" + "\n\n".join(whole + parts[2:])
+        episode.recalled_ids = [m.id for _, m in hits]
         return text, [f"{code} {m.title}" for code, m in hits]
 
     @staticmethod
@@ -576,29 +582,48 @@ class ScreenAgent:
                                             cache_at=0 if episode.messages else episode.cache_at))
         episode.turns += 1
         endpoint = self.endpoint(episode.role)
-        base = dict(prompt=text, recalled=recalled or [], episode=episode.id, turn=episode.turns, role=episode.role)
+        base = dict(prompt=text, recalled=recalled or [], recalled_ids=list(episode.recalled_ids),
+                    episode=episode.id, turn=episode.turns, role=episode.role)
+        episode.request_records = []
         resp: LLMResponse | None = None
+        total_usage: Usage | None = None
         last_error = ""
         note: Message | None = None    # 撤回无效回复后留下的错误说明(重问时给模型看)
         withdrawn: list[dict[str, Any]] = []
         tries, looks, requests = 0, 0, 0
         started = time.monotonic()
+        tools = [ACT_TOOL, LOOKUP_TOOL]
+        tools_dump = [t.model_dump() for t in tools]
+        sent_system = endpoint.with_prompt(self.system)
 
         def done(d: Decision) -> Decision:
             d.model_s, d.requests, d.withdrawn = round(time.monotonic() - started, 3), requests, withdrawn
+            d.usage = total_usage or (d.response.usage if d.response else None)
             return d
 
         while tries < 2:  # 输出不合法时带着错误重问一次;查资料的几轮不算
+            sent_messages = list(episode.messages)
             try:
-                episode.request_messages = list(episode.messages)
+                episode.request_messages = sent_messages
                 requests += 1
-                resp = complete(endpoint, self.system, episode.messages, [ACT_TOOL, LOOKUP_TOOL], on_delta=on_delta)
+                resp = complete(endpoint, self.system, episode.messages, tools, on_delta=on_delta)
             except LLMError as e:
+                episode.request_records.append({
+                    "kind": "error", "system": sent_system, "tools": tools_dump, "messages": sent_messages,
+                    "error": str(e),
+                })
                 episode.messages, episode.pending, episode.turns = snapshot
                 return done(Decision("", [], None, [], response=None, error=str(e), **base))
+            total_usage = (total_usage + resp.usage) if total_usage is not None else resp.usage
+            sub: dict[str, Any] = {
+                "kind": "act", "system": sent_system, "tools": tools_dump, "messages": sent_messages,
+                "attempts": resp.attempts, "latency_s": resp.latency_s, "usage": resp.usage.model_dump(),
+            }
+            episode.request_records.append(sub)
             episode.messages.append(resp.as_message())
             asked = [c for c in resp.tool_calls if c.name == "lookup"]
             if asked and not any(c.name == "act" for c in resp.tool_calls):
+                sub["kind"] = "lookup"
                 if looks >= LOOKUPS:
                     tries += 1              # 查满了还在查:按一次无效输出算,免得一直查下去
                     last_error = f"这一轮查资料已经 {LOOKUPS} 次,还在调用 lookup,没有调用 act"
@@ -644,6 +669,8 @@ class ScreenAgent:
                     last_error = "; ".join(f"{'.'.join(map(str, er['loc']))}: {er['msg']}" for er in e.errors()[:5])
                 except ValueError as e:
                     last_error = str(e)
+            sub["kind"] = "retry_invalid"
+            sub["error"] = last_error
             # 撤回这次无效的回复,只留一句错误说明:错的回复留在对话里,模型会照着同一种写法接着错
             # (2026-11-30 DeepSeek 把 actions 写进了 analysis,之后的回复都照抄这种写法,1-3 备战连着 3 轮没执行)
             episode.messages.pop()
@@ -727,10 +754,12 @@ def action_text(a: Action) -> str:
 
 def to_jsonable(d: Decision) -> dict[str, Any]:
     r = d.response
+    usage = d.usage or (r.usage if r else None)
     return {"analysis": d.analysis, "alternatives": d.alternatives,
             "actions": [a.model_dump(exclude_none=True) for a in d.actions],
             "run_notes": d.run_notes, "notes": [n.model_dump() for n in d.notes], "recalled": d.recalled,
-            "error": d.error, "reasoning": r.reasoning if r else "", "usage": r.usage.model_dump() if r else None,
+            **({"recalled_ids": d.recalled_ids} if d.recalled_ids else {}),
+            "error": d.error, "reasoning": r.reasoning if r else "", "usage": usage.model_dump() if usage else None,
             "latency_s": r.latency_s if r else None, "model_s": d.model_s, "requests": d.requests,
             "model": r.model if r else "",
             "episode": d.episode, "turn": d.turn, "role": d.role, "prompt": d.prompt, "guide": d.guide,
