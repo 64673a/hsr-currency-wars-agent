@@ -32,7 +32,7 @@ PROPS = {"ExtraLuckChance": "幸运一击率", "ExtraComboRate": "连击率", "E
     ("【召唤力】<variableproperty name=ExtraSummonPower  display=icon>:每点", "【召唤力】:每点"),
     ("<textswitch cond=traitlayer param=1,4>(4)大饭店:翻倍。</textswitch>", "(4)大饭店:翻倍。"),
     ("星级:<variable name=X format=i>", "星级:(局内实时值)"),
-    ('当前装备数:\xa0<variable name="">\xa0<value>/<threshold>\xa0</variable>', "当前装备数: (局内实时值)"),
+    ('当前装备数:\xa0<variable name="">\xa0<value>/<threshold>\xa0</variable>', ""),
     ("效果。\\n\\n<color=#b4b4b4><i>「风味」</i></color>", "效果。"),
     ("<property type=StanceBreakAddedRatio display=all>提高", "击破效率提高"),
     (None, ""),

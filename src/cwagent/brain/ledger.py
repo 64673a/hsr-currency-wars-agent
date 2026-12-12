@@ -139,13 +139,35 @@ class RunLedger:
         self.lessons[code] = text.strip()
         return True
 
-    def kept(self) -> list[str]:
-        """不在界面上也一直相关的条目:选的投资环境、拿到的投资策略、主角光环、身上的装备、道具。
+    def kept_typed(self) -> list[tuple[str | None, str]]:
+        """不在界面上也一直相关的条目,带类别以免星徽和同名投资策略撞名。
         道具的说明在档案里的名字是「道具:名字」(程序从道具图鉴写进去的)。"""
-        names = ([self.environment] if self.environment else []) + self.strategies + self.spotlights
-        names += [item for items in self.equipped.values() for item in items]
-        names += [name for name, _ in self.items.values()] + [f"道具:{n}" for n in self.held]
-        return list(dict.fromkeys(n for n in names if n))
+        out: list[tuple[str | None, str]] = []
+        seen: set[tuple[str | None, str]] = set()
+
+        def put(kind: str | None, name: str) -> None:
+            if name and (kind, name) not in seen:
+                seen.add((kind, name))
+                out.append((kind, name))
+
+        if self.environment:
+            put("portals", self.environment)
+        for s in self.strategies:
+            put("augments", s)
+        for s in self.spotlights:
+            put("spotlights", s)
+        for items in self.equipped.values():
+            for item in items:
+                put("equipment", family(item))
+        for name, _ in self.items.values():
+            put(None, name)
+        for n in self.held:
+            put(None, f"道具:{n}")
+        return out
+
+    def kept(self) -> list[str]:
+        """兼容旧调用:返回不在界面上也一直相关的条目名。"""
+        return list(dict.fromkeys(name for _, name in self.kept_typed()))
 
     def kinds_near(self, node: str | None) -> set[str]:
         """当前节点和下一个节点的类型(记忆按「当前或下一个节点」触发,设计文档 3.6)。"""
@@ -241,14 +263,20 @@ class RunLedger:
         return "## 当前状态\n" + "\n\n".join(f"### {t}\n{c}" for t, c in self.state_sections())
 
     def fact_described(self, name: str) -> bool:
-        """投资环境、投资策略、主角光环在「整局已知事实」里已经带完整官方描述时,不在「条目说明」里重复贴一遍。"""
+        """投资环境、投资策略、主角光环在「整局已知事实」里已经带完整官方描述时,不在「条目说明」里重复贴一遍;
+        奇遇伙伴在详情页读到本局真实效果后,不再发知识库里其他局的可能变体。"""
         entry = self.entries.get(name, "")
+        if entry.startswith("- [奇遇] "):
+            if any(f.startswith("本局奇遇伙伴(详情页读到):") for f in self.facts):
+                return True
+            return False
         if not entry.startswith(("- [投资环境] ", "- [投资策略] ", "- [主角光环] ")):
             return False
-        prefix = f"{name}:"
+        display = name.split(":", 1)[1] if ":" in name and not name.startswith("道具:") else name
+        prefix = f"{display}:"
         pos = entry.find(prefix)
         body = entry[pos + len(prefix):].strip() if pos >= 0 else ""
-        return bool(body) and any(name in f and body in f for f in self.facts)
+        return bool(body) and any(display in f and body in f for f in self.facts)
 
     def render_entries(self, *, with_stats: bool = True) -> str:
         current = []

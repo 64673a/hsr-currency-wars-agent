@@ -183,6 +183,7 @@ class PrepareExecutor:
         self.frame = None         # 最近一次截图
         self.counts: dict[str, int] | None = None   # 前台、后台的格子数(Runner 识别阵容时更新)
         self.deployed: str | None = None            # 「已上场/上限」,如 5/6(Runner 读 HUD 时更新)
+        self.deployed_stale: bool = False           # 本轮没从画面读到上场人数时标为过期,不用旧缓存拦上场
         self.level: int | None = None               # 当前等级(Runner 读 HUD / buy_exp 时更新;roll 按等级定默认的高费停)
         self.node: str | None = None                # 当前节点(Runner 每步更新)
         # 少人出战由模型决定:节点 → 告诉模型「人数未达上限」时的上场人数;模型看着这个人数又发出战才确认
@@ -292,6 +293,7 @@ class PrepareExecutor:
             self.level = after
         if before is None or after is None:
             self.deployed = None
+            self.deployed_stale = True
             return ""
         if after > before:
             if self.deployed:
@@ -872,7 +874,7 @@ class PrepareExecutor:
                             failed = True
                             continue
                         up = a.zone == "bench" and a.to_zone != "bench"
-                        if up and occupied is not None and dst not in occupied and full(self.deployed):
+                        if up and occupied is not None and dst not in occupied and not self.deployed_stale and full(self.deployed):
                             out.results.append(f"{text}:上场已满({self.deployed}),先把场上的角色移回备战席或卖掉,"
                                                "或者升级")
                             failed = True

@@ -232,14 +232,33 @@ def _label(line: str, section: str) -> str:
     return head if head and len(head) <= 12 and head != line.removeprefix("- ").strip() else section
 
 
+def _parse_view_lines(text: str) -> list[tuple[str, str, str]]:
+    """把局面块拆成 (section, label, line) 列表,跳过标题和空行。"""
+    items: list[tuple[str, str, str]] = []
+    lines = text.splitlines()
+    section = ""
+    for i, line in enumerate(lines):
+        nxt = lines[i + 1] if i + 1 < len(lines) else ""
+        if line.startswith("## ") or (line.endswith(":") and nxt.startswith("- ")):
+            section = re.split(r"[(:]", line.removeprefix("## "), maxsplit=1)[0].strip()
+            continue
+        if not line.strip():
+            continue
+        items.append((section, _label(line, section), line))
+    return items
+
+
 def view_delta(prev: str, now: str) -> str:
-    """回合内后续轮的局面块:只留和上一轮不同的行,变了的行带上所属的小标题;相同的只报名字。上一轮没有时原样返回。"""
+    """回合内后续轮的局面块:只留和上一轮不同的行,变了的行带上所属的小标题;相同的只报名字,消失的明确列出。"""
     if not prev:
         return now
-    old = set(prev.splitlines())
+    prev_items = _parse_view_lines(prev)
+    old = {line for _, _, line in prev_items}
     lines = now.splitlines()
     out: list[str] = []
     same: list[str] = []
+    now_lines: set[str] = set()
+    now_labels: set[tuple[str, str]] = set()
     section, header = "", None
     for i, line in enumerate(lines):
         nxt = lines[i + 1] if i + 1 < len(lines) else ""
@@ -249,8 +268,10 @@ def view_delta(prev: str, now: str) -> str:
             continue
         if not line.strip():
             continue
+        now_lines.add(line)
+        name = _label(line, section)
+        now_labels.add((section, name))
         if line in old:
-            name = _label(line, section)
             if name and name not in same:
                 same.append(name)
             continue
@@ -258,6 +279,15 @@ def view_delta(prev: str, now: str) -> str:
             out.append(header)
             header = None
         out.append(line)
+    removed: list[str] = []
+    for sec, label, line in prev_items:
+        if line in now_lines or (sec, label) in now_labels:
+            continue
+        tag = label or line
+        if tag not in removed:
+            removed.append(tag)
+    if removed:
+        out.append("(相比上一轮已移除:" + "、".join(removed) + ")")
     if same:
         out.append("(和上一轮相同,没再列出:" + "、".join(same) + ")")
     return "\n".join(out)
@@ -288,6 +318,8 @@ class Episode:
     snapshot: str = ""
     annotation: str = ""
     view: str = ""                                     # 上一轮发出去的完整局面块(界面提示、识别的局面、标号表)
+    last_screen: str = ""                              # 上一轮的界面类型(切换界面时发完整局面)
+    last_annotation: str = ""                          # 上一轮的标号对照表(标号变化时发完整局面)
     request_messages: list[Message] = field(default_factory=list)
     request_records: list[dict[str, Any]] = field(default_factory=list)   # 这一轮决策里的每个子请求(lookup、撤回重问、网络重试)
     recalled_ids: list[str] = field(default_factory=list)                 # 这一轮注入的记忆 id(供 mark_injected)
@@ -395,55 +427,82 @@ class ScreenAgent:
 
     # ---------------------------------------------------------------- 发给模型的内容
 
+    def _entry_key(self, e) -> str:
+        """同名条目跨类别撞名(如星徽装备与同名投资策略)时带类别前缀,不撞名时直接用原名。"""
+        get = getattr(self.index, "get", None)
+        if get is not None and len(get(e.name)) > 1:
+            return f"{e.kind}:{e.name}"
+        return e.name
+
+    def _get_typed(self, name: str, kind: str | None = None) -> list:
+        get = getattr(self.index, "get", lambda n: [])
+        if kind is None:
+            return get(name)
+        try:
+            return get(name, kind=kind)
+        except TypeError:
+            return [e for e in get(name) if e.kind == kind]
+
+    def _link_for_screen(self, texts: list[str], screen: str) -> list:
+        """界面文字链接条目:备战界面不匹配未选的投资策略/环境/光环,避免星徽和同名金色投资策略撞名。"""
+        exclude = {"augments", "portals", "spotlights"} if screen == "prepare" else None
+        try:
+            return self.index.link(texts, exclude_kinds=exclude)
+        except TypeError:
+            items = self.index.link(texts)
+            return [e for e in items if not exclude or e.kind not in exclude]
+
     def _entities(self, boxes: list[TextBox], names: list[str] | None, episode: Episode) -> tuple[str, set[str]]:
         """界面上这段对话里还没给过说明的条目;有本局档案时同时存进档案。"""
-        found = [e for e in self.index.link([b.text for b in boxes] + (names or [])) if e.name not in episode.seen]
+        found = [e for e in self._link_for_screen([b.text for b in boxes] + (names or []), episode.screen)
+                 if self._entry_key(e) not in episode.seen]
         if episode.book is not None:
             for e in found:
-                episode.book.add_entry(e.name, format_entities([e]))
-        episode.seen.update(e.name for e in found)
+                episode.book.add_entry(self._entry_key(e), format_entities([e]))
+        episode.seen.update(self._entry_key(e) for e in found)
         return (format_entities(found) if found else ""), {e.name for e in found}
 
     def _relevant(self, book, boxes: list[TextBox], names: list[str] | None, *,
-                  plane: int | None = None) -> list[str]:
+                  plane: int | None = None, screen: str = "prepare") -> list[str]:
         """当前相关的条目(设计文档 6.2,2026-11-18):界面上的(场上、备战席、商店、选项)、场上和备战席角色的羁绊、
         选的投资和光环、身上的装备和道具、笔记里提到的。不在里面的说明留在档案里,不再自动发。
 
         位面 2 起(阵容已有雏形),场上 + 备战席连最低激活档都凑不齐的边角羁绊不再自动展开全文(模型要看可 lookup);
         位面 1 仍在定方向,全部展开。"""
-        get = getattr(self.index, "get", lambda name: [])
         out: list[str] = []
 
         def take(e) -> None:
-            book.add_entry(e.name, format_entities([e]))
-            if e.name not in out:
-                out.append(e.name)
+            key = self._entry_key(e)
+            book.add_entry(key, format_entities([e]))
+            if key not in out:
+                out.append(key)
 
-        board_roles = [e for e in self.index.link(names or []) if e.kind == "roles"]
+        board_roles = [e for e in self._link_for_screen(names or [], screen) if e.kind == "roles"]
         board = {e.name for e in board_roles}
         trait_counts: Counter = Counter(t for e in board_roles for t in getattr(e, "links", ()))
         for items in (getattr(book, "equipped", None) or {}).values():
             for item in items:
-                for ent in get(item):
+                for ent in self._get_typed(item, "equipment"):
                     m = re.search(r"装备者加入【(.+?)】羁绊", ent.text)
                     if m:
                         trait_counts[m.group(1)] += 1
-        for e in self.index.link([b.text for b in boxes] + (names or [])):
+        for e in self._link_for_screen([b.text for b in boxes] + (names or []), screen):
             # 羁绊跟着角色走:界面上的羁绊名多是商店卡面上的标签,只带场上和备战席角色的(下面展开)和笔记里提到的
             if e.kind == "traits":
                 continue
             take(e)
             if e.name in board:                   # 商店里的角色不展开羁绊,买了再说
                 for trait in getattr(e, "links", ()):
-                    for t in get(trait):
+                    for t in self._get_typed(trait, "traits"):
                         need = getattr(t, "min_tier", 0)
                         if plane is not None and plane >= 2 and need > 1 and trait_counts[t.name] < need:
                             continue
                         take(t)
-        for name in book.kept():
-            if name in book.entries and name not in out:
+        kept = book.kept_typed() if hasattr(book, "kept_typed") else [(None, n) for n in book.kept()]
+        for kind, name in kept:
+            if kind is None and name in book.entries and name not in out:
                 out.append(name)
-            for e in get(name):
+            for e in self._get_typed(name, kind):
                 take(e)
         for e in getattr(self.index, "mentions", lambda text: [])(book.direction):
             take(e)
@@ -471,12 +530,13 @@ class ScreenAgent:
         shop_only = {e.name for e in self.index.link([b.text for b in boxes])} - present
         if book is not None:
             episode.book = book
-            book.relevant = self._relevant(book, boxes, names, plane=plane)
+            book.relevant = self._relevant(book, boxes, names, plane=plane, screen=episode.screen)
             # 这段对话里给过说明的:API 每个回合是新对话,就是这次开场带上的当前相关条目;
             # 外部 agent 保留整局对话,收到过的都算(和档案共用一份,回合中途新给的也记进去)
             episode.seen = book.delivered_entries if external else set(book.relevant)
             described = ""
-            present |= {n for n in book.relevant if n not in shop_only} | {n for n in (book.environment, book.companion) if n}
+            rel_names = {k.split(":", 1)[1] if ":" in k and not k.startswith("道具:") else k for k in book.relevant}
+            present |= {n for n in rel_names if n not in shop_only} | {n for n in (book.environment, book.companion) if n}
             texts += [book.intro, *book.facts]      # 开局界面、位面词条等原文里出现的名字(怪物词条「能量逃逸」等)
         else:
             described, _ = self._entities(boxes, names, episode)
@@ -499,6 +559,8 @@ class ScreenAgent:
             head = [ledger]
         view = episode.annotation or "## 界面文字(坐标, 文字)\n" + "\n".join(str(b) for b in boxes)
         episode.view = (hints + "\n" + view) if hints else view
+        episode.last_screen = episode.screen
+        episode.last_annotation = episode.annotation
         parts = head + [
             f"## 当前界面\n程序判断的界面类型:{episode.screen}" + (f"\n{hints}" if hints else ""),
             view,
@@ -522,10 +584,15 @@ class ScreenAgent:
         described, new = self._entities(boxes, names, episode)
         view = episode.annotation or "## 界面文字(坐标, 文字)\n" + "\n".join(str(b) for b in boxes)
         full = (hints + "\n" + view) if hints else view
-        # 回合内后续轮只发和上一轮不同的行(设计文档 6.2;2026-11-19 报告 P1-7:阵容、羁绊、同名张数、
-        # 标号表每操作一次就整段重发,占返回文字的 44%)。上一轮的完整局面在同一段对话里,API 模式和外部 agent 都看得到;截图照旧每轮都给
-        changed = view_delta(episode.view, full)
+        # 回合内后续轮只发和上一轮不同的行(设计文档 6.2;2026-11-19 报告 P1-7);
+        # 界面类型变了或标号表变了时发完整局面,避免模型依据旧标号或旧界面残片判断
+        if screen != episode.last_screen or episode.annotation != episode.last_annotation:
+            changed = full
+        else:
+            changed = view_delta(episode.view, full)
         episode.view = full
+        episode.last_screen = screen
+        episode.last_annotation = episode.annotation
         parts = ["## 执行结果\n" + ("\n".join(f"- {r}" for r in results) or "(没有执行任何操作)"),
                  f"## 现在的界面\n程序判断的界面类型:{screen}" + (f"\n{changed}" if changed else "")]
         whole = parts[:1] + [f"## 现在的界面\n程序判断的界面类型:{screen}\n{full}"]

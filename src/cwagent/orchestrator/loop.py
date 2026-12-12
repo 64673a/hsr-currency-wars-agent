@@ -449,6 +449,8 @@ class Runner:
         self._mentor_until = 0.0                              # 从师光环后的过渡备战画面等待截止时间
         self._facts: situation.RoleFacts | None = None         # 角色 → 羁绊、羁绊档位(局面要点用)
         self._last_hud = None                                  # 最近一次读到的备战数字
+        self._latest_hp: tuple[int, str] | None = None         # 最近一次有来源的小队生命读数 (值, 来源说明)
+        self._latest_gold: tuple[int, str] | None = None       # 最近一次有来源的金币读数 (值, 来源说明)
         self._items = []                                       # 最近一次认出的道具栏(vision.items.Item)
         self._items_cache = []                                 # 商店收起时完整认出的道具栏(商店展开遮住第 3 格起时沿用)
         self._privilege_role: str | None = None
@@ -826,8 +828,11 @@ class Runner:
             hud.hp = seen_hp
         if hud.deployed:
             self.prepare.deployed = hud.deployed
-        elif seen_node == node:
-            hud.deployed = self.prepare.deployed
+            self.prepare.deployed_stale = False
+        else:
+            self.prepare.deployed_stale = True
+            if seen_node == node:
+                hud.deployed = self.prepare.deployed
         state: dict = {"hud": hud.as_dict()}
         nxt = next_node(node) if node else None
         nxt_brief = self.ledger.node_brief(nxt)
@@ -950,12 +955,15 @@ class Runner:
                                      front_slots=(self.prepare.counts or {}).get("front", 4),
                                      trial=self._trial, equipped=self.ledger.equipped,
                                      free_refresh=free_refresh, free_refresh_stale=free_refresh_stale,
-                                     bag_simple=bag_simple, final=self.ledger.final_node(hud.node))
+                                     bag_simple=bag_simple, final=self.ledger.final_node(hud.node),
+                                     facts_lines=self.ledger.facts)
             if facts:
                 lines.append(facts)
         except Exception as e:  # noqa: BLE001 - 局面要点算错不影响模型照常决策
             self.log(f"局面要点出错:{type(e).__name__}: {e}")
         self._last_hud = hud
+        src = f"{hud.node or node or '?'} 备战"
+        self._note_vitals(hud.hp, hud.gold, src)
         if hud.level is not None:
             self.prepare.level = hud.level
         if node and not self.ledger.node(node).start:
@@ -1015,7 +1023,9 @@ class Runner:
             self._hud_seen = (self._node, hud.hp)
         if hud.deployed:
             self.prepare.deployed = hud.deployed
+            self.prepare.deployed_stale = False
             self._hud_seen = (self._node, hud.hp if hud.hp is not None else self._hud_seen[1])
+        self._note_vitals(hud.hp, hud.gold, f"{hud.node or self._node or '?'} 备战")
 
     def _cache_items(self, image, *, shrink: bool = True) -> None:
         """商店收起时完整读一次道具栏并缓存,供商店展开(遮住第 3 格起)时沿用。
@@ -1883,9 +1893,10 @@ class Runner:
             left = investment_hint(boxes, "strategy_choice")
             if left:
                 hints = (hints + "\n\n" + left).strip()
-        if opening and screen in CHOICE_SCREENS and screen != "environment_choice" and self._last_hud is not None:
-            # 选择界面上看不到金币、生命和阵容,判断时要回翻旧回合(Codex 2026-11-16):附上最近一次备战读到的
-            last = f"\n\n## 最近一次备战时读到的(不是这个界面上的)\n{self._last_hud.text()}"
+        if opening and screen in CHOICE_SCREENS and screen != "environment_choice" and (
+                self._last_hud is not None or self._latest_hp is not None or self._latest_gold is not None):
+            # 选择界面上看不到金币、生命和阵容:用最新有来源的读数并注明来源,不把旧血量当现状
+            last = f"\n\n## 最近确认的局面数字(非本界面实时读数)\n{self._choice_vitals_text(boxes)}"
             if self.insurance_text():
                 last += f",{self.insurance_text()}"
             if self._lineup():
@@ -2232,6 +2243,8 @@ class Runner:
             return
         result, hp = node_outcome(boxes)
         self._outcome = (result or self._outcome[0], hp if hp is not None else self._outcome[1])
+        if hp is not None:
+            self._note_vitals(hp, None, f"{self._battle_pending[0]} 结算页")
         if result or hp is not None:
             record["outcome"] = {"result": result, "hp": hp}
 
@@ -2274,6 +2287,53 @@ class Runner:
             record["damage"] = [{"name": r.name, "value": r.value, **({"trait": True} if r.trait else {})} for r in rows]
             record["damage_text"] = self._damage          # 网页结算那一步直接显示这句
             self.log(f"伤害占比:{self._damage}")
+
+    def _note_vitals(self, hp: int | None, gold: int | None, source: str) -> None:
+        """记录有明确来源的最新血量和金币读数(备战、结算页、茶歇等任意界面读到都更新)。"""
+        if hp is not None:
+            self._latest_hp = (hp, source)
+        if gold is not None:
+            self._latest_gold = (gold, source)
+
+    def _scan_screen_vitals(self, boxes: list[TextBox], screen: str) -> None:
+        """非备战界面(茶歇、结算等)如果文字里直接显示了当前小队生命值,同步更新最新读数。"""
+        if screen == "prepare":
+            return
+        for b in boxes:
+            m = re.fullmatch(r"小队生命值\D{0,2}(\d{1,3})", b.text.strip())
+            if m:
+                label = SCREEN_NAMES.get(screen, screen)
+                self._note_vitals(int(m.group(1)), None, f"{self._node or '?'} {label}")
+                break
+
+    def _choice_vitals_text(self, boxes: list[TextBox]) -> str:
+        """选择界面上附的局面数字:优先用最新有来源的血量/金币读数并注明来源,读不到时标明「当前未读到」。"""
+        hud = self._last_hud
+        parts: list[str] = []
+        if hud and hud.node:
+            parts.append(f"节点 {hud.node}")
+        if self._latest_hp is not None:
+            hp, src = self._latest_hp
+            parts.append(f"小队生命 最后确认 {hp}({src};当前未读到)")
+        elif hud and hud.hp is not None:
+            parts.append(f"小队生命 最后确认 {hud.hp}({hud.node or '?'} 备战;当前未读到)")
+        else:
+            parts.append("小队生命 当前未读到")
+        if self._latest_gold is not None:
+            gold, src = self._latest_gold
+            parts.append(f"金币 最后确认 {gold}({src};当前未读到)")
+        elif hud and hud.gold is not None:
+            parts.append(f"金币 最后确认 {hud.gold}({hud.node or '?'} 备战;当前未读到)")
+        else:
+            parts.append("金币 当前未读到")
+        if hud:
+            if hud.level is not None:
+                parts.append(f"等级 {hud.level}")
+            if hud.exp:
+                parts.append(f"经验 {hud.exp}")
+            if hud.deployed:
+                parts.append(f"上场 {hud.deployed}")
+        return ",".join(parts)
 
     def insurance_text(self) -> str:
         """保险机制触发过没有,给备战局面和选择界面的「最近一次备战」那一行用。说不准时不写。"""
@@ -2356,6 +2416,7 @@ class Runner:
         if node:
             self._node = node
             self.prepare.node = node
+        self._scan_screen_vitals(boxes, screen)
         record: dict = {"step": n, "ts": time.strftime("%H:%M:%S"), "screen": screen, "node": node,
                         "shot": self.trace.shot(n, frame.image), "texts": [str(b) for b in boxes]}
         sig = text_signature(boxes)

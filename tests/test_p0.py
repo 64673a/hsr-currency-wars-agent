@@ -578,7 +578,7 @@ def test_emblems_count_toward_traits(tmp_path):
     assert situation.tiles(board, facts, worn) == ["前台 1 号(最左)是【连击地格】,站着 昔涟"]
     hud = Hud(node="2-1", hp=80, gold=10, level=5, exp="4/20", deployed="2/5")
     text = situation.render(board=board, hud=hud, shop=[], two_star=set(), facts=facts, equipped=worn)
-    assert "- 羁绊(按场上角色和程序装上的星徽算):连击 2 人(含星徽:昔涟)" in text
+    assert "- 羁绊(按场上角色、程序装上的星徽和已知光环算):连击 2 人(含星徽:昔涟)" in text
 
 
 def test_aha_banner_is_waited_out(tmp_path):

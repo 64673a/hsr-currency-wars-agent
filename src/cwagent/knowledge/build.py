@@ -287,12 +287,16 @@ def build(config: dict[str, Any], lineups: list[dict[str, Any]],
         if p.get("icon"):
             icons["portals"][pid] = p["icon"]
 
+    trait_desc_by_name = {t.name: t.data["desc"] for t in traits if t.data.get("desc")}
     spotlights = []
     for s in config.get("spot_light_list") or []:
         sid = str(s["id"])
         tags = [t.get("name", "") for t in s.get("tag_list") or []]
         suitable = [{"id": str(r), "name": role_names.get(str(r), str(r))} for r in s.get("suitable_role_list") or []]
         desc = c(s.get("desc"))
+        # 个别光环官方说明以冒号结尾(只引用了同名特殊羁绊,正文为空),用羁绊补充里的特殊羁绊说明补齐
+        if desc.endswith((":", "：")) and s["name"] in trait_desc_by_name:
+            desc = f"{desc}{trait_desc_by_name[s['name']]}"
         effects = effect_tags(desc)
         data = {"id": sid, "name": s["name"], "desc": desc, "tags": tags, "effects": effects,
                 "flow": bool(FLOW_EFFECTS & set(effects)), "suitable_roles": suitable, "icon": s.get("icon", "")}

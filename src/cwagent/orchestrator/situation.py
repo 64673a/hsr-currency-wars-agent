@@ -213,9 +213,51 @@ def _granted(equipped: dict[str, list[str]] | None, facts: RoleFacts) -> dict[st
     return out
 
 
+_SPOTLIGHT_ROLE = re.compile(r"→\s*([^\s:：,，。;；(（]+)")
+_DOUBLE_COUNT = re.compile(r"羁绊提供\s*2\s*个计数|羁绊计数\s*\+\s*1")
+_TRAIT_COUNT_MOD = re.compile(r"羁绊(?:计数|人数|提供\s*\d+\s*个计数)|视为额外.*羁绊|多提供.*羁绊")
+
+
+def _trait_modifiers(facts_lines: list[str] | None, board: list,
+                     facts: RoleFacts) -> tuple[Counter, dict[str, list[str]], list[str]]:
+    """从整局已知事实里解析影响羁绊人数的光环/修正:
+    - 结构明确且绑定场上角色的(如「命定主角 → 那刻夏:羁绊提供 2 个计数」)精确计入 bonus;
+    - 其他提及羁绊计数修正、算不准的记入 uncertain,避免程序错误断言「还差 1 人」。"""
+    bonus: Counter = Counter()
+    via: dict[str, list[str]] = {}
+    uncertain: list[str] = []
+    if not facts_lines:
+        return bonus, via, uncertain
+    on_field = {_key(s.name): s.name for s in board if s.zone in ("front", "back") and s.name}
+    for line in facts_lines:
+        if not line:
+            continue
+        if _DOUBLE_COUNT.search(line):
+            m = _SPOTLIGHT_ROLE.search(line)
+            if m:
+                rk = _key(m.group(1))
+                if rk in on_field:
+                    applied = False
+                    for t in facts.traits_of.get(rk, []):
+                        if facts.layers.get(t):
+                            bonus[t] += 1
+                            via.setdefault(t, []).append(f"光环:{on_field[rk]}+1")
+                            applied = True
+                    if applied:
+                        continue
+                else:
+                    continue
+        if _TRAIT_COUNT_MOD.search(line):
+            label = re.split(r"[:：]", line, maxsplit=1)[0].strip()[:24]
+            if label and label not in uncertain:
+                uncertain.append(label)
+    return bonus, via, uncertain
+
+
 def _field_counts(board: list, facts: RoleFacts,
-                  equipped: dict[str, list[str]] | None = None) -> tuple[Counter, Counter, dict[str, list[str]]]:
-    """场上每个羁绊算数的人数(星级要求够的)、人头数,和靠星徽加入的人(羁绊 → 名字)。
+                  equipped: dict[str, list[str]] | None = None,
+                  facts_lines: list[str] | None = None) -> tuple[Counter, Counter, dict[str, list[str]], list[str]]:
+    """场上每个羁绊算数的人数(星级要求够的)、人头数,和靠星徽/光环加入的计数(羁绊 → 来源)。
     同名只算一次;星徽带来的羁绊和角色自带的重复时也只算一次。
     穿戴记录按角色名记,同名的卡有一张在场上就算(看不出星徽在场上那张还是备战席那张)。"""
     stars: dict[str, int] = {}
@@ -235,19 +277,26 @@ def _field_counts(board: list, facts: RoleFacts,
             if st >= facts.star_req.get(t, 0):
                 count[t] += 1
             if t not in own:
-                via.setdefault(t, []).append(names[n])
-    return count, heads, via
+                via.setdefault(t, []).append(f"星徽:{names[n]}")
+    bonus, bonus_via, uncertain = _trait_modifiers(facts_lines, board, facts)
+    for t, add in bonus.items():
+        count[t] += add
+        heads[t] += add
+        via.setdefault(t, []).extend(bonus_via.get(t, []))
+    return count, heads, via, uncertain
 
 
-def reached(board: list, facts: RoleFacts, trait: str, equipped: dict[str, list[str]] | None = None) -> int:
-    """场上某个羁绊凑到的最高档(没激活为 0),人数和羁绊那一行一样算(场上角色 + 程序记下的星徽)。"""
-    count, _, _ = _field_counts(board, facts, equipped)
+def reached(board: list, facts: RoleFacts, trait: str, equipped: dict[str, list[str]] | None = None,
+            facts_lines: list[str] | None = None) -> int:
+    """场上某个羁绊凑到的最高档(没激活为 0),人数和羁绊那一行一样算(场上角色 + 程序记下的星徽 + 已知光环)。"""
+    count, _, _, _ = _field_counts(board, facts, equipped, facts_lines)
     return max((n for n in facts.layers.get(trait, []) if count[trait] >= n), default=0)
 
 
-def tiles(board: list, facts: RoleFacts, equipped: dict[str, list[str]] | None = None) -> list[str]:
-    """地格在哪一格、现在站的是谁。档位和羁绊那一行一样算(场上角色 + 程序记下的星徽)。"""
-    count, _, _ = _field_counts(board, facts, equipped)
+def tiles(board: list, facts: RoleFacts, equipped: dict[str, list[str]] | None = None,
+          facts_lines: list[str] | None = None) -> list[str]:
+    """地格在哪一格、现在站的是谁。档位和羁绊那一行一样算(场上角色 + 程序记下的星徽 + 已知光环)。"""
+    count, _, _, _ = _field_counts(board, facts, equipped, facts_lines)
     out = []
     for trait, spots in TILES.items():
         for zone, need in spots:
@@ -259,17 +308,11 @@ def tiles(board: list, facts: RoleFacts, equipped: dict[str, list[str]] | None =
     return out
 
 
-def traits(board: list, facts: RoleFacts, equipped: dict[str, list[str]] | None = None) -> list[str]:
+def traits(board: list, facts: RoleFacts, equipped: dict[str, list[str]] | None = None,
+           facts_lines: list[str] | None = None) -> list[str]:
     """场上(前台 + 后台)的羁绊:当前人数和档位,`*` 是已激活的档。同名只算一次。
-    星徽带来的羁绊按程序记下的穿戴算(equipped:角色 → 装备),靠星徽加入的人写在人数后面;
-    玩家手动装的、开局前就在身上的看不到(2026-11-30 加:原来星徽不计,星徽阵容的档位总是少算)。
-
-    计数规则特殊的按官方说明算(2026-11-16 实机:千星商会按人头算成「1 人已激活」,游戏里是 1/2):
-    千星商会只数 3 星的人,少女乐队只在人数恰好等于某档时激活。
-    只写全已激活的和「恰好」类的;再上 1 人就激活的只列名字;差得更远的只报个数(2026-11-19 报告 P1-8:
-    原来每个只有 1 人的羁绊都写一遍档位,羁绊行占回合内返回文字的 11%)。
-    """
-    count, heads, via = _field_counts(board, facts, equipped)
+    星徽和已知光环计数算入对应羁绊;若存在算不准的羁绊修正,只列基础人数并注明修正,不断言「下一档差 1 人」。"""
+    count, heads, via, uncertain = _field_counts(board, facts, equipped, facts_lines)
     on_field = {_key(s.name) for s in board if s.zone in ("front", "back") and s.name}
     lines, near, far = [], [], 0
     for t, h in sorted(heads.items(), key=lambda kv: (-count[kv[0]], kv[0])):
@@ -277,7 +320,7 @@ def traits(board: list, facts: RoleFacts, equipped: dict[str, list[str]] | None 
         layers = facts.layers.get(t) or []
         on = (lambda l: c == l) if t in facts.exact else (lambda l: c >= l)
         if t not in facts.exact and not any(on(l) for l in layers):
-            if layers and layers[0] - c == 1:
+            if not uncertain and layers and layers[0] - c == 1:
                 near.append(f"{t}(要 {facts.star_req[t]} 星)" if t in facts.star_req else t)
             else:
                 far += 1
@@ -287,11 +330,16 @@ def traits(board: list, facts: RoleFacts, equipped: dict[str, list[str]] | None 
             text = f"{t} {facts.star_req[t]} 星 {c} 人(场上 {h} 人)"
         else:
             text = f"{t} {c} 人"
-        text += f"(含星徽:{'、'.join(via[t])})" if t in via else ""
+        if t in via:
+            parts = via[t]
+            if all(p.startswith("星徽:") for p in parts):
+                text += f"(含星徽:{'、'.join(p.removeprefix('星徽:') for p in parts)})"
+            else:
+                text += f"(含{'、'.join(parts)})"
         text += f"(档位 {marks})" if marks else ""
         if t in facts.exact:
             text += ",人数恰好等于某档才激活"
-        else:
+        elif not uncertain:
             nxt = next((l for l in layers if l > c), None)
             if nxt:
                 text += f",下一档差 {nxt - c} 人"
@@ -305,13 +353,16 @@ def traits(board: list, facts: RoleFacts, equipped: dict[str, list[str]] | None 
         lines.append("再上 1 人就激活:" + "、".join(near))
     if far:
         lines.append(f"另有 {far} 个离激活差 2 人以上,没列")
+    if uncertain:
+        lines.append(f"另有未计入的规则修正({'、'.join(uncertain)}),实际档位以界面为准")
     return lines
 
 
 def render(*, board: list | None, hud, shop: list | None, two_star: set[int], facts: RoleFacts | None,
            front_slots: int = 4, trial: dict[str, bool] | None = None,
            equipped: dict[str, list[str]] | None = None, free_refresh: int | None = None,
-           free_refresh_stale: bool = False, bag_simple: bool = False, final: bool = False) -> str:
+           free_refresh_stale: bool = False, bag_simple: bool = False, final: bool = False,
+           facts_lines: list[str] | None = None) -> str:
     """「局面要点」整块。各项读不出时省略。equipped:程序记下的穿戴(角色 → 装备),用来把星徽算进羁绊。
     final:本局最后一个节点(2026-12-07 那局 3-7 带着 54 金币和一个好运令牌打完了最终首领)。"""
     parts = []
@@ -333,10 +384,10 @@ def render(*, board: list | None, hud, shop: list | None, two_star: set[int], fa
         if ups:
             parts.append("- " + ";".join(ups))
         if facts is not None:
-            tl = traits(board, facts, equipped)
+            tl = traits(board, facts, equipped, facts_lines=facts_lines)
             if tl:
-                parts.append("- 羁绊(按场上角色和程序装上的星徽算):" + ";".join(tl))
-            spots = tiles(board, facts, equipped)
+                parts.append("- 羁绊(按场上角色、程序装上的星徽和已知光环算):" + ";".join(tl))
+            spots = tiles(board, facts, equipped, facts_lines=facts_lines)
             if spots:
                 parts.append("- 地格:" + ";".join(spots))
             if bag_simple:

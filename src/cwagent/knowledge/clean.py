@@ -29,7 +29,8 @@ _PROPERTY = re.compile(r"<(property|variableproperty)\s+([^>]*)>")
 _PROPERTY_RUN = re.compile(r"(?:<(?:property|variableproperty)\s+[^>]*>)+")
 _TAG = re.compile(r"<[^>]*>")
 _ATTR = re.compile(r'(\w+)=("[^"]*"|\S+)')
-_LEFTOVER = re.compile(r"</?(value|threshold|b|u|size|unbreak)[^>]*>")
+_LEFTOVER = re.compile(r"</?(value|threshold|b|u|size|unbreak|gainotherroletrait)[^>]*>")
+_REALTIME_LINE = re.compile(r"(?:^|\n)当前装备数[:：]\s*\(局内实时值\)\s*(?=\n|$)")
 
 
 # 接口的 role_property_list 里缺少的属性名
@@ -96,6 +97,7 @@ def clean(text: str | None, properties: dict[str, str] | None = None) -> str:
     t = _COLOR.sub("", t)
     t = _TEXTSWITCH.sub("", t)
     t = _LEFTOVER.sub("", t)
+    t = _REALTIME_LINE.sub("", t)
     t = re.sub(r"[ \t]+\n", "\n", t)
     t = re.sub(r"\n{3,}", "\n\n", t)
     return t.strip()

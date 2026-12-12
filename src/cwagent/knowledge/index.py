@@ -54,7 +54,9 @@ def _describe(kind: str, d: dict, stats: str = "") -> str:
     if kind == "augments":
         return f"{d['quality_name']}投资策略。{d['desc']}"
     if kind == "companions":
-        return (d.get("desc") or "") + ("。流程影响:" + ";".join(d["flow_effects"]) if d.get("flow_effects") else "")
+        parts = [p for p in [d.get("desc") or "", ";".join(d.get("flow_effects") or [])] if p]
+        body = ";".join(parts)
+        return f"本局具体效果以详情页读到的为准。其他局可能出现的效果:{body}" if body else "本局具体效果以详情页读到的为准。"
     return d.get("desc", "")
 
 
@@ -162,7 +164,8 @@ class NameIndex:
         # 长名字优先匹配,避免「特战资金」被「资金」之类的短名字抢先
         self._names = sorted(self._by_key, key=len, reverse=True)
 
-    def link(self, texts: list[str]) -> list[Entity]:
+    def link(self, texts: list[str], *, exclude_kinds: set[str] | None = None,
+             only_kinds: set[str] | None = None) -> list[Entity]:
         """在一组界面文字里找出出现的条目(完全相同,或文字包含条目名且名字至少 2 个字)。"""
         found: dict[tuple[str, str], Entity] = {}
         for text in texts:
@@ -174,11 +177,16 @@ class NameIndex:
                         hits = self._by_key[name]
                         break
             for e in hits or []:
+                if exclude_kinds and e.kind in exclude_kinds:
+                    continue
+                if only_kinds and e.kind not in only_kinds:
+                    continue
                 found.setdefault((e.kind, e.name), e)
         return list(found.values())
 
-    def get(self, name: str) -> list[Entity]:
-        return self.by_name.get(name) or self._by_key.get(name.translate(_NAME_DOTS), [])
+    def get(self, name: str, *, kind: str | None = None) -> list[Entity]:
+        items = self.by_name.get(name) or self._by_key.get(name.translate(_NAME_DOTS), [])
+        return [e for e in items if e.kind == kind] if kind is not None else items
 
     def mentions(self, text: str) -> list[Entity]:
         """一段自由文字(模型的笔记)里提到的所有条目;link 每段文字只认一个,这里全找出来。"""
