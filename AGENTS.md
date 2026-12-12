@@ -15,7 +15,7 @@
 
 | 路径 | 内容 |
 |---|---|
-| `docs/` | `TECH_DESIGN.md` 设计文档;`RULES_EVIDENCE.md` 规则卡和羁绊补充的出处、冲突项、待核实条目(不发给模型) |
+| `docs/` | `TECH_DESIGN.md` 设计文档;`RULES_EVIDENCE.md` 规则卡和羁绊补充的出处、冲突项、待核实条目(不发给模型);`ROLE_SKILLS_SOURCE.md` 角色技能数值的数据源与解析说明 |
 | `src/cwagent/` | agent 本体,模块划分见设计文档 4.1 |
 | `knowledge/` | 随仓库发布的知识:规则卡 `rules.md`、公共记忆 `memories.yaml`、攻略池 `guides.yaml`、羁绊补充 `traits.yaml`、奇遇伙伴 `companions.yaml`、怪物词条 `affixes.yaml`、消耗品 `consumables.yaml` |
 | `config/` | `regions.yaml`(只给 `cwagent regions check` 校对用,运行时感知不读) |
