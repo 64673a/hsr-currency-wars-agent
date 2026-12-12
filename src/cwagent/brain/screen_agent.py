@@ -36,7 +36,7 @@ OVER_PREPARE = {"rail_shop": "开拓商店", "black_market": "黑市商店"}   #
 LOOKS = ("zoom", "inspect", "recheck")   # 只看不操作:单独提交,不占决策次数(有上限)
 LOOKUP_NAMES = {"guides": "攻略", "guide": "攻略全文", "memory": "经验", "equipment": "攻略常配装备",
                 "recipe": "装备配方"}
-LOOKUPS = 8      # 一轮决策里最多查几次资料(lookup 工具),查完接着判断,不碰游戏(维护者 2026-11-18:3 次可能不够)
+LOOKUPS = 10     # 一轮决策内部保护上限(不写进提示词,避免压低查资料意愿;查满才提示请调用 act)
 LAYERS = {"tactical": "战术", "strategic": "战略", "chooser": "选择"}   # 决策角色 → 经验的 scope
 
 
@@ -144,6 +144,7 @@ ACT_TOOL = ToolSpec(
                              "description": "可选。自行决定是否填写其他可行做法,每条一句话说明做法和结论"},
             "actions": {
                 "type": "array", "minItems": 1, "maxItems": MAX_ACTIONS,
+                "description": "按顺序执行的操作列表。zoom、inspect、recheck 必须单独提交(一次只含这一项),取得新观察后再决定操作;标号 mark 只能用于第一项",
                 "items": {
                     "type": "object",
                     "properties": {
@@ -151,7 +152,8 @@ ACT_TOOL = ToolSpec(
                                                             "compose", "equip", "open", "take", "open_crystals",
                                                             "click_text", "click", "drag",
                                                             "scroll", "key", "wait", "pause", "zoom", "inspect",
-                                                            "recheck"]},
+                                                            "recheck"],
+                                 "description": "操作类型。zoom、inspect、recheck 必须单独提交,不能与其他操作同组"},
                         "mark": {"type": "integer", "minimum": 1, "maximum": 100},
                         "region": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4},
                         "mode": {"type": "string", "enum": ["hover", "click"]},
@@ -177,15 +179,16 @@ ACT_TOOL = ToolSpec(
                     "required": ["type", "reason"],
                 },
             },
-            "run_notes": {"type": "string", "description": "整体改写你的笔记(可选)"},
+            "run_notes": {"type": "string", "description": "整体改写你的本局笔记(不超过 800 字,写本局方向、计划和本局条件;可选)"},
             "perception_issues": {"type": "array", "items": {"type": "string"},
                                   "description": "程序识别与截图不一致或不确定的地方,只记录问题,不直接改写事实"},
             "summary": {"type": "string", "description": "回合小结:在结束这个回合的那次 act 里填(备战阶段带 ready 的那次、"
-                        "选择界面做出最终选择的那次),写这一回合做了什么、为什么、接下来打算什么,不超过 150 字;"
+                        "选择界面做出最终选择的那次),写这一回合做了什么、为什么、接下来打算什么,不超过 200 字;"
                         "会记进本局经历,之后的回合都能看到"},
-            "guide": {"type": "string", "description": "改用另一篇攻略作为方向时,填「攻略参考」里的候选编号或标题(可选)"},
+            "guide": {"type": "string", "description": "把攻略目录里的某一篇挂在当前状态里时,填攻略目录里的编号(如 G3);填「无」取消(可选)"},
             "notes": {
                 "type": "array",
+                "description": "只记录跨局可复用的机制、打法或教训(会存成记忆草稿供审阅);本局方向、计划和本局条件请写 run_notes(可选)",
                 "items": {"type": "object", "properties": {
                     "kind": {"type": "string", "enum": ["机制", "打法", "教训"]}, "title": {"type": "string"},
                     "content": {"type": "string"}, "entities": {"type": "array", "items": {"type": "string"}}},
@@ -379,7 +382,7 @@ def system_prompt(rules: str, memories: list[Memory], guides=None, assigned=None
                            for g in guides.guides) \
         if guides is not None and guides.guides else "(攻略没有开启)"
     text = ((PROMPTS / "system.md").read_text(encoding="utf-8").replace("{memories}", catalog)
-            .replace("{guides}", guide_list).replace("{pin}", pin_text(assigned)).replace("{lookups}", str(LOOKUPS))
+            .replace("{guides}", guide_list).replace("{pin}", pin_text(assigned))
             .replace("{rules}", rules))
     return text, codes
 

@@ -3,7 +3,7 @@ name: cwagent-play
 description: 通过 cwagent MCP 游玩或接手崩坏星穹铁道货币战争。只在用户要求开始或接手对局时使用;截图和连通性测试不开始对局。
 ---
 
-调用 cwagent 的 rules 读取操作和规则,以当前截图和执行结果决策。开始新局用 start_run,默认标准博弈 A8-1;接手已有对局先用 status、snapshot,再用 wait。
+调用 cwagent 的 rules 读取操作和规则,以当前截图和执行结果决策。开始新局用 start_run(不填 difficulty,用设置里的);接手已有对局先用 status、snapshot,再用 wait。
 
 每次 act 填入最近局面的 turn,局势判断放 analysis,操作放 actions(每个带 reason)。自行决定是否用 alternatives 附上其他做法的一句话结论。图片标号只对应当前观察。工具超时后先 wait 获取待回答的局面,不要直接重复上一组操作。
 

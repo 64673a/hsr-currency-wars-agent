@@ -2082,8 +2082,6 @@ class Runner:
             self.ledger.set_direction(decision.run_notes)
         if decision.guide:
             self.choose_guide(decision.guide, n)
-        for note in decision.notes:   # 本局学到的,之后的回合也要知道
-            self.ledger.add(f"[{self._node or '开局'} {note.kind}] {note.title}:{note.content}")
         self.log(f"[{n}] {screen} | {decision.analysis[:120]}")
         if (decision.actions and all(a.type in ("zoom", "inspect", "recheck") for a in decision.actions)
                 and ep.free_looks < FREE_LOOKS):
