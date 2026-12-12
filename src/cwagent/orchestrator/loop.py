@@ -375,6 +375,7 @@ class Runner:
         self.episode: Episode | None = None
         self._ids = itertools.count(1)
         self._results: list[str] = []     # 上一组操作的执行结果,下一轮交给模型
+        self._handoff: str = ""           # 备战被盖层面板打断时,带进新界面第一条消息的短交接
         self._vision_marks = {}
         self._zoom_region = None
         self._recheck = False                 # 模型要求复查:下一次识别阵容时和上一轮比
@@ -1729,11 +1730,18 @@ class Runner:
             return ep.key if ep is not None and ep.pending else ("other", frozenset(sig))
         return (screen, self._node)
 
-    def close_episode(self) -> None:
+    def close_episode(self, *, interrupted_by: str | None = None) -> None:
         ep, self.episode = self.episode, None
+        prev_results = list(self._results)
         self._results = []
         if ep is None:
             return
+        interrupted = bool(interrupted_by and ep.screen == "prepare" and interrupted_by not in CLOSES)
+        if interrupted and prev_results:
+            label = SCREEN_NAMES.get(interrupted_by or "", interrupted_by or "新面板")
+            self._handoff = (f"## 上一批操作交接(备战被「{label}」打断)\n"
+                             + "\n".join(f"- {r}" for r in prev_results)
+                             + "\n(旧操作和旧标号不再自动继续;请按当前界面重新判断。)")
         choice = ""    # 选择界面最后选中的(能确定时,经历里只写这个)
         if ep.screen == "environment_choice":
             picked = ep.chosen.get("portals") or self._picked(ep.done, "portals")
@@ -1775,13 +1783,16 @@ class Runner:
         # 本局经历里留一行:进场数字、阵容(备战)或选中的(选择界面) + 模型自己写的回合小结(没写就用它最后的判断开头)。
         # 小结已经说了做了什么、为什么,有小结的备战回合不再附操作流水(2026-12-06 瘦身,输入降噪研究第 5 条;
         # 3-4 时经历 1.1 万字,一半是备战行的流水,带着坐标和「以截图为准」这类程序提示);完整流水在 steps.jsonl
-        if ep.summary:
+        # 备战被盖层面板打断时,模型在执行前写的 summary 是对未完成动作的预测,不作为最终结果写入本局经历
+        if ep.summary and not interrupted:
             tail = f"小结:{ep.summary}"
-        elif ep.analysis:
+        elif ep.analysis and not interrupted:
             tail = f"判断:{ep.analysis[:150]}" + ("…" if len(ep.analysis) > 150 else "")
+        elif interrupted:
+            tail = "(备战被面板打断)"
         else:
             tail = ""
-        ops = "" if ep.summary and ep.screen == "prepare" else brief_ops(ep.done)
+        ops = "" if (ep.summary and not interrupted) and ep.screen == "prepare" else brief_ops(ep.done)
         # 一条最长 MAX_LINE 字,超出时只截操作的前段,小结和阵容留全(原来整条截到 600 字,末尾的小结整个丢掉,Codex 2026-11-16)
         if ep.screen == "prepare" and ep.node:
             rec = self.ledger.node(ep.node)
@@ -1923,7 +1934,7 @@ class Runner:
         self._flush_battle()     # 结算页没认出来时,问模型之前也要把上一场写进经历
         key = self._key(screen, sig)
         if self.episode is not None and self.episode.key != key:
-            self.close_episode()
+            self.close_episode(interrupted_by=screen)
         ep = self.episode
         if ep is not None and ep.turns >= ep.max_turns:
             if ep.screen == "prepare" and screen == "prepare":
@@ -2024,6 +2035,9 @@ class Runner:
                     self.trace.write(record)
                     return self.screen_of(frame.image, boxes)
         hints, names = self._hints(screen, frame, boxes, record, opening)
+        if opening and self._handoff:
+            hints = (self._handoff + "\n\n" + hints).strip() if hints else self._handoff
+            self._handoff = ""
         if opens >= STUCK_WARN:
             hints += (f"\n\n(程序观察:这是节点 {self._node} 第 {opens} 次进入备战回合,前面的回合没有进入战斗;"
                       f"第 {STUCK_PAUSE} 次会暂停请人处理。)")
@@ -2054,6 +2068,12 @@ class Runner:
         record["decision"] = to_jsonable(decision)
         if self._lookups:   # 这一轮(接口模型)或上一轮以来(外部 agent 通过 MCP)查过的资料
             record["decision"]["lookups"], self._lookups = self._lookups, []
+        if profile is not None and profile.format == "external":
+            from ..llm.external import BRIDGE
+
+            mcp_calls = BRIDGE.drain_calls()
+            if mcp_calls:
+                record["mcp_calls"] = mcp_calls
         if decision.recalled_ids and self.on_memories_injected is not None:
             try:
                 self.on_memories_injected(decision.recalled_ids)

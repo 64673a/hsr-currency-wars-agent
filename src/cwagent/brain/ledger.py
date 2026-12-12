@@ -93,6 +93,7 @@ class RunLedger:
     spotlights: list[str] = field(default_factory=list)      # 选过的主角光环
     held: list[str] = field(default_factory=list)            # 道具栏里的道具(最近一次读到的)
     delivered: dict[str, int] = field(default_factory=dict)  # 外部 agent 已接收的经历、事实条数
+    updated_facts: list[str] = field(default_factory=list)   # 已发给外部 agent 后被原位更正的事实
     delivered_entries: set[str] = field(default_factory=set)        # 外部 agent 收到过说明的条目
     delivered_lessons: tuple[str, ...] = ()                  # 外部 agent 上次收到的当前适用经验
     lessons_sent: set[str] = field(default_factory=set)      # 外部 agent 收到过原文的经验
@@ -120,6 +121,8 @@ class RunLedger:
                     if old == text:
                         return False
                     self.facts[i] = text
+                    if i < self.delivered.get("facts", 0) and text not in self.updated_facts:
+                        self.updated_facts.append(text)
                     return True
         if text in self.facts:
             return False
@@ -309,7 +312,11 @@ class RunLedger:
             if len(items) > start:
                 parts.append(f"## {title}\n" + "\n".join(items[start:]))
             self.delivered[key] = len(items)
-        new = [n for n in self.relevant if n in self.entries and n not in self.delivered_entries]
+        if self.updated_facts:
+            parts.append("## 更正已知事实\n" + "\n".join(self.updated_facts))
+            self.updated_facts.clear()
+        new = [n for n in self.relevant if n in self.entries and n not in self.delivered_entries
+               and not self.fact_described(n)]
         if new:
             parts.append("## 新条目说明\n" + "\n".join(self.entries[n] for n in new))
             self.delivered_entries.update(new)

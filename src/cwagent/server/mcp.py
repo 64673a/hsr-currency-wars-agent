@@ -146,18 +146,26 @@ def _turn_text(turn: Turn) -> str:
     return Observation(f"【第 {turn.seq} 轮{' · 新回合' if turn.opening else ''}】\n{turn.text}", turn.images)
 
 
-def _rules_text() -> str:
+def _rules_text(prefs: StartPrefs | None = None) -> str:
     if BRIDGE.system:
         return BRIDGE.system
     from ..config import ConfigStore
     from ..memory import MemoryStore
-    from ..orchestrator.session import load_guides
+    from ..orchestrator.session import find_guide, load_guides
 
     cfg = ConfigStore().load()
     rules = load_rules(paths.root() / "knowledge" / "rules.md")
     memories = [m for m, _ in MemoryStore().all()] if cfg.agent.use_memories else []
     guides = load_guides() if cfg.agent.use_guides else None
-    return system_prompt(rules, memories, guides)[0]
+    assigned = None
+    saved = prefs.get() if prefs is not None else {}
+    guide_key = saved.get("guide") if isinstance(saved.get("guide"), str) else None
+    if guide_key:
+        try:
+            assigned = find_guide(guide_key, guides)
+        except ConfigError:
+            assigned = None
+    return system_prompt(rules, memories, guides, assigned)[0]
 
 
 class Tools:
@@ -165,6 +173,8 @@ class Tools:
         self.player = player
         self.prefs = prefs
         self.waiting = 0      # 正在等局面的 wait / act / start_run 调用数
+        self._rules_seen = False
+        self._rules_guide: str | None = None
 
     def _saved_options(self) -> dict[str, Any]:
         """网页开局表单上存的录像和攻略。录不录、按不按攻略由维护者在网页上定,不交给 agent 的模型,所以 start_run 没有这两个参数。
@@ -236,20 +246,30 @@ class Tools:
     async def rules(self, args: dict[str, Any], wait: float) -> str:
         # 结束标记:agent 工具会截断过长的工具返回(2026-11-30 Codex 的那两局删掉了规则中间的经验目录和经济规则),
         # 模型看不到这一行就知道没读全
-        return _rules_text().rstrip() + "\n\n" + RULES_END
+        out = _rules_text(self.prefs).rstrip() + "\n\n" + RULES_END
+        self._rules_seen = True
+        self._rules_guide = self._saved_options()["guide"] if not BRIDGE.status()["active"] else None
+        BRIDGE.record_call("rules", chars=len(out))
+        return out
 
     async def start_run(self, args: dict[str, Any], wait: float) -> str:
         if BRIDGE.status()["active"]:
             result = await self._take(wait)
             return Observation("对局已经在进行。\n\n" + result, getattr(result, "images", []))
         difficulty = args.get("difficulty") or None
+        opts = self._saved_options()
+        note = ""
+        if self._rules_seen and opts["guide"] != self._rules_guide:
+            want = opts["guide"] or "不指定"
+            prev = self._rules_guide or "不指定"
+            note = f"(注意:本局指定攻略为「{want}」,与之前调用 rules 时的「{prev}」不同;请以当前状态里的攻略为准,或重新调用 rules。)\n\n"
         try:
             await anyio.to_thread.run_sync(
-                lambda: self.player.start(model=EXTERNAL, difficulty=difficulty, **self._saved_options()))
+                lambda: self.player.start(model=EXTERNAL, difficulty=difficulty, **opts))
         except (RuntimeError, ConfigError) as e:
             raise ToolError(f"没能开始对局:{e}") from None
         result = await self._take(wait)
-        return Observation("对局已开始。\n\n" + result, getattr(result, "images", []))
+        return Observation("对局已开始。\n\n" + note + result, getattr(result, "images", []))
 
     async def wait(self, args: dict[str, Any], wait: float) -> str:
         return await self._take(wait)
@@ -265,13 +285,17 @@ class Tools:
         return await self._take(wait)
 
     async def lookup(self, args: dict[str, Any], wait: float) -> str:
-        out = self.player.lookup(str(args.get("what") or ""), str(args.get("query") or ""))
+        what, query = str(args.get("what") or ""), str(args.get("query") or "")
+        out = self.player.lookup(what, query)
         if out is None:
             raise ToolError("现在没有在进行的对局,查资料要在对局里用")
+        BRIDGE.record_call("lookup", chars=len(out), what=what, query=query)
         return out
 
     async def snapshot(self, args: dict[str, Any], wait: float) -> str:
-        return _turn_text(BRIDGE.snapshot())
+        out = _turn_text(BRIDGE.snapshot())
+        BRIDGE.record_call("snapshot", chars=len(out))
+        return out
 
     async def observe(self, args: dict[str, Any], wait: float) -> str:
         from ..vision.annotate import annotate, legend

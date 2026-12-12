@@ -121,23 +121,41 @@ class ExternalBridge:
         self._ended: str | None = None
         self._snapshot = ""
         self._images: list[ImageInput] = []
+        self._mcp_calls: list[dict[str, Any]] = []
 
     # ------------------------------------------------------------ 对局一侧
 
     def begin(self, stop: threading.Event) -> None:
         with self._cond:
             self._stop, self._active, self._ended = stop, True, None
+            self.system = ""
             self.agent_session = self.agent = self.agent_model = ""
             self._turn = self._reply = None
             self._snapshot, self._images = "", []
+            self._mcp_calls = []
             self.last_seen = time.time()
             self._cond.notify_all()
 
     def end(self, result: str) -> None:
         with self._cond:
             self._active, self._ended = False, result
+            self.system = ""
             self._turn = self._reply = None
             self._cond.notify_all()
+
+    def record_call(self, tool: str, *, chars: int, **extra: Any) -> None:
+        """记录外部 agent 调用 rules / snapshot / lookup 的时间和返回长度,用于追踪压缩上下文后的重读行为。"""
+        with self._cond:
+            if not self._active:
+                return
+            entry: dict[str, Any] = {"ts": time.strftime("%H:%M:%S"), "tool": tool, "chars": chars}
+            entry.update({k: v for k, v in extra.items() if v is not None and v != ""})
+            self._mcp_calls.append(entry)
+
+    def drain_calls(self) -> list[dict[str, Any]]:
+        with self._cond:
+            out, self._mcp_calls = self._mcp_calls, []
+            return out
 
     def complete(self, system: str, messages: list[Message], tools: list[ToolSpec], *, model: str = "") -> LLMResponse:
         text, opening = new_content(messages)
