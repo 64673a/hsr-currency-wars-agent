@@ -64,6 +64,43 @@ def load_trait_notes() -> dict[str, dict]:
     return yaml.safe_load(path.read_text(encoding="utf-8")) or {}
 
 
+def load_role_skills(path: Path | None = None) -> dict[str, dict]:
+    """从本地缓存(data/role_skills.json)读取角色技能数值表;没有或损坏时返回空 dict。"""
+    target = path or paths.role_skills_file()
+    if not target.exists():
+        return {}
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+        roles = data.get("roles") if isinstance(data, dict) else None
+        return roles if isinstance(roles, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def sync_role_skills(*, target: Path | None = None,
+                     transport: httpx.BaseTransport | None = None) -> tuple[dict[str, dict], str | None]:
+    """从仓库 gamedata 分支下载 CI 抽取的角色技能数值(role_skills.json),缓存到 data/。
+    下载失败时沿用本地旧缓存,并返回提示字符串写进知识库警告。"""
+    from .. import github
+
+    dest = target or paths.role_skills_file()
+    try:
+        text, _ = github.fetch_file("role_skills.json", branch="gamedata", transport=transport)
+        parsed = json.loads(text)
+        if not isinstance(parsed, dict) or not isinstance(parsed.get("roles"), dict) or not parsed["roles"]:
+            raise ValueError("role_skills.json 缺少有效的 roles 字段")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_suffix(".json.part")
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, dest)
+        return parsed["roles"], None
+    except (RuntimeError, ValueError, OSError) as e:
+        cached = load_role_skills(dest)
+        if cached:
+            return cached, f"角色技能数值未更新(沿用上次缓存):{str(e).splitlines()[0][:160]}"
+        return {}, f"角色技能数值未下载(沿用官方简述):{str(e).splitlines()[0][:160]}"
+
+
 def refresh_local(db_path: Path | None = None) -> None:
     """把本机档案里的奇遇伙伴、敌人词条刷进知识库(不联网、不动别的表):对局中读到新的就调用,网页知识库马上能看到。
     原来只在 knowledge sync / rebuild 时才并进去(维护者 2026-11-17:对局里读到的伙伴和词条在知识库里看不到)。"""
@@ -173,7 +210,8 @@ def rebuild(*, db_path: Path | None = None, export_dir: Path | None = None) -> S
         con.close()
     if "config" not in raw or "lineups" not in raw:
         raise FileNotFoundError("知识库里没有上次同步的原始响应,先运行 cwagent knowledge sync")
-    knowledge = build(raw["config"], raw["lineups"], load_companions(), load_affixes(), load_trait_notes())
+    knowledge = build(raw["config"], raw["lineups"], load_companions(), load_affixes(),
+                      load_trait_notes(), load_role_skills())
     db.write(path, knowledge, {"config": raw["config"], "lineups": raw["lineups"]})
     export_yaml(knowledge, export_dir or paths.export_dir())
     return SyncResult(counts=knowledge.counts(), meta=knowledge.meta, warnings=knowledge.warnings,
@@ -255,7 +293,8 @@ def sync(*, max_lineups: int = 300, interval: float = 1.0, templates: bool = Tru
          progress: Progress | None = None, api: OfficialApi | None = None,
          db_path: Path | None = None, export_dir: Path | None = None,
          templates_dir: Path | None = None, pool: GuidePool | None = None,
-         public: bool = True, memories=None, transport: httpx.BaseTransport | None = None) -> SyncResult:
+         public: bool = True, memories=None, transport: httpx.BaseTransport | None = None,
+         fetch_role_skills: bool | None = None, role_skills_path: Path | None = None) -> SyncResult:
     """public:便携版先从 GitHub 换上最新的公共记忆和攻略池(git 克隆的不换);transport 只用于这一步。"""
     report = progress or (lambda stage, msg: None)
     path = db_path or paths.knowledge_db()
@@ -275,8 +314,17 @@ def sync(*, max_lineups: int = 300, interval: float = 1.0, templates: bool = Tru
         if own:
             api.close()
 
+    want_skills = (api is None or own) if fetch_role_skills is None else fetch_role_skills
+    if want_skills:
+        report("role_skills", "下载角色技能数值")
+        skills_map, skill_warn = sync_role_skills(target=role_skills_path, transport=transport)
+        if skill_warn:
+            fetch_warnings.append(skill_warn)
+    else:
+        skills_map = load_role_skills(role_skills_path)
+
     report("build", "整理数据")
-    knowledge = build(config, lineups, load_companions(), load_affixes(), load_trait_notes())
+    knowledge = build(config, lineups, load_companions(), load_affixes(), load_trait_notes(), skills_map)
     knowledge.warnings += fetch_warnings
     report("write", "写入知识库")
     db.write(path, knowledge, {"config": config, "lineups": lineups})

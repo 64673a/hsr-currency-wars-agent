@@ -96,9 +96,10 @@ def _merge_remarks(official: list[str], extra: list[Any]) -> list[str]:
 def build(config: dict[str, Any], lineups: list[dict[str, Any]],
           companions: list[dict[str, Any]] | None = None,
           affixes: list[dict[str, Any]] | None = None,
-          trait_notes: dict[str, dict[str, Any]] | None = None) -> Knowledge:
-    """trait_notes 是羁绊补充(knowledge/traits.yaml):羁绊名 → desc(整段替换)、layers(人数 → 该档效果,
-    只替换官方已有的档位)、remarks(术语说明,见 _merge_remarks)。官方阵容接口给的是简述版,数值常被省掉。"""
+          trait_notes: dict[str, dict[str, Any]] | None = None,
+          role_skills: dict[str, dict[str, Any]] | None = None) -> Knowledge:
+    """trait_notes 是羁绊补充(knowledge/traits.yaml);role_skills 是角色技能数值表(id -> skill_numbers,
+    来自 CI 抽取的 data/role_skills.json)。"""
     props = {p["property_type"]: p["name"] for p in config.get("role_property_list", []) if p.get("name")}
 
     def c(text: str | None) -> str:
@@ -141,6 +142,8 @@ def build(config: dict[str, Any], lineups: list[dict[str, Any]],
                 "hidden": bool(r.get("is_hide")), "expert": bool(r.get("is_expert")),
                 "traits": traits, "skills": skills, "tags": tags,
                 "icon": r.get("icon", ""), "big_icon": r.get("big_icon", "")}
+        if role_skills and rid in role_skills:
+            data["skill_numbers"] = role_skills[rid]
         roles.append(Entry(rid, name, data,
                            summary={"cost": cost, "position": position, "traits": [t["name"] for t in traits],
                                     "tags": tags, "hidden": data["hidden"]},

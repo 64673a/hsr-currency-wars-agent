@@ -1164,6 +1164,27 @@ class Runner:
         if what == "memory":
             find = getattr(self.brain, "lookup_memory", None)
             return f"{head}\n{find(query)}" if find else f"{head}:没有经验库"
+        if what in ("role", "trait"):
+            kind = "roles" if what == "role" else "traits"
+            names = list(dict.fromkeys(w for w in re.split(r"[\s,，、;；]+", query) if w))
+            if not names:
+                return f"{head}:请填写{'角色名' if what == 'role' else '羁绊名'}"
+            idx = getattr(self.brain, "index", None)
+            if idx is None:
+                return f"{head}:知识库未加载"
+            lines = []
+            for name in names:
+                try:
+                    hits = idx.get(name, kind=kind)
+                except TypeError:
+                    hits = [e for e in idx.get(name) if e.kind == kind]
+                if hits:
+                    for e in hits:
+                        body = e.render("full") if hasattr(e, "render") else e.text
+                        lines.append(f"- {e.name}:{body}")
+                else:
+                    lines.append(f"- {name}:知识库未收录")
+            return f"{head}\n" + "\n".join(lines)
         return f"{head}:不认识要查的内容"
 
     def _track_env_refresh(self, boxes: list[TextBox], n: int) -> None:
@@ -1831,6 +1852,36 @@ class Runner:
                     return hit.name, hit.text
         return None
 
+    def _role_tiers(self, screen: str, names: list[str] | None) -> tuple[dict[str, str], set[str] | None]:
+        """按界面与站位确定角色条目分级(4.3):
+        - 商店卡、补给、所挂攻略最终阵容里的角色 → full(两面数值);
+        - 场上前台角色 → front;场上后台角色 → back;
+        - 备战席其余角色 → brief(一句)。"""
+        if screen != "prepare":
+            return {}, None
+        levels: dict[str, str] = {}
+        field_roles: set[str] = set()
+        for s in self._board or []:
+            if not s.name or s.name.startswith("道具"):
+                continue
+            if s.zone == "front":
+                levels[s.name] = "front"
+                field_roles.add(s.name)
+            elif s.zone == "back":
+                if levels.get(s.name) != "front":
+                    levels[s.name] = "back"
+                field_roles.add(s.name)
+            elif s.zone == "bench" and s.name not in levels:
+                levels[s.name] = "brief"
+        # 商店卡和所挂攻略最终阵容里的角色发 full 数值版(优先级高于 front/back/brief)
+        for n in self._shop_names:
+            if n:
+                levels[n] = "full"
+        for n in self._guide_roles():
+            if n:
+                levels[n] = "full"
+        return levels, field_roles
+
     def _hints(self, screen: str, frame, boxes: list[TextBox], record: dict, opening: bool) -> tuple[str, list[str]]:
         hints, names = "", []
         if screen == "prepare":
@@ -2048,8 +2099,14 @@ class Runner:
             self._set_vision(ep, n, screen, frame.image, boxes, record)
             ep.cache_at = self.ledger.stable_len()    # 本局经历在第一条消息的最前面,只往后加
             # 传档案本身:当前相关的条目说明和适用的经验由 brain 按这一刻的局面挑(设计文档 6.2)
-            text, recalled = self.brain.opening(ep, boxes, ledger=self.ledger, hints=hints, names=names,
-                                                nodes=self.ledger.kinds_near(self._node))
+            role_levels, field_roles = self._role_tiers(screen, names)
+            try:
+                text, recalled = self.brain.opening(ep, boxes, ledger=self.ledger, hints=hints, names=names,
+                                                    nodes=self.ledger.kinds_near(self._node),
+                                                    role_levels=role_levels or None, field_roles=field_roles)
+            except TypeError:
+                text, recalled = self.brain.opening(ep, boxes, ledger=self.ledger, hints=hints, names=names,
+                                                    nodes=self.ledger.kinds_near(self._node))
         else:
             self._set_vision(ep, n, screen, frame.image, boxes, record)
             text, recalled = self.brain.observation(ep, self._results, boxes, screen=screen, hints=hints, names=names)

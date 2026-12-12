@@ -11,6 +11,7 @@ from pathlib import Path
 
 from .build import KIND_NAMES
 from .pool import GuidePool, pool_cards
+from .role_skills import format_role_skills
 
 LINK_KINDS = ("portals", "augments", "spotlights", "companions", "equipment", "roles", "traits")
 PARTNERS = 4          # 搭配最多列几个
@@ -22,9 +23,13 @@ _NAME_DOTS = str.maketrans("•・", "··")
 class Entity:
     kind: str
     name: str
-    text: str  # 给模型看的一段说明
+    text: str  # 给模型看的一段说明(角色默认为 full 版)
     links: tuple[str, ...] = ()   # 相关条目:角色的羁绊(当前相关的条目说明要带上场上角色的羁绊)
     min_tier: int = 0             # 羁绊的最低激活档位人数(非羁绊为 0)
+    variants: dict[str, str] = field(default_factory=dict)  # 角色分级视图:brief / front / back / full
+
+    def render(self, level: str = "full") -> str:
+        return self.variants.get(level) or self.text
 
 
 def strip_guide_stats(text: str) -> str:
@@ -32,14 +37,26 @@ def strip_guide_stats(text: str) -> str:
     return _GUIDE_STATS_RE.sub("", text)
 
 
+def _role_variant(d: dict, stats: str = "", *, level: str = "full") -> str:
+    tags = "、".join(d.get("tags") or []) or "未标注"
+    traits = "、".join(t["name"] for t in d.get("traits") or [])
+    head = f"{d['cost']}费 {d['position']},定位 {tags},羁绊 {traits}"
+    suffix = f"({stats})" if stats else ""
+    if level == "brief":
+        return head + suffix
+    sn = d.get("skill_numbers")
+    if isinstance(sn, dict) and (sn.get("front") or sn.get("back") or sn.get("star_stats")):
+        body = format_role_skills(sn, side=level, position=d.get("position", ""))
+        return f"{head}。{body}{suffix}" if body else f"{head}{suffix}"
+    # 还没有数值数据时平滑退回官方定性描述
+    skills = ";".join(f"{s['position']}「{s['name']}」〔{'、'.join(s.get('tags') or []) or '?'}〕:"
+                      f"{s['stars'][0]['desc'] if s['stars'] else ''}" for s in d.get("skills") or [])
+    return f"{head}。{skills}{suffix}" if skills else f"{head}{suffix}"
+
+
 def _describe(kind: str, d: dict, stats: str = "") -> str:
     if kind == "roles":
-        # 官方的定位标签(输出 / 辅助 / 生存……)要写出来:模型曾把定位是「辅助」的开拓者当主 C 培养(维护者指出)
-        skills = ";".join(f"{s['position']}「{s['name']}」〔{'、'.join(s.get('tags') or []) or '?'}〕:"
-                          f"{s['stars'][0]['desc'] if s['stars'] else ''}" for s in d["skills"])
-        tags = "、".join(d.get("tags") or []) or "未标注"
-        text = f"{d['cost']}费 {d['position']},定位 {tags},羁绊 {'、'.join(t['name'] for t in d['traits'])}。{skills}"
-        return text + (f"({stats})" if stats else "")
+        return _role_variant(d, stats, level="full")
     if kind == "traits":
         # 备注解释羁绊里的专有名词(【连击地格】【连击率】等):原来没发,模型不知道连击地格的效果只给站在上面的角色(2026-11-20)
         layers = ";".join(f"{l['count']}人:{l['desc']}" for l in d.get("layers", []))
@@ -146,9 +163,15 @@ class NameIndex:
                     d = json.loads(data)
                     min_tier = (min((int(l["count"]) for l in d.get("layers") or [] if l.get("count")), default=0)
                                 if kind == "traits" else 0)
-                    ent = Entity(kind=kind, name=name, text=_describe(kind, d, stats.get(name, "") if kind == "roles" else ""),
+                    role_st = stats.get(name, "") if kind == "roles" else ""
+                    variants = (
+                        {lv: _role_variant(d, role_st, level=lv) for lv in ("brief", "front", "back", "full")}
+                        if kind == "roles" else {}
+                    )
+                    ent = Entity(kind=kind, name=name,
+                                 text=variants["full"] if variants else _describe(kind, d, role_st),
                                  links=tuple(t["name"] for t in d.get("traits") or []) if kind == "roles" else (),
-                                 min_tier=min_tier)
+                                 min_tier=min_tier, variants=variants)
                     if not any(e.kind == kind for e in self.by_name.get(name, [])):
                         self.by_name.setdefault(name, []).append(ent)
             try:
@@ -203,6 +226,11 @@ class NameIndex:
         return list(found.values())
 
 
+def format_entity(entity: Entity, level: str = "full") -> str:
+    body = entity.render(level) if hasattr(entity, "render") else entity.text
+    return f"- [{KIND_NAMES[entity.kind]}] {entity.name}:{body}"
+
+
 def format_entities(entities: list[Entity], limit: int = 40) -> str:
-    lines = [f"- [{KIND_NAMES[e.kind]}] {e.name}:{e.text}" for e in entities[:limit]]
+    lines = [format_entity(e) for e in entities[:limit]]
     return "\n".join(lines)

@@ -86,6 +86,7 @@ class RunLedger:
     facts: list[str] = field(default_factory=list)           # 整局已知事实:程序从界面读到的(开局、位面节点与词条、拿到的投资)
     # 条目说明和经验:档案里留全,开场只发当前那部分(设计文档 6.2)
     entries: dict[str, str] = field(default_factory=dict)    # 条目名 → 官方描述(整局见过的都留着)
+    entry_levels: dict[str, str] = field(default_factory=dict)  # 条目名 → 当前存入的详细级别(brief/front/back/full)
     relevant: list[str] = field(default_factory=list)        # 当前相关的条目名(回合开场时重算)
     lessons: dict[str, str] = field(default_factory=dict)    # 经验编号 → 原文(整局想起过的都留着)
     active: list[str] = field(default_factory=list)          # 当前适用的经验编号(回合开场时重新判断)
@@ -95,6 +96,7 @@ class RunLedger:
     delivered: dict[str, int] = field(default_factory=dict)  # 外部 agent 已接收的经历、事实条数
     updated_facts: list[str] = field(default_factory=list)   # 已发给外部 agent 后被原位更正的事实
     delivered_entries: set[str] = field(default_factory=set)        # 外部 agent 收到过说明的条目
+    delivered_levels: dict[str, set[str]] = field(default_factory=dict)  # 外部 agent 已收到过的条目级别(支持由浅入深补发)
     delivered_lessons: tuple[str, ...] = ()                  # 外部 agent 上次收到的当前适用经验
     lessons_sent: set[str] = field(default_factory=set)      # 外部 agent 收到过原文的经验
     delivered_state: dict[str, str] = field(default_factory=dict)   # 外部 agent 上次收到的当前状态各小节
@@ -129,12 +131,32 @@ class RunLedger:
         self.facts.append(text)
         return True
 
-    def add_entry(self, name: str, text: str) -> bool:
-        """条目说明存进档案(已有就不动)。返回是不是第一次见。"""
-        if not name or name in self.entries:
+    def add_entry(self, name: str, text: str, *, level: str = "full") -> bool:
+        """条目说明存进档案(已有同级或更全的就不动;若从 brief 升级或换面则更新)。返回是否写入/更新。"""
+        if not name:
             return False
+        if name not in self.entries:
+            self.entries[name] = text.strip()
+            self.entry_levels[name] = level
+            return True
+        return False
+
+    def set_entry(self, name: str, text: str, *, level: str = "full") -> None:
+        """按当前回合需要的级别更新条目展示(API 模式每回合重算分级;MCP 模式据此决定是否升级补发)。"""
+        if not name:
+            return
         self.entries[name] = text.strip()
-        return True
+        self.entry_levels[name] = level
+
+    @staticmethod
+    def _level_covered(sent: set[str], want: str) -> bool:
+        if not sent:
+            return False
+        if "full" in sent:
+            return True
+        if want == "brief":
+            return True
+        return want in sent
 
     def add_lesson(self, code: str, text: str) -> bool:
         if not code or code in self.lessons:
@@ -315,11 +337,21 @@ class RunLedger:
         if self.updated_facts:
             parts.append("## 更正已知事实\n" + "\n".join(self.updated_facts))
             self.updated_facts.clear()
-        new = [n for n in self.relevant if n in self.entries and n not in self.delivered_entries
-               and not self.fact_described(n)]
+        new = []
+        for n in self.relevant:
+            if n not in self.entries or self.fact_described(n):
+                continue
+            want = self.entry_levels.get(n, "full")
+            sent = self.delivered_levels.get(n)
+            if sent is None and n in self.delivered_entries:
+                sent = {"full"}
+            if not self._level_covered(sent or set(), want):
+                new.append(n)
         if new:
             parts.append("## 新条目说明\n" + "\n".join(self.entries[n] for n in new))
-            self.delivered_entries.update(new)
+            for n in new:
+                self.delivered_entries.add(n)
+                self.delivered_levels.setdefault(n, set()).add(self.entry_levels.get(n, "full"))
         active = tuple(c for c in self.active if c in self.lessons)
         if active != self.delivered_lessons:
             if active:

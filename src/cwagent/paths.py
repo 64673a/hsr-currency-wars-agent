@@ -39,6 +39,11 @@ def knowledge_db() -> Path:
     return data_dir() / "knowledge.sqlite"
 
 
+def role_skills_file() -> Path:
+    """CI 从游戏解包数据抽取的角色技能数值缓存(cwagent knowledge sync 下载)。"""
+    return data_dir() / "role_skills.json"
+
+
 def templates_dir() -> Path:
     return data_dir() / "templates"
 

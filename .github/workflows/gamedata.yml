@@ -1,0 +1,63 @@
+# 从上游游戏解包数据抽取货币战争 S2 角色技能数值,校验通过后发布到独立的 gamedata 分支。
+# 用户运行 cwagent knowledge sync 时从 gamedata 分支下载 role_skills.json(支持 GitHub raw → jsDelivr 回退),
+# 产物不进入 main 分支源码目录。
+name: 角色技能数据抽取
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 上游 TurnBasedGameData 分支或 commit SHA
+        default: main
+        required: false
+  schedule:
+    - cron: "0 3 * * 1"   # 每周一 UTC 03:00 检查一次
+
+permissions:
+  contents: write
+
+concurrency:
+  group: gamedata
+  cancel-in-progress: true
+
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --frozen --no-dev
+      - name: 抽取并校验角色技能数值
+        run: |
+          mkdir -p dist-gamedata
+          uv run python scripts/extract_role_skills.py \
+            --ref "${{ github.event.inputs.ref || 'main' }}" \
+            --check-official \
+            --out dist-gamedata/role_skills.json
+          sha256sum dist-gamedata/role_skills.json | cut -d' ' -f1 > dist-gamedata/role_skills.json.sha256
+      - name: 发布到 gamedata 分支
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git ls-remote --exit-code --heads origin gamedata > /dev/null 2>&1; then
+            git fetch origin gamedata
+            git checkout -B gamedata origin/gamedata
+          else
+            git checkout --orphan gamedata
+            git rm -rf . > /dev/null 2>&1 || true
+          fi
+          cp dist-gamedata/role_skills.json role_skills.json
+          cp dist-gamedata/role_skills.json.sha256 role_skills.json.sha256
+          cat > README.md <<'EOF'
+          # gamedata
+
+          本分支存放 CI 自动抽取的货币战争 S2 角色技能数值(`role_skills.json`),供 `cwagent knowledge sync` 下载。
+          数据来源与解析说明见主分支 `docs/ROLE_SKILLS_SOURCE.md`。
+          EOF
+          git add role_skills.json role_skills.json.sha256 README.md
+          if git diff --cached --quiet; then
+            echo "role_skills.json 无变化,跳过推送"
+          else
+            git commit -m "更新 S2 角色技能数值 ($(date -u +%Y-%m-%d))"
+            git push origin gamedata
+          fi

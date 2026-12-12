@@ -14,7 +14,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from ..vision.equipment import family
+from ..vision.equipment import HACK_MOD, family
 
 INTEREST_STEP, INTEREST_CAP = 10, 5        # 每 10 金币 1 利息,最多 5(规则卡,游戏内「金币说明」)
 EXP_PER_BUY = 4                            # 买一次经验 +4(规则卡;有的投资策略会改)
@@ -36,6 +36,7 @@ class RoleFacts:
     exact: set[str] = field(default_factory=set)              # 人数恰好等于某档才激活(少女乐队:恰好 1 或 4 人)
     emblems: dict[str, str] = field(default_factory=dict)     # 星徽 → 装上后加入的羁绊(条目说明「装备者加入【连击】羁绊」)
     simple_items: set[str] = field(default_factory=set)       # 简易装备名(供装备栏有简易装备时提醒合成)
+    trait_vars: dict[str, dict[int, tuple[str, int]]] = field(default_factory=dict)  # 羁绊 → {档位人数: (变量名, 数值)}
 
     def tiers(self, trait: str, names) -> set[int]:
         """这些角色(同名只算一个)让某个羁绊凑到的各档;星徽加入的人、星级要求都不计。"""
@@ -80,6 +81,12 @@ class RoleFacts:
                     out.star_req[name] = int(m.group(1))
                 if "恰好" in head:
                     out.exact.add(name)
+                for layer in d.get("layers") or []:
+                    cnt = int(layer.get("count") or 0)
+                    ldesc = layer.get("desc") or ""
+                    vm = re.search(r"(\d+)\s*点【?(身高|召唤力)】?", ldesc)
+                    if cnt and vm:
+                        out.trait_vars.setdefault(name, {})[cnt] = (vm.group(2), int(vm.group(1)))
             for name, data in con.execute("SELECT name, data FROM equipment"):
                 d = json.loads(data)
                 if d.get("category") == "简易装备":
@@ -358,6 +365,31 @@ def traits(board: list, facts: RoleFacts, equipped: dict[str, list[str]] | None 
     return lines
 
 
+def skill_variables(board: list, facts: RoleFacts, equipped: dict[str, list[str]] | None = None,
+                    facts_lines: list[str] | None = None) -> list[str]:
+    """技能公式引用的客观变量:按羁绊档位确定的变量(身高、召唤力)以及程序记录的已穿戴装备数量(只算穿在角色身上的)。"""
+    out: list[str] = []
+    count, _, _, _ = _field_counts(board, facts, equipped, facts_lines)
+    for trait, by_tier in sorted(facts.trait_vars.items()):
+        c = count[trait]
+        active_tier = max((t for t in by_tier if c >= t), default=0)
+        if active_tier:
+            var_name, val = by_tier[active_tier]
+            out.append(f"{var_name} {val}({trait} {active_tier} 档)")
+    if equipped:
+        present = {_key(s.name) for s in board if s.name and not s.name.startswith("道具")}
+        worn = sum(
+            1
+            for role, items in equipped.items()
+            if (not present or _key(role) in present)
+            for it in items
+            if it != HACK_MOD
+        )
+        if worn > 0:
+            out.append(f"已穿戴装备 {worn} 件(程序记录,以截图为准)")
+    return out
+
+
 def render(*, board: list | None, hud, shop: list | None, two_star: set[int], facts: RoleFacts | None,
            front_slots: int = 4, trial: dict[str, bool] | None = None,
            equipped: dict[str, list[str]] | None = None, free_refresh: int | None = None,
@@ -390,6 +422,9 @@ def render(*, board: list | None, hud, shop: list | None, two_star: set[int], fa
             spots = tiles(board, facts, equipped, facts_lines=facts_lines)
             if spots:
                 parts.append("- 地格:" + ";".join(spots))
+            svars = skill_variables(board, facts, equipped, facts_lines=facts_lines)
+            if svars:
+                parts.append("- 技能变量:" + ";".join(svars))
             if bag_simple:
                 worn_simple = simple_worn(board, equipped, facts)
                 if worn_simple:

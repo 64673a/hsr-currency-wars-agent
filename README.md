@@ -245,7 +245,7 @@ cwagent 看不到 agent 工具用的是哪个模型、什么思考强度:在对�
 
 ## 知识库、攻略和记忆
 
-- **游戏数据**:`cwagent knowledge sync` 从米游社官方阵容工具的接口同步,赛季更新后重新同步一次即可(网页知识库页也有同步按钮)。
+- **游戏数据**:`cwagent knowledge sync` 从米游社官方阵容工具的接口同步,赛季更新后重新同步一次即可(网页知识库页也有同步按钮)。角色各星级技能具体数值由 CI 从 `DimbreathBot/TurnBasedGameData` 抽取并发布在本仓库 `gamedata` 分支的 `role_skills.json`,同步时自动下载到 `data/role_skills.json`(依次尝试 GitHub 和 jsDelivr);若网络无法下载,可手动下载后放到 `data/role_skills.json` 再运行 `cwagent knowledge rebuild`,没有该文件时自动沿用官方简述。
 - **攻略**:同步时按热度抓取官方阵容攻略。官方热度榜上低难占位、刷星琼的攻略很多,所以模型只看「攻略池」里人挑过的攻略:维护者精选的公共攻略池在 [knowledge/guides.yaml](knowledge/guides.yaml),随程序更新,便携版点知识库的「同步」时也会换上维护者最新的版本,到手即用;想自己挑的话,在知识库「攻略」页勾选入池或排除,自己的勾选优先。没人挑过的新攻略不给模型,池里能用的太少(比如新赛季刚开始)时自动筛选兜底。整个赛季过期的攻略不入库,本期过期的会标出来。攻略只给模型作方向参考,买谁、怎么站、给谁装备由模型自己判断。设置里可以关掉攻略,看模型不靠攻略时的水平。
 - **记忆**:项目维护者整理的公共经验在 [knowledge/memories.yaml](knowledge/memories.yaml),随程序更新;便携版点知识库的「同步」时会一起拿到维护者之后整理的经验,不用等新版本;自己的经验可以在知识库页或用 `cwagent memory add` 添加,采纳后生效。对局中会按当前的角色、节点和界面,把相关的几条提示给模型。对局后自动复盘生成记忆还在开发中。
 - **奇遇伙伴、敌人词条**:官方接口没有这些数据,对局中遇到一个记一个。
@@ -278,6 +278,7 @@ cwagent 看不到 agent 工具用的是哪个模型、什么思考强度:在对�
 |---|---|
 | `config.yaml` | 厂商(含 API key)、模型档案和运行参数 |
 | `data/knowledge.sqlite` | 同步的游戏数据和攻略 |
+| `data/role_skills.json` | 角色各星级技能数值缓存(同步时从 `gamedata` 分支下载) |
 | `data/memory.sqlite` | 本机积累的记忆 |
 | `data/tools/` | 自动下载的 ffmpeg、MediaMTX |
 | `runs/<时间>_<模型>/` | 每局的记录:逐步记录 `steps.jsonl`、截图、发给模型的请求、报表 `report.md`、录像 `video.mp4` |

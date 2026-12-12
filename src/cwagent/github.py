@@ -20,17 +20,17 @@ def repo_url() -> str:
     return f"https://github.com/{REPO}"
 
 
-def file_urls(path: str) -> list[str]:
-    """仓库主分支上一个文件的下载地址,按优先顺序。"""
-    return [f"https://raw.githubusercontent.com/{REPO}/{BRANCH}/{path}",
-            f"https://cdn.jsdelivr.net/gh/{REPO}@{BRANCH}/{path}"]
+def file_urls(path: str, *, branch: str = BRANCH) -> list[str]:
+    """仓库指定分支上一个文件的下载地址,按优先顺序(raw → jsDelivr)。"""
+    return [f"https://raw.githubusercontent.com/{REPO}/{branch}/{path}",
+            f"https://cdn.jsdelivr.net/gh/{REPO}@{branch}/{path}"]
 
 
-def fetch_file(path: str, *, transport: httpx.BaseTransport | None = None) -> tuple[str, str]:
-    """下载仓库主分支上的一个文本文件,返回 (内容, 实际用的地址)。所有地址都失败时抛 RuntimeError,带上每个地址的原因。"""
+def fetch_file(path: str, *, branch: str = BRANCH, transport: httpx.BaseTransport | None = None) -> tuple[str, str]:
+    """下载仓库指定分支上的一个文本文件,返回 (内容, 实际用的地址)。所有地址都失败时抛 RuntimeError,带上每个地址的原因。"""
     errors = []
     with httpx.Client(transport=transport, follow_redirects=True, timeout=TIMEOUT) as client:
-        for url in file_urls(path):
+        for url in file_urls(path, branch=branch):
             try:
                 r = client.get(url)
                 r.raise_for_status()

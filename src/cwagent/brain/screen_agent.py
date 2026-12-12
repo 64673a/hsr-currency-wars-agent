@@ -17,7 +17,7 @@ from typing import Any
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from ..config import ModelEndpoint
-from ..knowledge.index import NameIndex, format_entities
+from ..knowledge.index import NameIndex, format_entities, format_entity
 from ..llm import ImageInput, LLMError, LLMResponse, Message, ToolSpec, Usage, complete
 from ..memory import Cues, Memory, recall
 from ..vision.ocr import TextBox
@@ -35,7 +35,7 @@ ROLL_MAX = 30
 OVER_PREPARE = {"rail_shop": "开拓商店", "black_market": "黑市商店"}   # 盖在备战界面上、关掉就回到备战的面板
 LOOKS = ("zoom", "inspect", "recheck")   # 只看不操作:单独提交,不占决策次数(有上限)
 LOOKUP_NAMES = {"guides": "攻略", "guide": "攻略全文", "memory": "经验", "equipment": "攻略常配装备",
-                "recipe": "装备配方"}
+                "recipe": "装备配方", "role": "角色详情", "trait": "羁绊详情"}
 LOOKUPS = 10     # 一轮决策内部保护上限(不写进提示词,避免压低查资料意愿;查满才提示请调用 act)
 LAYERS = {"tactical": "战术", "strategic": "战略", "chooser": "选择"}   # 决策角色 → 经验的 scope
 
@@ -208,7 +208,9 @@ LOOKUP_TOOL = ToolSpec(
                  "guide 按攻略编号看全文(作者思路、前期中期和最终阵容、装备顺序、推荐投资策略);"
                  "memory 按经验编号或关键词查经验原文;"
                  "equipment 按角色名查他在攻略最终阵容里常配的装备;"
-                 "recipe 按装备成品名查合成材料,多个名字用空格分开。"),
+                 "recipe 按装备成品名查合成材料,多个名字用空格分开;"
+                 "role 按角色名查全部星级的前后台完整技能与数值(多个名字用空格分开);"
+                 "trait 按羁绊名查完整档位和术语说明(多个名字用空格分开)。"),
     parameters={
         "type": "object",
         "properties": {
@@ -474,17 +476,24 @@ class ScreenAgent:
         return f"- [角色] {e.name}:{head}"
 
     def _relevant(self, book, boxes: list[TextBox], names: list[str] | None, *,
-                  plane: int | None = None, screen: str = "prepare") -> list[str]:
+                  plane: int | None = None, screen: str = "prepare",
+                  role_levels: dict[str, str] | None = None,
+                  field_roles: set[str] | None = None) -> list[str]:
         """当前相关的条目(设计文档 6.2):
-        - prepare / supply / 专属商店:界面条目 + 场上/备战席角色羁绊 + kept(环境/策略/光环/装备/道具) + 笔记提到的角色和装备;
+        - prepare / supply / 专属商店:界面条目(角色按 role_levels 分级发送)+ 场上角色羁绊和凑到最低档的羁绊
+          + kept(环境/策略/光环/装备/道具) + 笔记提到的角色和装备;
         - encounter_choice:只带当前界面选项相关条目;
         - environment_choice / strategy_choice:只带候选环境/策略(及显式传入的 names),不带全棋盘装备与笔记全文;
         - spotlight_choice / spotlight_replace:带候选光环、可能当主角的场上角色(精简版)与相关羁绊,不带全棋盘装备全文。"""
         out: list[str] = []
 
-        def take(e, *, text_override: str | None = None, key_suffix: str = "") -> None:
+        def take(e, *, text_override: str | None = None, key_suffix: str = "", level: str = "full") -> None:
             key = self._entry_key(e) + key_suffix
-            book.add_entry(key, text_override or format_entities([e]))
+            rendered = text_override or format_entity(e, level)
+            if hasattr(book, "set_entry"):
+                book.set_entry(key, rendered, level=level)
+            else:
+                book.add_entry(key, rendered)
             if key not in out:
                 out.append(key)
 
@@ -509,7 +518,7 @@ class ScreenAgent:
                 if e.kind == "spotlights":
                     take(e)
                 elif e.kind == "roles":
-                    take(e, text_override=self._brief_role_entry(e), key_suffix="#brief")
+                    take(e, text_override=self._brief_role_entry(e), key_suffix="#brief", level="brief")
                     for trait in getattr(e, "links", ()):
                         for t in self._get_typed(trait, "traits"):
                             take(t)
@@ -517,6 +526,15 @@ class ScreenAgent:
                 for e in self._get_typed(s, "spotlights"):
                     take(e)
             return out
+
+        levels = role_levels or {}
+        field_norm = {re.sub(r"[·•・]", "·", r) for r in field_roles} if field_roles is not None else None
+        levels_norm = {re.sub(r"[·•・]", "·", k): v for k, v in levels.items()}
+
+        def role_level(name: str) -> str:
+            if not levels_norm:
+                return "full"
+            return levels_norm.get(re.sub(r"[·•・]", "·", name), "full")
 
         board_roles = [e for e in self._link_for_screen(names or [], screen) if e.kind == "roles"]
         board = {e.name for e in board_roles}
@@ -527,16 +545,26 @@ class ScreenAgent:
                     m = re.search(r"装备者加入【(.+?)】羁绊", ent.text)
                     if m:
                         trait_counts[m.group(1)] += 1
+        # 场上角色自带的羁绊集合(用于无论哪个位面都不展开备战席杂牌的未凑齐羁绊)
+        field_traits: set[str] | None = None
+        if field_norm is not None:
+            field_traits = {t for e in board_roles if re.sub(r"[·•・]", "·", e.name) in field_norm
+                            for t in getattr(e, "links", ())}
         for e in self._link_for_screen([b.text for b in boxes] + (names or []), screen):
             # 羁绊跟着角色走:界面上的羁绊名多是商店卡面上的标签,只带场上和备战席角色的(下面展开)
             if e.kind == "traits":
                 continue
-            take(e)
+            lv = role_level(e.name) if e.kind == "roles" else "full"
+            take(e, level=lv)
             if e.name in board:                   # 商店里的角色不展开羁绊,买了再说
                 for trait in getattr(e, "links", ()):
                     for t in self._get_typed(trait, "traits"):
                         need = getattr(t, "min_tier", 0)
-                        if plane is not None and plane >= 2 and need > 1 and trait_counts[t.name] < need:
+                        if field_traits is not None:
+                            # 只要不是场上角色的羁绊且连最低档都凑不齐(备战席杂牌),任何位面都不展开全文
+                            if t.name not in field_traits and need > 1 and trait_counts[t.name] < need:
+                                continue
+                        elif plane is not None and plane >= 2 and need > 1 and trait_counts[t.name] < need:
                             continue
                         take(t)
         kept = book.kept_typed() if hasattr(book, "kept_typed") else [(None, n) for n in book.kept()]
@@ -548,7 +576,8 @@ class ScreenAgent:
         # 笔记里提到的名字只拉角色和装备,不拉羁绊全文(写「不走能量」不会把能量羁绊拉回来)
         for e in getattr(self.index, "mentions", lambda text: [])(book.direction):
             if e.kind in ("roles", "equipment"):
-                take(e)
+                lv = role_level(e.name) if e.kind == "roles" else "full"
+                take(e, level=lv)
         return out
 
     @staticmethod
@@ -557,7 +586,9 @@ class ScreenAgent:
         return int(m.group(1)) if m else None
 
     def opening(self, episode: Episode, boxes: list[TextBox], *, ledger, hints: str = "",
-                names: list[str] | None = None, nodes: set[str] | None = None) -> tuple[str, list[str]]:
+                names: list[str] | None = None, nodes: set[str] | None = None,
+                role_levels: dict[str, str] | None = None,
+                field_roles: set[str] | None = None) -> tuple[str, list[str]]:
         """回合的第一条消息:本局档案 + 当前界面。nodes 是当前和下一个节点的类型(经验按它触发)。
         返回(文字, 附上的经验「编号 标题」)。
 
@@ -573,7 +604,8 @@ class ScreenAgent:
         shop_only = {e.name for e in self.index.link([b.text for b in boxes])} - present
         if book is not None:
             episode.book = book
-            book.relevant = self._relevant(book, boxes, names, plane=plane, screen=episode.screen)
+            book.relevant = self._relevant(book, boxes, names, plane=plane, screen=episode.screen,
+                                           role_levels=role_levels, field_roles=field_roles)
             # 这段对话里给过说明的:API 每个回合是新对话,就是这次开场带上的当前相关条目;
             # 外部 agent 保留整局对话,收到过的都算(和档案共用一份,回合中途新给的也记进去)
             episode.seen = book.delivered_entries if external else set(book.relevant)

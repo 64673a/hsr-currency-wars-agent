@@ -104,6 +104,20 @@ def build_live_lookup(*, db: Path | None = None, memories=None) -> Callable[[str
             return f"{head}\n" + "\n".join(lines)
         if what == "memory":
             return f"{head}\n{agent.lookup_memory(q)}"
+        if what in ("role", "trait"):
+            kind = "roles" if what == "role" else "traits"
+            names = list(dict.fromkeys(w for w in re.split(r"[\s,，、;；]+", q) if w))
+            if not names:
+                return f"{head}:请填写{'角色名' if what == 'role' else '羁绊名'}"
+            lines = []
+            for name in names:
+                hits = agent.index.get(name, kind=kind)
+                if hits:
+                    for e in hits:
+                        lines.append(f"- {e.name}:{e.render('full')}")
+                else:
+                    lines.append(f"- {name}:知识库未收录")
+            return f"{head}\n" + "\n".join(lines)
         return f"{head}:不认识要查的内容"
 
     return lookup
