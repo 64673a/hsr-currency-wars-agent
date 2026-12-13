@@ -81,10 +81,14 @@ def test_book_combos_and_advice(db):
     items = [Item(1, 0, 0, "1", "轮滑鞋"), Item(2, 0, 0, "1", "轮滑鞋"), Item(3, 0, 0, "2", "红钻")]
     assert book.combos(items) == [(1, 2, "反重力皮靴"), (1, 3, "奇兽花园星徽")]
     text, names = book.describe(items, ["阿格莱雅", "银狼"])
-    assert "1号+2号 → 反重力皮靴(进阶装备)" in text and "阿格莱雅" not in text   # 常配装备改成 lookup 查
+    assert "1号+2号 → 反重力皮靴(进阶装备)" in text
     assert "3号 红钻 (0.000,0.000)" in text      # 每件带坐标:道具(冶金炉等)拖到装备上时的终点
-    assert book.advice(["阿格莱雅", "银狼"]) == ["- 阿格莱雅:反重力皮靴、反螺旋舞步(出现在 2 篇攻略的最终阵容里)"]
-    assert names == ["轮滑鞋", "轮滑鞋", "红钻", "反重力皮靴", "奇兽花园星徽"]
+    # 场上角色的攻略常配装备随装备栏附上(带篇数);攻略里没配装备的银狼不列
+    assert book.advice(["阿格莱雅", "银狼"]) == ["- 阿格莱雅(终阵 2 篇,其中 2 篇配了装备):反重力皮靴 2、反螺旋舞步 2"]
+    assert "- 阿格莱雅(终阵 2 篇,其中 2 篇配了装备):反重力皮靴 2、反螺旋舞步 2" in text and "银狼" not in text
+    assert names == ["轮滑鞋", "轮滑鞋", "红钻", "反重力皮靴", "奇兽花园星徽"]   # 常配装备不附效果描述
+    text, _ = book.describe(items, [])           # 关掉攻略时调用方传空
+    assert "攻略" not in text and "阿格莱雅" not in text
 
 
 class Bag:

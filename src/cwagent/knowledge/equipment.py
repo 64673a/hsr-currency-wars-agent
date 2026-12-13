@@ -2,6 +2,7 @@
 
 给模型的是参考信息,不是指令:合成什么、给谁由模型结合装备效果、当前阵容和攻略判断(维护者要求,
 不完全依赖攻略推荐)。装备效果描述走实体链接(index.py),这里只给配方和攻略统计。
+攻略统计(每个角色在攻略池最终阵容里配的装备)备战时随装备栏附上场上、备战席的角色,也能 lookup equipment 查。
 """
 
 from __future__ import annotations
@@ -33,20 +34,23 @@ class EquipmentBook:
             con.close()
 
     @staticmethod
-    def _guide_stats(con, pool: GuidePool | None = None) -> dict[str, tuple[Counter, int]]:
-        """每个角色在攻略池的最终阵容里配的装备和出现的攻略篇数(按篇数数:原来按使用次数加权,
-        被低难占位的攻略带偏,比如刃的装备,2026-12-11 改)。"""
+    def _guide_stats(con, pool: GuidePool | None = None) -> dict[str, tuple[Counter, int, int]]:
+        """每个角色在攻略池的最终阵容里配的装备、出现的攻略篇数、其中配了装备的篇数(按篇数数:原来按使用次数加权,
+        被低难占位的攻略带偏,比如刃的装备,2026-12-11 改)。辅助常常只在少数几篇里配装备,要和出现篇数一起看。"""
         stats: dict[str, Counter] = defaultdict(Counter)
         guides: Counter = Counter()
+        equipped: Counter = Counter()
         for g in pool_cards(con, pool):
             for side in ("front", "back"):
                 for r in (g.get("final_board") or {}).get(side) or []:
                     if not isinstance(r, dict) or not r.get("name"):
                         continue
                     guides[r["name"]] += 1
-                    for e in r.get("equipment") or []:
+                    gear = r.get("equipment") or []
+                    equipped[r["name"]] += bool(gear)
+                    for e in gear:
                         stats[r["name"]][e] += 1
-        return {name: (c, guides[name]) for name, c in stats.items()}
+        return {name: (c, guides[name], equipped[name]) for name, c in stats.items()}
 
     def reader(self, templates_dir: Path) -> EquipmentReader:
         return EquipmentReader(templates_dir, self.names, self.categories)
@@ -81,13 +85,14 @@ class EquipmentBook:
         return out
 
     def advice(self, roles: list[str], top: int = 3) -> list[str]:
+        """每个角色在攻略池最终阵容里配得最多的 top 件装备,装备后面是配这件的篇数。"""
         lines = []
         for role in dict.fromkeys(roles):
             if role in self._advice:
-                counter, n = self._advice[role]
-                picks = "、".join(e for e, _ in counter.most_common(top))
+                counter, n, k = self._advice[role]
+                picks = "、".join(f"{e} {c}" for e, c in counter.most_common(top))
                 if picks:
-                    lines.append(f"- {role}:{picks}(出现在 {n} 篇攻略的最终阵容里)")
+                    lines.append(f"- {role}(终阵 {n} 篇,其中 {k} 篇配了装备):{picks}")
         return lines
 
     def with_boxes(self, items: list[Item], boxes: dict[int, tuple[str, list[str]]]) -> list[str]:
@@ -107,7 +112,7 @@ class EquipmentBook:
 
     def describe(self, items: list[Item], roles: list[str],
                  boxes: dict[int, tuple[str, list[str]]] | None = None) -> tuple[str, list[str]]:
-        """给模型的装备信息,以及要附上效果描述的装备名。"""
+        """给模型的装备信息,以及要附上效果描述的装备名。roles:附攻略常配装备的角色(关掉攻略时传空)。"""
         from ..vision.equipment import format_items
 
         lines = ["装备栏(右上角,编号从 1 开始,括号里是坐标):" + format_items(items, coords=True)]
@@ -119,6 +124,9 @@ class EquipmentBook:
         if partial:
             lines.append("用备战席道具里的选项能凑成的(道具可以先留着,等别的渠道拿到其中一半再开箱选另一半):\n"
                          + "\n".join(f"- {x}" for x in partial[:12]))
+        advice = self.advice(roles)
+        if advice:       # 只给名字不附效果描述:每人 3 件全展开太长,在装备栏里的照常有描述
+            lines.append("攻略池最终阵容里这些角色配得最多的装备(数字是配这件的篇数):\n" + "\n".join(advice))
         names = [i.name for i in items if i.name] + [p for _, _, p in combos] + [x.split("(")[0].split(" =")[0]
                                                                                 for x in partial[:12]]
         return "\n".join(lines), names
