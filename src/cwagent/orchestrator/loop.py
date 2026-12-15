@@ -144,6 +144,13 @@ TRANSIENT = "阿哈帮大忙了|啊哈帮大忙了"
 POST_READY = 40.0
 END_WAITS = 3            # 战斗结算页读不出「点击空白加速」时最多等几次(每次 1 秒)再按原位置点
 CLICKABLE = r"确认|取消|继续|跳过|选择|返回|关闭|下一步|开始对局|前往|领取"
+UNKNOWN_DIFFICULTY = "未知"
+# 放弃已有对局(M7A currency_wars_ui:MODE_END_BUTTON、END_MATCH_CONFIRM_BUTTON,1920x1080 换算成 x, y, 宽, 高)
+ABANDON = r"^(结束|放弃)并结算$"
+ABANDON_BUTTON = (0.66, 0.85, 0.13, 0.08)        # 模式菜单左下的「结束并结算」(实测在 0.73, 0.89)
+ABANDON_POINT = (0.727, 0.889)
+ABANDON_CONFIRM = (0.387, 0.644, 0.246, 0.087)   # 确认框里的「放弃并结算」
+ABANDON_CONFIRM_POINT = (0.51, 0.687)
 SPOTLIGHT_BUTTON = "^选择主角$"   # 首领节点备战界面右下的按钮(实机:商店开着时点不到)
 BOSS_PREP_BUTTON = r"^(选择主角|出战)$"
 BOSS_PREP_BUTTON_AREA = (0.86, 0.60, 0.14, 0.15)
@@ -168,7 +175,8 @@ BOARD_TEXT = re.compile(r"^(备战阶段|试用)$|^备战席已满")
 # (2026-12-04 实机、历史记录)。不逐一列举读法,按顺序取自标题的至少两个汉字都算(参考 M7A 的 _board_rows_visible)
 ROW_TITLES = ("前台区域", "后台区域")
 # 出现这些界面说明之前的回合已经结束
-CLOSES = {"battle", "battle_end", "node_result", "settlement", "run_intro", "home", "mode_select", "mode_resume", "previous_run"}
+CLOSES = {"battle", "battle_end", "node_result", "settlement", "run_intro", "home", "mode_select", "mode_resume",
+          "abandon_confirm", "previous_run"}
 
 
 @dataclass
@@ -358,9 +366,10 @@ class Runner:
                  difficulty: str = "A8-1", portraits: Portraits | None = None, prepare_turns: int = 8,
                  settle: bool = True, equipment: EquipmentBook | None = None, guides: GuideAdvisor | None = None,
                  trailblazer: str = "", guide: Guide | None = None,
-                 on_memories_injected: Callable[[list[str]], None] | None = None):
+                 on_memories_injected: Callable[[list[str]], None] | None = None, resume: bool = True):
         self.device = device
         self.difficulty = difficulty
+        self.resume = resume           # 有未完成的对局时继续它;False 时先放弃并结算,再按设置开新局
         self.brain = brain
         self.trace = trace
         # 开拓者在商店、补给、角色详情里显示的是玩家自己取的名字,识别出来统一换成「开拓者」
@@ -446,6 +455,8 @@ class Runner:
         self.affixes = AffixBook()                             # 敌人词条库(边点边存)
         self._affixes: list[tuple[str, str]] = []              # 本局读到的敌人词条
         self._difficulty_tries = 0                             # 程序自动选难度试了几次
+        self._difficulty_set = False                           # 这局经过难度界面、程序选好了难度
+        self._abandons = 0                                     # 放弃已有对局点了几次
         self._difficulty_llm = 0                               # 交给模型后在难度界面走了几步
         self._notice = ""                                      # 反射层处理掉的、下一个备战回合要告诉模型的事
         self._spotlight_opened: set[str] = set()               # 程序已经替模型打开过「选择主角」的节点
@@ -1611,6 +1622,7 @@ class Runner:
                     actual = difficulty_select.select(self.device, self.ocr, self.difficulty, self.log)
                     if actual:
                         # 记实际开局的难度(目标是「最高职级」或还没解锁时和设置的不一样),设置的另记一项
+                        self._difficulty_set = True
                         self.ledger.difficulty = actual
                         self.trace.meta(difficulty=actual,
                                         **({"difficulty_target": self.difficulty} if actual != self.difficulty else {}))
@@ -1626,9 +1638,27 @@ class Runner:
             case "mode_select":
                 return [Action(type="click_text", text="标准博弈"), Action(type="click_text", text="进入标准博弈")]
             case "mode_resume":
-                if find(boxes, "^标准博弈$", region=(0.28, 0.10, 0.65, 0.12)) is not None:
+                if find(boxes, "^标准博弈$", region=(0.28, 0.10, 0.65, 0.12)) is None:
+                    return [Action(type="pause", reason="已有对局的模式未确认为标准博弈,保留进度")]
+                if self.resume:
                     return [Action(type="click_text", text="继续进度", reason="接回已保存的标准博弈")]
-                return [Action(type="pause", reason="已有对局的模式未确认为标准博弈,保留进度")]
+                # 不继续上一局:先放弃并结算(M7A _settle_saved_match),结算页按旧局清理翻过去,回到首页再按设置开新局
+                self._abandons += 1
+                if self._abandons > 3:
+                    return [Action(type="pause", reason="放弃已有对局多次尝试仍未推进,保留当前页面")]
+                end = find(boxes, ABANDON, region=ABANDON_BUTTON)
+                x, y = (float(end.x), float(end.y)) if end is not None else ABANDON_POINT
+                record["note"] = "设置为不继续上一局:放弃并结算"
+                return [Action(type="click", x=x, y=y, reason="不继续上一局,放弃并结算后开新局")]
+            case "abandon_confirm":
+                self._abandons += 1
+                if not self.resume and self._abandons <= 4:
+                    ok = find(boxes, ABANDON, region=ABANDON_CONFIRM)
+                    x, y = (float(ok.x), float(ok.y)) if ok is not None else ABANDON_CONFIRM_POINT
+                    return [Action(type="click", x=x, y=y, reason="确认放弃并结算已有对局")]
+                if self.resume:
+                    return [Action(type="key", key="escape", reason="设置为继续上一局,关掉放弃对局的确认框")]
+                return [Action(type="pause", reason="放弃已有对局的确认框多次尝试仍未推进,保留当前页面")]
             case "settlement":
                 if self.in_run:
                     return self._end_run(boxes, record)
@@ -2507,6 +2537,10 @@ class Runner:
                         "shot": self.trace.shot(n, frame.image), "texts": [str(b) for b in boxes]}
         sig = text_signature(boxes)
         if screen in ("run_intro", "environment_choice", "prepare", "battle"):
+            if not self.in_run and not self._difficulty_set:
+                # 接回的存档、开始时已在对局里、模型手调的难度:不知道实际难度,不记设置的目标(issue #7)
+                self.ledger.difficulty = UNKNOWN_DIFFICULTY
+                self.trace.meta(difficulty=UNKNOWN_DIFFICULTY)
             self.in_run = True
         if screen in ("run_intro", "environment_choice"):
             self._from_start = True

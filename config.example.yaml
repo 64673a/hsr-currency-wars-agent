@@ -47,6 +47,7 @@ roles:
   review:
 
 agent:
+  resume: true                       # 有未完成的对局时继续它;false 先放弃并结算,再按设置开新局
   use_guides: true                   # 模型能不能查官方阵容攻略(lookup)
   use_memories: true                 # 是否向模型注入游戏经验记忆
   max_tactical_calls_per_stage: 8      # 不含单独那一轮出战;合成装备、多轮刷新或 D 牌中途停下都要占轮次

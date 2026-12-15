@@ -100,7 +100,8 @@ def build_runner(cfg: AppConfig, device, *, model: str | None = None, effort: Ef
                     on_companion=lambda name, desc: book.record(name, desc=desc, screenshot=str(run_dir / "shots")),
                     prepare_turns=cfg.agent.max_tactical_calls_per_stage, equipment=load_equipment(),
                     guides=guides, trailblazer=cfg.agent.trailblazer_name, guide=assigned,
-                    on_memories_injected=memory_store.mark_injected if memory_store is not None else None)
+                    on_memories_injected=memory_store.mark_injected if memory_store is not None else None,
+                    resume=cfg.agent.resume)
     trace.meta(profile=endpoint.name, model=endpoint.model, effort=endpoint.reasoning_effort,
                session_id=endpoint.session_id, ocr=ocr.backend,
                difficulty=cfg.agent.difficulty, roles={k: v.name for k, v in eps.items() if k != "default"},
@@ -155,7 +156,9 @@ def run_session(runner: Runner, opts: RunOptions, *, record: bool = False, log=p
 
 
 def play(cfg: AppConfig, device, *, model: str | None = None, effort: Effort | None = None, max_steps: int = 600,
-         guide: str | None = None, record: bool = False, log=print, stop=None) -> str:
+         guide: str | None = None, record: bool = False, log=print, stop=None, resume: bool | None = None) -> str:
+    if resume is not None:
+        cfg = cfg.model_copy(update={"agent": cfg.agent.model_copy(update={"resume": resume})})
     runner, run_dir = build_runner(cfg, device, model=model, effort=effort, guide=guide, log=log)
     log(f"对局记录:{run_dir}")
     opts = RunOptions(max_steps=max_steps, max_minutes=cfg.agent.max_run_minutes)

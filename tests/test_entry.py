@@ -129,6 +129,35 @@ def test_saved_match_resumes_without_returning_to_world(tmp_path):
     assert r.reflex("mode_resume", None, text, {}, set())[0].type == "pause"
 
 
+def test_saved_match_is_abandoned_when_resume_is_off(tmp_path):
+    """不继续上一局:模式菜单点「结束并结算」,确认框点框里的「放弃并结算」(M7A 的位置),结算页按旧局清理翻过去。"""
+    from cwagent.orchestrator.loop import Runner, Trace
+    from cwagent.orchestrator.screens import classify
+
+    menu = words(("进行中", .08, .18), ("标准博弈", .34, .145), ("当前进度 1-3", .84, .8),
+                 ("结束并结算", .73, .89), ("继续进度", .88, .89))
+    r = Runner(None, None, Trace(tmp_path / "run"), ocr=object(), settle=False, resume=False)
+    action = r.reflex("mode_resume", Image.new("RGB", (1920, 1080)), menu, {}, set())[0]
+    assert action.type == "click" and (action.x, action.y) == (.73, .89)
+    dialog = menu + words(("提示", .41, .31), ("确定结束进程吗?当前进度将结算并重置进度", .55, .39),
+                          ("取消", .36, .687), ("放弃并结算", .51, .687))
+    assert classify(dialog) == "abandon_confirm"
+    action = r.reflex("abandon_confirm", None, dialog, {}, set())[0]
+    assert action.type == "click" and (action.x, action.y) == (.51, .687)
+    # 框里的按钮没读到时按实测位置点,不点后面模式菜单上的同名按钮
+    action = r.reflex("abandon_confirm", None, [b for b in dialog if b.y != .687], {}, set())[0]
+    assert (action.x, action.y) == (.51, .687)
+    for _ in range(3):
+        r.reflex("abandon_confirm", None, dialog, {}, set())
+    assert r.reflex("abandon_confirm", None, dialog, {}, set())[0].type == "pause"
+    # 继续上一局时误弹出的确认框直接关掉
+    keep = Runner(None, None, Trace(tmp_path / "run2"), ocr=object(), settle=False)
+    assert keep.reflex("abandon_confirm", None, dialog, {}, set())[0].key == "escape"
+    # 对局里按 Esc 的中断确认仍是 quit_dialog
+    assert classify(words(("是否中断挑战并保存当前进度", .5, .39), ("放弃并结算", .39, .69),
+                          ("暂时离开", .64, .69))) == "quit_dialog"
+
+
 def test_currency_wars_home_transition_waits_instead_of_escape():
     """旧局结算点「返回货币战争」后的过场(2026-12-07 实机):只认出右上角「更新内容」,原来当成没见过的菜单按 Esc,
     会退出刚进来的货币战争。"""

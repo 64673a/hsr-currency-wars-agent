@@ -574,3 +574,23 @@ def test_every_step_records_its_timing(tmp_path):
     record = {"step": 9, "decision": {"latency_s": 1.0, "model_s": 5.0}}
     runner._stamp_timing(record)
     assert record["timing"]["model"] == 5.0
+
+
+def test_difficulty_is_unknown_when_the_run_did_not_start_from_the_difficulty_page(tmp_path):
+    """接回存档或开始时已在对局里:没经过难度界面,难度记「未知」,不记设置的目标(issue #7)。"""
+    import json
+    import time
+
+    pages = {"prepare": [("备战阶段", 0.24, 0.04), ("1-3", 0.24, 0.07), ("商店", 0.845, 0.909), ("出战", 0.946, 0.694)]}
+    for chosen, expected in ((False, "未知"), (True, "A8-20")):
+        sim = Sim(pages, "prepare", lambda *_: None)
+        trace = Trace(tmp_path / f"run-{chosen}")
+        trace.meta(difficulty="A8-20")
+        runner = Runner(sim, FakeBrain({}), trace, ocr=FakeOcr(sim), log=lambda _: None, settle=False,
+                        difficulty="A8-20")
+        runner._difficulty_set = chosen
+        runner._ready_at = time.monotonic()         # 出战过场:只等待,不问模型
+        runner.step(1)
+        assert runner.in_run
+        assert json.loads((trace.root / "meta.json").read_text(encoding="utf-8"))["difficulty"] == expected
+        assert runner.ledger.difficulty == expected

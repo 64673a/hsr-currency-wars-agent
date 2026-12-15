@@ -38,7 +38,7 @@ TITLE_REGION = (0.0, 0.0, 0.25, 0.12)                # 系统页面左上角的�
 PAGES = {"warp": "跃迁(抽卡)", "pass_reward": "无名勋礼", "pass_mission": "无名勋礼"}
 
 LEFT_SCREENS = {"home": "货币战争首页", "mode_select": "货币战争模式菜单", "mode_resume": "货币战争模式菜单",
-                "difficulty": "难度选择"}
+                "abandon_confirm": "货币战争模式菜单", "difficulty": "难度选择"}
 LEFT_PAGES = {"world": "大世界", "phone_guide": "手机菜单", "guide2": "星际和平指南", "guide3": "星际和平指南",
               "guide4": "星际和平指南", "guide5": "星际和平指南", "guide5_tab": "星际和平指南",
               "homepage": "货币战争首页", "click_enter": "游戏登录页"}

@@ -152,6 +152,7 @@ class Roles(BaseModel):
 
 class AgentSettings(BaseModel):
     difficulty: str = "A8-1"   # 标准博弈的目标难度:职级分组-组内层数(如 A8-1),或「最高职级」;还没解锁时用最高职级
+    resume: bool = True        # 有未完成的标准博弈对局时继续它;关掉时先放弃并结算,再按设置开新局
     trailblazer_name: str = ""   # 开拓者在游戏里显示的名字(玩家自己取的;商店、补给、角色详情里显示的是它)
     use_guides: bool = True
     use_memories: bool = True

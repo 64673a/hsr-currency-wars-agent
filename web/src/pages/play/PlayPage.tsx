@@ -35,7 +35,7 @@ const RANK = /^A[0-8]-\d{1,2}$/i;
 /** 开局表单上次改过的值,存在后端:刷新、换浏览器、打完一局后照旧,外部 agent 用 start_run 开局时也按其中的录像和攻略;
  *  只记用户改过的项,没改的跟着配置走 */
 const PREFS = '/api/play/prefs';
-type StartPrefs = { model?: string; effort?: string; difficulty?: string; rounds?: number; guide?: string; record?: boolean };
+type StartPrefs = { model?: string; effort?: string; difficulty?: string; rounds?: number; guide?: string; record?: boolean; resume?: boolean };
 
 /** 以前存在浏览器里的开局选项:后端还没有时搬过去 */
 const LEGACY_KEY = 'cw-start';
@@ -151,13 +151,14 @@ function StartForm({ onChange }: { onChange: () => void }) {
   const [guides, setGuides] = useState<GuideOption[]>([]);
   const [guide, setGuide] = useState('');
   const [record, setRecord] = useState(false);
+  const [resume, setResume] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [saveError, setSaveError] = useState('');
 
   useEffect(() => {
     const prefs = loadPrefs();
-    Promise.all([api<ModelProfile[]>('/api/models'), api<{ roles: Record<string, string | null>; agent: { difficulty: string } }>('/api/config'), prefs])
+    Promise.all([api<ModelProfile[]>('/api/models'), api<{ roles: Record<string, string | null>; agent: { difficulty: string; resume?: boolean } }>('/api/config'), prefs])
       .then(([ms, cfg, saved]) => {
         setModels(ms);
         // 存下的值不再有效(档案删了、档位改了)就用配置里的默认
@@ -170,6 +171,7 @@ function StartForm({ onChange }: { onChange: () => void }) {
         if (RANK.test(d.trim())) setLastRank(d.trim());
         setRounds(Number.isInteger(saved.rounds) && saved.rounds! >= 1 && saved.rounds! <= 50 ? saved.rounds! : 1);
         setRecord(saved.record === true);
+        setResume(typeof saved.resume === 'boolean' ? saved.resume : cfg.agent.resume !== false);
       })
       .catch((e) => setError(errorText(e)));
     // 知识库没同步时没有攻略,不显示这一项;存下的攻略重新同步后没了就不指定
@@ -210,6 +212,10 @@ function StartForm({ onChange }: { onChange: () => void }) {
     setRecord(v);
     save({ record: v });
   };
+  const pickResume = (v: boolean) => {
+    setResume(v);
+    save({ resume: v });
+  };
 
   const highest = difficulty.trim() === HIGHEST || difficulty.trim() === 'highest';
   const rankError = !highest && difficulty.trim() && !RANK.test(difficulty.trim()) ? '写成 A8-1 这样' : undefined;
@@ -221,7 +227,7 @@ function StartForm({ onChange }: { onChange: () => void }) {
     setError('');
     try {
       const override = model !== EXTERNAL_AGENT && effort !== PROFILE_EFFORT ? effort : null;
-      await api('/api/play/start', { method: 'POST', body: { model: model || null, effort: override, difficulty: difficulty.trim() || null, rounds, guide: guide || null, record } });
+      await api('/api/play/start', { method: 'POST', body: { model: model || null, effort: override, difficulty: difficulty.trim() || null, rounds, guide: guide || null, record, resume } });
       onChange();
     } catch (e) {
       setError(errorText(e));
@@ -260,6 +266,7 @@ function StartForm({ onChange }: { onChange: () => void }) {
           <Input label="职级" placeholder="A8-1" value={difficulty} error={rankError} onChange={(e) => pickDifficulty(e.target.value)} />
         )}
       </div>
+      <Checkbox label="继续上一局" checked={resume} onCheckedChange={(v) => pickResume(v === true)} />
       <Checkbox label="录像" checked={record} onCheckedChange={(v) => pickRecord(v === true)} />
       {saveError && <Alert tone="danger" title="选项没有保存">{saveError}</Alert>}
       {error && <Alert tone="danger" title="没有开始">{error}</Alert>}

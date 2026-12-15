@@ -208,7 +208,7 @@ def test_start_run_uses_saved_record_and_guide(server, monkeypatch):
         async with Client(f"http://127.0.0.1:{server}/mcp?wait=1") as client:
             await client.call_tool("start_run")   # 网页上什么都没选过:不录像、不指定攻略
             prefs = {"model": "deepseek-flash", "effort": "max", "difficulty": "A8-20", "rounds": 3, "guide": "g1",
-                     "record": True}
+                     "record": True, "resume": False}
             assert httpx.patch(api, json=prefs).status_code == 200
             await client.call_tool("start_run", {"difficulty": "A8-5"})
             await client.call_tool("start_run")
@@ -217,10 +217,10 @@ def test_start_run_uses_saved_record_and_guide(server, monkeypatch):
 
     asyncio.run(main())
     assert started == [
-        {"model": EXTERNAL, "difficulty": None, "record": False, "guide": None},
-        {"model": EXTERNAL, "difficulty": "A8-5", "record": True, "guide": "g1"},
-        {"model": EXTERNAL, "difficulty": None, "record": True, "guide": "g1"},
-        {"model": EXTERNAL, "difficulty": None, "record": True, "guide": None},
+        {"model": EXTERNAL, "difficulty": None, "record": False, "guide": None, "resume": None},   # 没选过:继续上一局跟着设置
+        {"model": EXTERNAL, "difficulty": "A8-5", "record": True, "guide": "g1", "resume": False},
+        {"model": EXTERNAL, "difficulty": None, "record": True, "guide": "g1", "resume": False},
+        {"model": EXTERNAL, "difficulty": None, "record": True, "guide": None, "resume": False},
     ]
 
 

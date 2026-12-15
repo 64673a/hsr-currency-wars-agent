@@ -177,7 +177,8 @@ class Tools:
         self._rules_guide: str | None = None
 
     def _saved_options(self) -> dict[str, Any]:
-        """网页开局表单上存的录像和攻略。录不录、按不按攻略由维护者在网页上定,不交给 agent 的模型,所以 start_run 没有这两个参数。
+        """网页开局表单上存的录像、攻略和继续上一局。录不录、按不按攻略、续不续存档由维护者在网页上定,不交给 agent 的模型,
+        所以 start_run 没有这几个参数。
         网页上给 API 模型选的模型、思考强度不套用(这局固定是外部 agent);局数不用(外部 agent 的局只打一局);
         难度照旧:start_run 的参数优先,不填用设置里的。"""
         saved = self.prefs.get() if self.prefs is not None else {}
@@ -189,7 +190,8 @@ class Tools:
                 find_guide(guide)
             except ConfigError:
                 guide = None   # 重新同步后没有这篇了:网页上这时也显示「不指定」,不因此开不了局
-        return {"record": saved.get("record") is True, "guide": guide or None}
+        resume = saved.get("resume") if isinstance(saved.get("resume"), bool) else None   # 没改过:跟着设置走
+        return {"record": saved.get("record") is True, "guide": guide or None, "resume": resume}
 
     def _idle(self) -> str:
         st = self.player.status()

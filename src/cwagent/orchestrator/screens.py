@@ -234,6 +234,10 @@ def classify(boxes: list[TextBox]) -> str:
         return "prepare"
     if has(boxes, "开始「货币战争」"):
         return "home"
+    # 放弃已有对局的确认框,盖在模式菜单上(M7A:正文「结算并重置进度」或「确定结束进程」,按钮「放弃并结算」);
+    # 对局里按 Esc 的中断确认是「是否中断挑战」,上面已经认成 quit_dialog
+    if find(boxes, "结算并重置进度|确定结束进程") and find(boxes, "^(结束|放弃)并结算$"):
+        return "abandon_confirm"
     if find(boxes, "^继续进度$") and has(boxes, "当前进度"):
         return "mode_resume"
     if find(boxes, "^进入(标准|超频)博弈$"):
@@ -265,7 +269,7 @@ SCREEN_NAMES = {
     "spotlight_info": "主角光环与奇遇详情", "spotlight_replace": "替换主角光环", "rail_shop": "开拓商店", "black_market": "黑市商店", "ranger": "巡海游侠任命",
     "dance": "梦境交织共舞", "garden": "奇兽花园", "hack": "骇入效果", "dragon_bond": "双龙吟",
     "clara_mod": "机心巧匠改装", "mentor": "从师", "equipment_reward": "选择装备", "privilege_choice": "特权赋予卡",
-    "mode_resume": "继续已有对局",
+    "mode_resume": "继续已有对局", "abandon_confirm": "放弃已有对局确认",
     "other": "其他界面",
 }
 

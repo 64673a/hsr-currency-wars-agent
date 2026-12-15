@@ -882,6 +882,8 @@ def play_cmd(
     max_steps: Annotated[int, typer.Option(help="最多执行多少步")] = 600,
     guide: Annotated[str | None, typer.Option(help="按这篇攻略打(编号如 G12、id 或标题),默认不指定")] = None,
     record: Annotated[bool, typer.Option("--record", help="整局录像(画面和游戏声音),存成对局目录里的 video.mp4")] = False,
+    resume: Annotated[bool | None, typer.Option(
+        "--resume/--new", help="有未完成的对局时继续它(--resume)或放弃并结算后开新局(--new),默认用设置里的")] = None,
 ) -> None:
     """在本机直接操作游戏,自动打一局(需在 Windows 上以管理员身份运行,游戏处于货币战争界面)。"""
     import sys
@@ -903,6 +905,6 @@ def play_cmd(
     typer.echo(f"停止:{hotkey.title() if hotkey else '快捷键注册失败,'}" + ("" if hotkey else "把鼠标甩到屏幕角落急停"))
     try:
         play(ConfigStore().load(), device, model=model, effort=effort, max_steps=max_steps, guide=guide, record=record,
-             stop=device.stop, log=lambda m: typer.echo(time.strftime("[%H:%M:%S] ") + m))
+             stop=device.stop, resume=resume, log=lambda m: typer.echo(time.strftime("[%H:%M:%S] ") + m))
     finally:
         device.close()
