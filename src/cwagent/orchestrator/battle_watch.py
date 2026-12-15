@@ -11,6 +11,9 @@
   所以「没认出」不等于没阵亡;也不拿行动值的跳变去补(见 vision/battle.py summarize)。
 - 行动值:左侧行动顺序条里的「⧗N 数字」,每秒读一次;被挡住读不到的跳过。阵亡后 0.6 秒再读一次,看掉了多少。
 - 进度:顶部节点号旁的百分比,每 2 秒读一次(只识别顶部那一条)。
+- 自动战斗:游戏没开自动战斗时角色站着不动,战斗永远打不完(issue #6:外部用户的号没开「沿用自动战斗设置」,奖励节点
+  停了 9 分多钟)。每秒看一次左下角的「没开自动」提示(M7A 的模板),连续两次都在就点右上角的自动战斗按钮;
+  一场最多点 2 次、两次之间至少隔 12 秒,免得把开着的又关掉(都按 M7A)。
 战斗结束:行动值条目(金色六边形)连续 2.5 秒看不到,或者每 8 秒一次的整屏识别认出已经不是战斗界面。
 """
 
@@ -27,7 +30,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from ..vision.battle import has_marker, read_action_value, read_progress, summarize
+from ..vision.battle import auto_off, has_marker, read_action_value, read_progress, summarize
 from ..vision.ocr import Ocr
 
 POLL = 0.25            # 找横幅的间隔(横幅只停留约 1 秒)
@@ -51,6 +54,10 @@ BANNER_ROWS = 30       # 1080 高时横幅约 49 行;首领血条掉血的橙色
 BANNER_FILL = 0.35     # 一行里横幅色占比(上下两条满色,中间夹白字的行约 0.45)
 BANNER_WORDS = ("致命攻击", "致命", "倒计时减少")
 PROGRESS_REGION = (0.30, 0.0, 0.32, 0.07)
+AUTO_EVERY = 1.0       # 看自动战斗开没开的间隔
+AUTO_TOGGLE = (1764 / 1920, 46 / 1080)   # 右上角自动战斗按钮(M7A currency_wars_ui.AUTO_TOGGLE)
+AUTO_TRIES = 2         # 一场最多点几次(M7A MAX_AUTO_ATTEMPTS)
+AUTO_RETRY = 12.0      # 点了以后至少隔这么久再点(M7A AUTO_RETRY_SECONDS)
 
 
 def banner_rows(image: Image.Image) -> tuple[int, int] | None:
@@ -100,6 +107,7 @@ class BattleReport:
     seconds: float = 0.0
     end: str = ""          # 怎么结束的:screen=<界面> / gone / timeout / stopped
     candidates: int = 0    # 颜色像横幅、文字没确认的次数(调检测用)
+    auto_clicks: int = 0   # 游戏没开自动战斗、程序点开的次数
 
     def text(self) -> str:
         """给模型看的一行。阵亡直接写次数、不讲横幅;不写用时和敌方机制提示(维护者 2026-12-06,经历瘦身:
@@ -109,7 +117,7 @@ class BattleReport:
 
     def as_dict(self) -> dict:
         return {"samples": self.samples, "deaths": self.deaths, "events": self.events, "seconds": round(self.seconds, 1),
-                "end": self.end, "candidates": self.candidates}
+                "end": self.end, "candidates": self.candidates, **({"auto_clicks": self.auto_clicks} if self.auto_clicks else {})}
 
 
 class BattleWatcher:
@@ -165,6 +173,9 @@ class BattleWatcher:
         other_since: float | None = None
         pending_after: tuple[float, dict] | None = None   # 阵亡后要补读的行动值
         last_av: int | None = None
+        next_auto = start
+        auto_retry = start
+        off_frames = 0         # 连续几次看到「没开自动」
         while True:
             now = self.clock()
             rep.seconds = now - start
@@ -214,6 +225,19 @@ class BattleWatcher:
                 if progress is not None:
                     rep.curve.append((None, progress))
                     rep.samples.append((round(rep.seconds, 1), None, progress))
+            # 自动战斗没开就点开
+            if now >= next_auto:
+                next_auto = now + AUTO_EVERY
+                if auto_off(image):
+                    off_frames += 1
+                    if off_frames >= 2 and rep.auto_clicks < AUTO_TRIES and now >= auto_retry:
+                        off_frames = 0
+                        self.device.click(*AUTO_TOGGLE)
+                        rep.auto_clicks += 1
+                        auto_retry = now + AUTO_RETRY
+                        self.log(f"战斗第 {rep.seconds:.0f} 秒:游戏没开自动战斗,点开(第 {rep.auto_clicks} 次)")
+                else:
+                    off_frames = 0
             # 还在不在战斗
             if has_marker(image):
                 marker_seen = now

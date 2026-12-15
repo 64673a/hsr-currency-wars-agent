@@ -8,20 +8,48 @@
 from __future__ import annotations
 
 import re
+from functools import lru_cache
+from pathlib import Path
 
 import cv2
 import numpy as np
 from PIL import Image
 
+from .files import imread
 from .hud import _ocr_mask
 from .ocr import Ocr, TextBox
+
+# 行动值条目往下找到 0.78:召唤物、敌人多时行动顺序条变长,条目会被挤到 0.72 左右(issue #6 的 3-2 截图约 0.717)
+ROW_BOTTOM = 0.78
+# 没开自动战斗时左下角的提示(M7A share/base/not_auto.png,各玩法通用;区域、门槛同 M7A)
+AUTO_HINT = (0, 903, 144, 1023)      # 1920x1080 下的 (x0, y0, x1, y1)
+AUTO_MATCH = 0.9
+NOT_AUTO = Path(__file__).resolve().parents[1] / "assets" / "m7a" / "not_auto.png"
+
+
+@lru_cache(maxsize=1)
+def _not_auto() -> np.ndarray | None:
+    return imread(NOT_AUTO)
+
+
+def auto_off(image: Image.Image) -> bool:
+    """战斗中游戏的自动战斗没开(奖励节点没有行动值条目,也照样能认)。"""
+    template = _not_auto()
+    if template is None:
+        return False
+    W, H = image.size
+    x0, y0, x1, y1 = AUTO_HINT
+    crop = image.convert("RGB").crop((round(x0 * W / 1920), round(y0 * H / 1080), round(x1 * W / 1920), round(y1 * H / 1080)))
+    area = cv2.cvtColor(np.asarray(crop.resize((x1 - x0, y1 - y0))), cv2.COLOR_RGB2BGR)
+    _, score, _, _ = cv2.minMaxLoc(cv2.matchTemplate(area, template, cv2.TM_CCOEFF_NORMED))
+    return score >= AUTO_MATCH
 
 
 def _row(image: Image.Image) -> np.ndarray | None:
     img = np.asarray(image.convert("RGB"))
     H, W = img.shape[:2]
     y0 = int(0.05 * H)
-    strip = img[y0:int(0.65 * H), int(0.008 * W):int(0.032 * W)]
+    strip = img[y0:int(ROW_BOTTOM * H), int(0.008 * W):int(0.032 * W)]
     hsv = cv2.cvtColor(strip, cv2.COLOR_RGB2HSV)
     mask = ((hsv[..., 0] >= 15) & (hsv[..., 0] <= 35) & (hsv[..., 1] >= 120) & (hsv[..., 2] >= 170)).astype(np.uint8)
     n, _, stats, cents = cv2.connectedComponentsWithStats(mask)
