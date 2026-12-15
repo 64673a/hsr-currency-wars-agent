@@ -95,6 +95,9 @@ class Action(BaseModel):
             missing.append("targets(或 stop_min_cost)")
         if missing:
             raise ValueError(f"{self.type} 操作缺少 {', '.join(missing)}")
+        # 原来两个都给时按标号点、坐标被悄悄丢掉:issue #5 里模型想点关闭按钮的坐标,带着一个错的标号,两次点到了付费按钮
+        if self.mark is not None and (self.x is not None or self.y is not None) and self.type in ("click", "inspect"):
+            raise ValueError(f"{self.type} 的标号 mark 和坐标 x、y 只能二选一:按标号点就不填 x、y,按坐标点就不填 mark")
         if self.zone == "aha" and self.type != "equip":
             raise ValueError("zone 填 aha 只用于 equip(把阿哈装备交给阿哈)")
         if self.region is not None:
@@ -154,7 +157,8 @@ ACT_TOOL = ToolSpec(
                                                             "scroll", "key", "wait", "pause", "zoom", "inspect",
                                                             "recheck"],
                                  "description": "操作类型。zoom、inspect、recheck 必须单独提交,不能与其他操作同组"},
-                        "mark": {"type": "integer", "minimum": 1, "maximum": 100},
+                        "mark": {"type": "integer", "minimum": 1, "maximum": 100,
+                                 "description": "click、inspect 的截图标号;和 x、y 二选一"},
                         "region": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4},
                         "mode": {"type": "string", "enum": ["hover", "click"]},
                         "slot": {"type": "integer"}, "zone": _EQUIP_SLOT, "index": {"type": "integer"},

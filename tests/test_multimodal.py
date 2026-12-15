@@ -130,6 +130,17 @@ def test_mark_is_first_action_and_region_stays_inside_client():
         Action(type="zoom", region=(0.9, 0, 0.2, 1))
 
 
+def test_mark_and_coordinates_are_exclusive():
+    """issue #5:同时给标号和坐标时原来按标号点、坐标被悄悄丢掉,模型想点关闭按钮却两次点到了付费按钮。"""
+    for kind in ("click", "inspect"):
+        with pytest.raises(ValueError, match="二选一"):
+            Action(type=kind, mark=3, x=0.651, y=0.268)
+        with pytest.raises(ValueError, match="二选一"):
+            Action(type=kind, mark=3, x=0.651)
+        assert Action(type=kind, mark=3).mark == 3
+        assert Action(type=kind, x=0.651, y=0.268).x == 0.651
+
+
 def test_bridge_rejects_stale_reply_and_retains_snapshot():
     bridge = ExternalBridge()
     bridge.begin(threading.Event())
