@@ -50,6 +50,7 @@ from ..vision import aha as aha_view
 from ..vision.annotate import annotate, bond_icon, legend, save_image
 from ..llm.base import ImageInput
 from . import difficulty as difficulty_select
+from . import safety
 from .entry import EntryNavigator
 from .battle_watch import BattleWatcher
 from .macros import (
@@ -2512,6 +2513,14 @@ class Runner:
         self._last_screen = screen
         if screen == "battle":
             return self.watch_battle(n, record, sig)
+        # 抽卡、商城、充值界面,或开局后离开了对局:不交给模型、不再操作,强制停止保留现场(设计文档 7.1)。
+        # 战斗界面不查:左侧行动值条的沙漏图标会被读成「¥」
+        reason = safety.check(screen, frame.image, boxes, in_run=self.in_run)
+        if reason:
+            self.log(f"[{n}] 安全停止:{reason}")
+            record["safety"] = reason
+            self.trace.meta(safety_stop=reason)
+            return self.finish(record, screen, [Action(type="pause", reason=reason)], boxes, sig)
 
         actions = self._mentor_transition(screen)
         if actions is None:
