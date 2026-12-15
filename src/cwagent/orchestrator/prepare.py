@@ -443,13 +443,21 @@ class PrepareExecutor:
 
     def _wait_refresh(self, before: list, gold: int | None) -> list[TextBox]:
         """点了刷新以后看到新的五张卡读稳(连续两眼一样)为止;商店被收起、提示金币不足也停。
-        五张碰巧和刷新前一样时看金币有没有扣。原来固定等 1 秒再等画面静止。"""
+        五张碰巧和刷新前一样时看金币有没有扣。原来固定等 1 秒再等画面静止。
+        「收起」要连着两眼都读成「商店」才算收起:2026-12-06 那局 2-5 买花火升星后点第 3 次(免费)刷新,
+        报「商店被收起了」、刷新 2 次,下一张截图商店却开着、3 次免费刷新都用掉了(推断是升星动画时一眼误读)。"""
         last = None
+        folded = 0
 
         def done(boxes) -> bool:
-            nonlocal last
-            if shop_state(boxes) is False or find(boxes, NO_MONEY) is not None:
+            nonlocal last, folded
+            if find(boxes, NO_MONEY) is not None:
                 return True
+            folded = folded + 1 if shop_state(boxes) is False else 0
+            if folded >= 2:
+                return True
+            if folded:
+                return False
             cards, prev = read_shop(boxes), last
             last = cards
             now = self._gold()
@@ -674,11 +682,16 @@ class PrepareExecutor:
             else:
                 self.device.key("d")
             boxes = self._wait_refresh(before, gold)
-            if shop_state(boxes) is False:
-                reason = "商店被收起了(界面可能变了)"
-                break
             now = self._gold()
             paid = now is not None and gold is not None and now < gold   # 五张碰巧一样时看金币有没有扣
+            if shop_state(boxes) is False:
+                # 扣了钱说明这次刷新生效了,也要算上;免费刷新看不出,如实说
+                if paid:
+                    refreshes += 1
+                    spent += gold - now
+                    gold = now
+                reason = "商店被收起了(界面可能变了)" + ("" if paid else ",最后一次刷新有没有生效看不出")
+                break
             if read_shop(boxes) == before and not paid:
                 hint = find(boxes, NO_MONEY)
                 reason = "刷新没有生效" + (f"(界面提示「{hint.text}」)" if hint is not None else "(可能金币不够)")

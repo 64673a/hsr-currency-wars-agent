@@ -318,3 +318,28 @@ def test_roll_reads_each_shop_once():
     ex._shop_cards = lambda boxes: reads.append(1) or real(boxes)
     res = ex.run([Action(type="roll", targets=[{"name": "那刻夏"}], max_refresh=5)], shop.boxes(), []).results[0]
     assert "刷新 2 次" in res and "目标达成" in res and len(reads) == 3
+
+
+def test_roll_ignores_one_misread_folded_glance():
+    """刷新后有一眼把右下角读成「商店」(升星动画等),商店其实开着:不能当成收起而停下、少报一次刷新。"""
+
+    class Flicker(Shop):
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            self.flicker = False
+
+        def click(self, x, y, button="left"):
+            before = self.i
+            super().click(x, y, button)
+            self.flicker = self.flicker or self.i != before
+
+        def boxes(self, image=None):
+            if self.flicker:
+                self.flicker = False
+                return [TextBox("商店", 0.845, 0.909, 0.04, 0.03, 0.9)]
+            return super().boxes(image)
+
+    rounds = [[("火花", 1), None, None, None, None]] * 4 + [[("那刻夏", 1), None, None, None, None]]
+    shop = Flicker(rounds, gold=40)
+    text = run(shop, targets=[{"name": "那刻夏"}])
+    assert "刷新 4 次" in text and "买到 那刻夏×1" in text and "目标达成" in text
