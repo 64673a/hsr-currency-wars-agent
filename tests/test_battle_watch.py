@@ -164,3 +164,41 @@ def test_auto_off_hint_template_matches_bottom_left_only():
     assert not battle.auto_off(Image.fromarray(elsewhere))
     for name in ("deployed-9-9.jpg", "bench-full-warning.jpg", "turbulence-a.jpg"):
         assert not battle.auto_off(Image.open(Path(__file__).parent / "fixtures" / "board" / name))
+
+
+def test_watcher_does_not_double_count_long_or_occluded_death_banner(monkeypatch):
+    """实机同一条阵亡横幅停留超过 1.5 秒(甚至穿插大招动画),或中途被特效遮挡几帧:都只算一次;
+    真正消失并超过冷却后再弹出才算下一次。"""
+    clock = _Clock()
+    DEATH = "受到致命攻击，战斗倒计时减少！"
+
+    def scene(t):
+        if t >= 15.0:
+            return None, False
+        # 第 1 次阵亡:横幅连续停留 3.5 秒(1.0~4.5),超过 DEATH_GAP 也不重算
+        if 1.0 <= t < 4.5:
+            return DEATH, True
+        # 第 2 次阵亡:横幅在 6.0~8.25 停留 2.25 秒,其中 6.75~7.25 被大招闪断 2 帧,仍只算一次
+        if (6.0 <= t < 6.75) or (7.25 <= t < 8.25):
+            return DEATH, True
+        # 第 3 次阵亡:10.0~12.0(距第 2 次 4.0 秒,且中间已消失),应正常计入
+        if 10.0 <= t < 12.0:
+            return DEATH, True
+        return None, True
+
+    class Device:
+        def grab(self):
+            return type("F", (), {"image": scene(clock.t)})()
+
+    monkeypatch.setattr(bw, "banner_rows", lambda im: (187, 236) if im[0] else None)
+    monkeypatch.setattr(bw, "banner_text", lambda im, ocr, rows: im[0])
+    monkeypatch.setattr(bw, "read_action_value", lambda im, ocr: 100)
+    monkeypatch.setattr(bw, "has_marker", lambda im: im[1])
+    monkeypatch.setattr(bw, "read_progress", lambda boxes: None)
+    monkeypatch.setattr(bw, "auto_off", lambda im: False)
+
+    rep = bw.BattleWatcher(Device(), lambda im, region=None: [],
+                           classify=lambda im: "battle" if im[1] else "battle_end",
+                           log=lambda m: None, clock=clock, sleep=clock.sleep).run()
+    assert [d["t"] for d in rep.deaths] == [1.0, 6.0, 10.0]
+    assert "阵亡 3 次" in rep.text()

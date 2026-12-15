@@ -1,9 +1,9 @@
 """战斗期间的监视:不存截图、不问模型,只高频看三样东西(维护者要求,2026-11-15)。
 
 战斗是自动的,原来每 4 秒截一张图、整屏识别一次:大招立绘和特效会挡住行动值,画面认成「其他界面」时还会叫醒模型;
-而角色阵亡的提示只停留约 1 秒,定时截图几乎抓不到。现在进入战斗后由这里接管,直到战斗结束:
+而角色阵亡的提示只停留约 2 秒,定时截图几乎抓不到。现在进入战斗后由这里接管,直到战斗结束:
 - 阵亡:画面中间偏上(首领血条下方)弹出鲑红色横幅「受到致命攻击,战斗倒计时减少!」(维护者截图,2026-11-15)。
-  每 0.25 秒按颜色找横幅(只看一小块,很便宜),找到再对横幅那一条做文字识别确认;同一条横幅只算一次。
+  每 0.25 秒按颜色找横幅(只看一小块,很便宜),找到再对横幅那一条做文字识别确认;同一条横幅要等它连续两帧消失且距上次计数满 3 秒才再算。
   同样的横幅也用来报敌方机制(对局截图里见过「守护者之影的责罚降临了!」「【堕神之血•亚婆离】受到攻击,所有其他
   敌方目标行动提前并锁定攻击者景元!」),这些记成战斗事件;红色的大招特效颜色也像,靠文字区分。
   实机第一次认出是 2026-11-16(Codex 那局 1-7,runs/20261116-182223_外部-agent/debug/190927-阵亡横幅.jpg):
@@ -33,7 +33,7 @@ from PIL import Image
 from ..vision.battle import auto_off, has_marker, read_action_value, read_progress, summarize
 from ..vision.ocr import Ocr
 
-POLL = 0.25            # 找横幅的间隔(横幅只停留约 1 秒)
+POLL = 0.25            # 找横幅的间隔(横幅只停留约 2 秒)
 AV_EVERY = 1.0         # 读行动值的间隔
 PROGRESS_EVERY = 2.0   # 读进度的间隔
 CHECK_EVERY = 8.0      # 整屏识别核对还在不在战斗
@@ -41,7 +41,9 @@ GONE_SECONDS = 2.5     # 行动值条目连续这么久看不到就整屏核对�
 RECHECK = 1.5          # 看不到行动值条目时,整屏核对之间至少隔这么久
 OTHER_SECONDS = 20.0   # 整屏识别一直认不出是什么界面、行动值条目也不在:交回主循环
 MAX_SECONDS = 1800.0   # 一场战斗最长 30 分钟(维护者 2026-11-18 要求,原来 10 分钟)
-BANNER_GAP = 1.5       # 同一条横幅的间隔内只算一次
+BANNER_GAP = 1.5       # 非阵亡横幅(敌方机制提示)的最小间隔
+DEATH_GAP = 3.0        # 阵亡横幅最小间隔(实机同一条停留约 2~2.5 秒,原来 1.5 秒会把一次阵亡算成两次;也防大招闪断后重算)
+DEATH_GONE_FRAMES = 2  # 阵亡横幅连续几帧看不到才算真正消失(防淡出或特效一帧遮挡)
 MISS_GAP = 0.75        # 颜色像、文字不是横幅(红色特效)时,隔这么久再识别
 MAX_EVENTS = 6         # 最多记几条其他横幅(敌方机制提示)
 AV_AFTER_DEATH = 0.6   # 阵亡后隔多久再读行动值
@@ -169,6 +171,9 @@ class BattleWatcher:
         next_av = next_progress = start
         last_check = start
         next_banner = start
+        next_death = start
+        in_death = False       # 同一条阵亡横幅还在屏幕上:必须先消失再出现才算下一次
+        death_gone = 0
         marker_seen = start
         other_since: float | None = None
         pending_after: tuple[float, dict] | None = None   # 阵亡后要补读的行动值
@@ -187,27 +192,38 @@ class BattleWatcher:
                 return rep
             image = self.device.grab().image
             # 阵亡横幅
-            rows = banner_rows(image) if now >= next_banner else None
-            if rows is not None:
-                text = banner_text(image, self.ocr, rows)
-                if is_death(text):
-                    next_banner = now + BANNER_GAP
-                    death = {"t": round(rep.seconds, 1), "av": last_av, "after": None}
-                    rep.deaths.append(death)
-                    pending_after = (now + AV_AFTER_DEATH, death)
-                    self._save(image, rows, "阵亡横幅")
-                    self._save_frame(image, "阵亡横幅-全图")
-                    self.log(f"战斗第 {rep.seconds:.0f} 秒:有角色阵亡(第 {len(rep.deaths)} 次)")
-                elif len(re.findall(r"[\u4e00-\u9fff]", text)) >= 4:   # 伤害数字、「超击破」之类的碎字不算提示
-                    next_banner = now + BANNER_GAP
-                    if len(rep.events) < MAX_EVENTS and all(SequenceMatcher(None, text, e).ratio() < 0.6
-                                                            for e in rep.events):
-                        rep.events.append(text)
-                        self._save(image, rows, "战斗横幅")
+            if in_death:
+                if banner_rows(image) is not None:
+                    death_gone = 0
                 else:
-                    next_banner = now + MISS_GAP
-                    rep.candidates += 1
-                    self._save(image, rows, "候选")   # 颜色像、文字不是:存小图,回头查是特效还是真横幅 
+                    death_gone += 1
+                    if death_gone >= DEATH_GONE_FRAMES:
+                        in_death = False
+            elif now >= next_banner:
+                rows = banner_rows(image)
+                if rows is not None:
+                    text = banner_text(image, self.ocr, rows)
+                    if is_death(text):
+                        in_death = True
+                        death_gone = 0
+                        if now >= next_death:
+                            next_death = now + DEATH_GAP
+                            death = {"t": round(rep.seconds, 1), "av": last_av, "after": None}
+                            rep.deaths.append(death)
+                            pending_after = (now + AV_AFTER_DEATH, death)
+                            self._save(image, rows, "阵亡横幅")
+                            self._save_frame(image, "阵亡横幅-全图")
+                            self.log(f"战斗第 {rep.seconds:.0f} 秒:有角色阵亡(第 {len(rep.deaths)} 次)")
+                    elif len(re.findall(r"[\u4e00-\u9fff]", text)) >= 4:   # 伤害数字、「超击破」之类的碎字不算提示
+                        next_banner = now + BANNER_GAP
+                        if len(rep.events) < MAX_EVENTS and all(SequenceMatcher(None, text, e).ratio() < 0.6
+                                                                for e in rep.events):
+                            rep.events.append(text)
+                            self._save(image, rows, "战斗横幅")
+                    else:
+                        next_banner = now + MISS_GAP
+                        rep.candidates += 1
+                        self._save(image, rows, "候选")   # 颜色像、文字不是:存小图,回头查是特效还是真横幅
             # 行动值、进度
             if now >= next_av or (pending_after and now >= pending_after[0]):
                 next_av = now + AV_EVERY
