@@ -40,6 +40,10 @@ from .ocr import TextBox, find
 COL_X = 1845          # 第一列格子中心(像素)
 COL_STEP = 79.75      # 往左一列
 ROW_Y = 248           # 第一行格子中心
+# 游戏里追踪了装备时,右上角出现「装备追踪中」,装备栏整体下移约 23 像素(M7A currency_wars_ui._inventory_column;
+# issue #6 外部用户实测第 1 格被推到 268~274,原来按 248 读到空、整个装备栏报「(空)」)
+TRACKING_ROW_Y = 271
+TRACKING_REGION = (1695 / 1920, 99 / 1080, 205 / 1920, 49 / 1080)   # 「装备追踪中」所在区域(x, y, 宽, 高)
 ROW_STEP = 76.5
 ROWS = 6
 COLS = 4
@@ -107,10 +111,15 @@ class Item:
     guessed: bool = False     # 图标没认出,名字是合成时按配方推断的
 
 
-def cell_center(index: int) -> tuple[float, float]:
+def grid_top(boxes: list[TextBox]) -> int:
+    """装备栏第一行格子中心的像素 y:有「装备追踪中」时下移(同 M7A)。"""
+    return TRACKING_ROW_Y if find(boxes, "装备追踪中", region=TRACKING_REGION) is not None else ROW_Y
+
+
+def cell_center(index: int, top: int = ROW_Y) -> tuple[float, float]:
     """第 index 格(从 1 开始)的中心,归一化坐标。"""
     col, row = divmod(index - 1, ROWS)
-    return (COL_X - col * COL_STEP) / 1920, (ROW_Y + row * ROW_STEP) / 1080
+    return (COL_X - col * COL_STEP) / 1920, (top + row * ROW_STEP) / 1080
 
 
 def privilege_confirm(boxes: list[TextBox]) -> TextBox | None:
@@ -138,6 +147,7 @@ def _bgr(image: Image.Image) -> np.ndarray:
 
 class EquipmentReader:
     def __init__(self, templates_dir: Path, names: dict[str, str], categories: dict[str, str] | None = None):
+        self.top = ROW_Y     # 装备栏第一行格子中心的像素 y(有「装备追踪中」时是 TRACKING_ROW_Y)
         self.names = names
         self.categories = categories or {}
         self.script_badge = imread(str(SCRIPT_BADGE), cv2.IMREAD_GRAYSCALE)
@@ -286,11 +296,12 @@ class EquipmentReader:
         return np.asarray(mask) > 0
 
     def read(self, image: Image.Image) -> list[Item]:
-        """从第 1 格往后读到第一个空格为止(装备从第 1 格起连续排)。有东西但认不出的格子报 name=None,照样占一格。"""
+        """从第 1 格往后读到第一个空格为止(装备从第 1 格起连续排)。有东西但认不出的格子报 name=None,照样占一格。
+        第一行的高度用 self.top(主循环每个备战步骤按有没有「装备追踪中」设好,见 grid_top)。"""
         img = _bgr(image)
         items: list[Item] = []
         for index in range(1, ROWS * COLS + 1):
-            x, y = cell_center(index)
+            x, y = cell_center(index, self.top)
             cx, cy = round(x * 1920), round(y * 1080)
             if not occupied(img, cx, cy):
                 break

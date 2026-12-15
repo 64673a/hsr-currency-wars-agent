@@ -33,14 +33,14 @@ def templates(tmp_path):
     return d, {"1": "轮滑鞋", "2": "红钻", "3": "反重力皮靴", "4": "反重力皮靴·特权"}
 
 
-def screen(*seeds: int) -> Image.Image:
+def screen(*seeds: int, top: int = 248) -> Image.Image:
     """假装备栏:每件装备和游戏里一样套一个 70x70 的方框(有没有东西靠方框判断)。"""
     from PIL import ImageDraw
 
     img = Image.new("RGB", (1920, 1080), (60, 20, 40))
     draw = ImageDraw.Draw(img)
     for n, seed in enumerate(seeds, start=1):
-        x, y = cell_center(n)
+        x, y = cell_center(n, top)
         cx, cy = round(x * 1920), round(y * 1080)
         draw.rectangle((cx - 35, cy - 35, cx + 34, cy + 34), fill=(20, 20, 30), outline=(170, 170, 190), width=2)
         img.paste(icon(seed).resize((58, 58)), (cx - 29, cy - 29))
@@ -53,6 +53,27 @@ def test_reader(templates):
     items = r.read(screen(1, 3, 2))
     assert [i.name for i in items] == ["轮滑鞋", "反重力皮靴", "红钻"]   # 特权版图标相同,报普通版
     assert r.read(screen()) == []
+
+
+def test_tracking_banner_shifts_the_bar_down(templates):
+    """游戏里追踪了装备时右上角出现「装备追踪中」,装备栏整体下移约 23 像素(M7A;issue #6 原来读成空)。"""
+    from cwagent.vision.annotate import annotate
+    from cwagent.vision.equipment import ROW_Y, TRACKING_ROW_Y, grid_top
+    from cwagent.vision.ocr import TextBox
+
+    d, names = templates
+    banner = [TextBox("装备追踪中", 0.93, 0.115, 0.06, 0.02, 0.9)]
+    assert grid_top(banner) == TRACKING_ROW_Y and grid_top([]) == ROW_Y
+    assert grid_top([TextBox("装备追踪中", 0.5, 0.5, 0.06, 0.02, 0.9)]) == ROW_Y   # 别处(角色详情)的同名文字不算
+    shifted = screen(1, 3, 2, top=TRACKING_ROW_Y)
+    r = EquipmentReader(d, names)
+    assert r.read(shifted) == []
+    r.top = grid_top(banner)
+    items = r.read(shifted)
+    assert [i.name for i in items] == ["轮滑鞋", "反重力皮靴", "红钻"]
+    assert round(items[0].y * 1080) == TRACKING_ROW_Y
+    _, marks = annotate(shifted, [], screen="prepare", equipment=[{"index": 1}], equipment_top=TRACKING_ROW_Y)
+    assert round(marks[0].y * 1080) == TRACKING_ROW_Y
 
 
 @pytest.fixture

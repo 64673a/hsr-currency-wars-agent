@@ -17,7 +17,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from ..llm.base import ImageInput
 from .aha import AHA_PANEL_OPEN, aha_panel
-from .equipment import cell_center, privilege_confirm, privilege_options
+from .equipment import ROW_Y, cell_center, privilege_confirm, privilege_options
 from .files import imread
 from .items import SHOP_VISIBLE_SLOTS
 from .ocr import TextBox
@@ -103,7 +103,7 @@ def crosses(image: Image.Image) -> list[tuple[float, float]]:
 
 
 def annotate(image: Image.Image, boxes: list[TextBox], *, screen: str, shop_open: bool = False,
-             equipment: list | None = None,
+             equipment: list | None = None, equipment_top: int = ROW_Y,
              items: list | None = None) -> tuple[ImageInput, list[Mark]]:
     marks: list[Mark] = []
     taken = 0      # 用掉的编号:被挡住的东西也占着号,商店开合时后面的编号不变
@@ -121,7 +121,7 @@ def annotate(image: Image.Image, boxes: list[TextBox], *, screen: str, shop_open
         # 格子和商店卡不标:buy、move 等语义操作按格子编号,看角色说明用 inspect 坐标(阵容里列着坐标)
         for item in equipment or []:
             i = item["index"] if isinstance(item, dict) else item.index
-            add(*cell_center(i), f"装备{i}", CELL[0] * 2, CELL[1] * 2, "corner")
+            add(*cell_center(i, equipment_top), f"装备{i}", CELL[0] * 2, CELL[1] * 2, "corner")
         for it in items or []:   # 右上角道具栏(vision.items.Item)
             if shop_open and it.slot > SHOP_VISIBLE_SLOTS:
                 skip()           # 商店展开时第 3 格起被商店面板遮住,不在商店卡面上打标号,编号留着

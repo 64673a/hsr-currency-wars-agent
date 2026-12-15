@@ -67,10 +67,12 @@ from .macros import (
 from ..vision.boxes import CLOSE_POINT, item_slots
 from ..vision.equipment import (
     HACK_MOD,
+    ROW_Y,
     SCRIPT_PANEL_TITLE,
     cancel_point,
     family,
     find_compose_confirm,
+    grid_top,
     privilege_confirm,
     privilege_options,
     privilege_panel,
@@ -2210,6 +2212,7 @@ class Runner:
     def _set_vision(self, ep: Episode, step: int, screen: str, image: Image.Image, boxes, record) -> None:
         picture, marks = annotate(image, boxes, screen=screen, shop_open=self.prepare.shop_now(boxes),
                                   equipment=(record.get("state") or {}).get("equipment"),
+                                  equipment_top=self.equipment_reader.top if self.equipment_reader is not None else ROW_Y,
                                   items=self._items if screen == "prepare" else None)
         self._vision_marks = {m.id: m for m in marks}
         ep.images = [picture]
@@ -2545,6 +2548,8 @@ class Runner:
         if screen in ("run_intro", "environment_choice"):
             self._from_start = True
         self._last_screen = screen
+        if screen == "prepare" and self.equipment_reader is not None:
+            self.equipment_reader.top = grid_top(boxes)   # 「装备追踪中」时装备栏下移;这一步之后的读装备都按它
         if screen == "battle":
             return self.watch_battle(n, record, sig)
         # 抽卡、商城、充值界面,或开局后离开了对局:不交给模型、不再操作,强制停止保留现场(设计文档 7.1)。
