@@ -388,6 +388,26 @@ def test_peek_and_take_items():
     assert out.results[3].endswith("拿到 幸运星(来自简易武装箱)") and out.taken == [1] and game.taken == "幸运星"
 
 
+def test_open_and_take_default_zone_to_bench():
+    """道具只在备战席,open/take 省略 zone 时默认 bench,不影响原有校验和执行。"""
+    o = Action(type="open", index=1)
+    t = Action(type="take", index=2, text="轮滑鞋")
+    assert o.zone == "bench" and t.zone == "bench"
+    with pytest.raises(ValueError, match="take 操作缺少 text"):
+        Action(type="take", index=2)
+    with pytest.raises(ValueError, match="zone 填 aha 只用于 equip"):
+        Action(type="take", zone="aha", index=2, text="轮滑鞋")
+
+    game = BoxGame()
+    from cwagent.vision.board import Slot
+
+    ex = PrepareExecutor(game, game.ocr, raw=lambda a, b: "", sleep=lambda s: None)
+    board = [Slot("bench", 0, 0.2285, 0.845, "道具(可开启)", None, 0.66)]
+    out = ex.run([Action(type="open", index=1), Action(type="take", index=1, text="幸运星")], [], board)
+    assert out.results[0].endswith("简易武装箱,可选 以太钻头、折叠小刀、量产型装甲、幸运星(没选,道具留着)")
+    assert out.results[1].endswith("拿到 幸运星(来自简易武装箱)") and out.taken == [1] and game.taken == "幸运星"
+
+
 def test_with_boxes_example(db):
     """维护者的例子:手里有折叠小刀,箱子里有幸运星 → 能凑成高周波电锯。"""
     con = sqlite3.connect(db)

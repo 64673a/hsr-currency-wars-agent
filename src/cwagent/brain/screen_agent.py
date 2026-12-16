@@ -80,6 +80,9 @@ class Action(BaseModel):
 
     @model_validator(mode="after")
     def _required(self) -> "Action":
+        # 道具只会出现在备战席,提示词里也只要求写 index(和 text),没填 zone 时默认 bench
+        if self.type in ("open", "take") and self.zone is None:
+            self.zone = "bench"
         need = {"click_text": ["text"], "click": [] if self.mark else ["x", "y"], "drag": ["x", "y", "x2", "y2"], "key": ["key"],
                 "zoom": ["region"], "inspect": [] if self.mark else ["x", "y"],
                 "buy": ["slot"], "sell": ["zone", "index"], "move": ["zone", "index", "to_zone", "to_index"],
