@@ -215,7 +215,7 @@ def test_runner_shows_the_step_while_the_model_is_deciding(tmp_path, monkeypatch
     seen = []
 
     class Brain(FakeBrain):
-        def decide(self, ep, text, recalled=None, on_delta=None):
+        def decide(self, ep, text, recalled=None, on_delta=None, stop=None):
             on_delta("reset", "")
             on_delta("tool", '{"analysis": "追击概念股适合')
             path = tmp_path / "run" / "pending.json"
@@ -230,3 +230,258 @@ def test_runner_shows_the_step_while_the_model_is_deciding(tmp_path, monkeypatch
     assert seen[0]["step"] == step["step"] and seen[0]["screen"] == "environment_choice"
     assert seen[0]["vision"] == step["vision"] and seen[0]["analysis"] == "追击概念股适合那刻夏"
     assert not (tmp_path / "run" / "pending.json").exists()
+
+
+def _hang_server(on_accept):
+    """起一个本地 TCP 假服务,accept 后交由 on_accept(conn, release) 控制何时发数据/何时挂住。"""
+    import socket
+    import threading
+
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(4)
+    port = srv.getsockname()[1]
+    release = threading.Event()
+
+    def serve():
+        try:
+            conn, _ = srv.accept()
+            with conn:
+                conn.settimeout(2.0)
+                buf = b""
+                while b"\r\n\r\n" not in buf:
+                    chunk_b = conn.recv(65536)
+                    if not chunk_b:
+                        break
+                    buf += chunk_b
+                head, _, body = buf.partition(b"\r\n\r\n")
+                cl = 0
+                for ln in head.decode("latin1", errors="ignore").splitlines():
+                    if ln.lower().startswith("content-length:"):
+                        cl = int(ln.split(":", 1)[1].strip())
+                        break
+                while len(body) < cl:
+                    chunk_b = conn.recv(65536)
+                    if not chunk_b:
+                        break
+                    body += chunk_b
+                on_accept(conn, release)
+        except OSError:
+            pass
+        finally:
+            srv.close()
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    return port, release, thread
+
+
+def test_stop_cancels_inflight_streaming_request():
+    """模型思考/流式输出中途点击停止:立刻中断连接并抛出 LLMStopped,不等模型答完。"""
+    import threading
+
+    import pytest
+
+    from cwagent.llm import LLMStopped
+
+    got_delta = threading.Event()
+
+    def handler(conn, release):
+        first = sse(chunk({"role": "assistant", "reasoning_content": "正在深度思考"}))
+        conn.sendall(
+            b"HTTP/1.1 200 OK\r\n"
+            b"Content-Type: text/event-stream\r\n"
+            b"Transfer-Encoding: chunked\r\n\r\n"
+            + f"{len(first):x}\r\n".encode() + first + b"\r\n"
+        )
+        release.wait(10)
+
+    port, release, thread = _hang_server(handler)
+    stop = threading.Event()
+    deltas = []
+
+    def on_delta(k, t):
+        deltas.append((k, t))
+        if k == "reasoning":
+            got_delta.set()
+
+    def trigger():
+        assert got_delta.wait(3)
+        stop.set()
+
+    stopper = threading.Thread(target=trigger, daemon=True)
+    stopper.start()
+    ep = ModelEndpoint(name="hang", format="openai", base_url=f"http://127.0.0.1:{port}/v1",
+                       api_key="k", model="m", timeout_seconds=30)
+    started = time.monotonic()
+    try:
+        with pytest.raises(LLMStopped):
+            complete(ep, "系统", "局面", [TOOL], on_delta=on_delta, stop=stop)
+    finally:
+        release.set()
+        stopper.join(timeout=2)
+        thread.join(timeout=2)
+    assert ("reasoning", "正在深度思考") in deltas
+    assert time.monotonic() - started < 2.0
+
+
+def test_stop_cancels_inflight_non_streaming_request():
+    """非流式请求等待首字节期间点击停止:立刻中断,不等到超时。"""
+    import threading
+
+    import pytest
+
+    from cwagent.llm import LLMStopped
+
+    accepted = threading.Event()
+
+    def handler(conn, release):
+        accepted.set()
+        release.wait(10)
+
+    port, release, thread = _hang_server(handler)
+    stop = threading.Event()
+
+    def trigger():
+        assert accepted.wait(3)
+        stop.set()
+
+    stopper = threading.Thread(target=trigger, daemon=True)
+    stopper.start()
+    ep = ModelEndpoint(name="hang", format="openai", base_url=f"http://127.0.0.1:{port}/v1",
+                       api_key="k", model="m", timeout_seconds=30)
+    started = time.monotonic()
+    try:
+        with pytest.raises(LLMStopped):
+            complete(ep, "系统", "局面", [TOOL], stop=stop)
+    finally:
+        release.set()
+        stopper.join(timeout=2)
+        thread.join(timeout=2)
+    assert time.monotonic() - started < 2.0
+
+
+def test_stop_cancels_retry_backoff():
+    """429/5xx 重试退避睡眠期间点击停止:立刻中止,不睡完 Retry-After。"""
+    import threading
+
+    import pytest
+
+    from cwagent.llm import LLMStopped
+
+    stop = threading.Event()
+    called = threading.Event()
+
+    def handler(req, n):
+        called.set()
+        return httpx.Response(429, headers={"retry-after": "60"}, json={"error": {"message": "rate limit"}})
+
+    http, _ = mock(handler)
+
+    def trigger():
+        assert called.wait(2)
+        time.sleep(0.05)
+        stop.set()
+
+    stopper = threading.Thread(target=trigger, daemon=True)
+    stopper.start()
+    started = time.monotonic()
+    try:
+        with pytest.raises(LLMStopped):
+            complete(profile("openai"), "s", "u", http=http, stop=stop)
+    finally:
+        stopper.join(timeout=2)
+    assert time.monotonic() - started < 1.5
+
+
+def test_runner_stops_immediately_during_model_thinking(tmp_path):
+    """整局循环在模型思考期间收到 stop:立刻返回 stopped 并清掉 pending.json,不记失败也不睡 3 秒。"""
+    import threading
+
+    from cwagent.brain.screen_agent import ScreenAgent
+    from cwagent.knowledge.index import NameIndex
+    from cwagent.orchestrator.loop import Runner, RunOptions, Trace
+    from tests.test_loop import FakeOcr, Sim
+
+    got_delta = threading.Event()
+
+    def handler(conn, release):
+        first = sse(chunk({"role": "assistant", "reasoning_content": "先想一下"}))
+        conn.sendall(
+            b"HTTP/1.1 200 OK\r\n"
+            b"Content-Type: text/event-stream\r\n"
+            b"Transfer-Encoding: chunked\r\n\r\n"
+            + f"{len(first):x}\r\n".encode() + first + b"\r\n"
+        )
+        release.wait(10)
+
+    port, release, thread = _hang_server(handler)
+    ep = ModelEndpoint(name="hang", format="openai", base_url=f"http://127.0.0.1:{port}/v1",
+                       api_key="k", model="m", timeout_seconds=30)
+    brain = ScreenAgent(ep, NameIndex(tmp_path / "missing.sqlite"), [], "规则")
+    pages = {"strategy": [("投资策略", 0.5, 0.09), ("连胜奖励", 0.5, 0.4), ("确认", 0.56, 0.91)]}
+    sim = Sim(pages, "strategy", lambda *a: None)
+    runner = Runner(sim, brain, Trace(tmp_path / "run"), ocr=FakeOcr(sim), log=lambda m: None, settle=False)
+    stop = threading.Event()
+
+    orig_decide = brain.decide
+
+    def spy_decide(episode, text, recalled=None, on_delta=None, stop=None):
+        def wrap_delta(k, t):
+            if on_delta:
+                on_delta(k, t)
+            if k == "reasoning":
+                got_delta.set()
+
+        return orig_decide(episode, text, recalled, on_delta=wrap_delta, stop=stop)
+
+    brain.decide = spy_decide
+
+    def trigger():
+        assert got_delta.wait(3)
+        stop.set()
+
+    stopper = threading.Thread(target=trigger, daemon=True)
+    stopper.start()
+    started = time.monotonic()
+    try:
+        result = runner.run(RunOptions(max_steps=5, stop=stop))
+    finally:
+        release.set()
+        stopper.join(timeout=2)
+        thread.join(timeout=2)
+    assert result == "stopped"
+    assert time.monotonic() - started < 2.0
+    assert not (tmp_path / "run" / "pending.json").exists()
+    assert sim.actions == []
+
+
+def test_external_bridge_wakes_immediately_on_stop():
+    """外部 agent 模式下 stop + wake 立刻中断等待,不用等 1 秒轮询。"""
+    import threading
+
+    import pytest
+
+    from cwagent.brain.screen_agent import ACT_TOOL
+    from cwagent.llm.base import LLMStopped, Message
+    from cwagent.llm.external import ExternalBridge
+
+    bridge = ExternalBridge(idle_seconds=30)
+    stop = threading.Event()
+    bridge.begin(stop)
+
+    def trigger():
+        time.sleep(0.05)
+        stop.set()
+        bridge.wake()
+
+    stopper = threading.Thread(target=trigger, daemon=True)
+    stopper.start()
+    started = time.monotonic()
+    try:
+        with pytest.raises(LLMStopped):
+            bridge.complete("s", [Message(role="user", content="x")], [ACT_TOOL])
+    finally:
+        stopper.join(timeout=2)
+    assert time.monotonic() - started < 0.5

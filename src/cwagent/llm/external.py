@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .base import ImageInput, LLMError, LLMResponse, Message, ToolCall, ToolSpec
+from .base import ImageInput, LLMResponse, LLMStopped, Message, ToolCall, ToolSpec
 
 EXTERNAL = "外部 agent"     # 网页上选的模型名,也是对局记录里的档案名
 IDLE_SECONDS = 15 * 60      # 局面交出去后这么久没有任何 MCP 调用,就让对局暂停
@@ -157,7 +157,13 @@ class ExternalBridge:
             out, self._mcp_calls = self._mcp_calls, []
             return out
 
-    def complete(self, system: str, messages: list[Message], tools: list[ToolSpec], *, model: str = "") -> LLMResponse:
+    def wake(self) -> None:
+        """停止对局时立刻唤醒正在等待外部 agent 回答的线程。"""
+        with self._cond:
+            self._cond.notify_all()
+
+    def complete(self, system: str, messages: list[Message], tools: list[ToolSpec], *, model: str = "",
+                 stop: threading.Event | None = None) -> LLMResponse:
         text, opening = new_content(messages)
         started = time.monotonic()
         with self._cond:
@@ -180,8 +186,8 @@ class ExternalBridge:
             self._cond.notify_all()
             try:
                 while self._reply is None:
-                    if self._stop is not None and self._stop.is_set():
-                        raise LLMError("对局已停止")
+                    if (self._stop is not None and self._stop.is_set()) or (stop is not None and stop.is_set()):
+                        raise LLMStopped("对局已停止")
                     if time.time() - self.last_seen > self.idle_seconds:
                         minutes = round(self.idle_seconds / 60)
                         reply: dict[str, Any] = {

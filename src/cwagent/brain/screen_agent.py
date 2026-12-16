@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import re
+import threading
 import time
 from collections import Counter
 from collections.abc import Callable
@@ -18,7 +19,7 @@ from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from ..config import ModelEndpoint
 from ..knowledge.index import NameIndex, format_entities, format_entity
-from ..llm import ImageInput, LLMError, LLMResponse, Message, ToolSpec, Usage, complete
+from ..llm import ImageInput, LLMError, LLMResponse, LLMStopped, Message, ToolSpec, Usage, complete
 from ..memory import Cues, Memory, recall
 from ..vision.ocr import TextBox
 from ..vision.shop import off_shop
@@ -734,7 +735,8 @@ class ScreenAgent:
     # ---------------------------------------------------------------- 调用模型
 
     def decide(self, episode: Episode, text: str, recalled: list[str] | None = None,
-               on_delta: Callable[[str, str], None] | None = None) -> Decision:
+               on_delta: Callable[[str, str], None] | None = None,
+               stop: threading.Event | None = None) -> Decision:
         """把 text 交给模型(回合内有待回复的工具调用时作为它的结果),返回模型的决定。
 
         on_delta 收模型边想边写的片段(流式,网页上实时显示);输出不合法重问时会再从 reset 开始。
@@ -774,11 +776,17 @@ class ScreenAgent:
             return d
 
         while tries < 2:  # 输出不合法时带着错误重问一次;查资料的几轮不算
+            if stop is not None and stop.is_set():
+                episode.messages, episode.pending, episode.turns = snapshot
+                raise LLMStopped("对局已停止")
             sent_messages = list(episode.messages)
             try:
                 episode.request_messages = sent_messages
                 requests += 1
-                resp = complete(endpoint, self.system, episode.messages, tools, on_delta=on_delta)
+                resp = complete(endpoint, self.system, episode.messages, tools, on_delta=on_delta, stop=stop)
+            except LLMStopped:
+                episode.messages, episode.pending, episode.turns = snapshot
+                raise
             except LLMError as e:
                 episode.request_records.append({
                     "kind": "error", "system": sent_system, "tools": tools_dump, "messages": sent_messages,

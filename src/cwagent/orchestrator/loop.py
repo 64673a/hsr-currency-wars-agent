@@ -30,6 +30,7 @@ from ..knowledge.guides import Guide, GuideAdvisor, brief, card
 from ..brain.screen_agent import LOOKUP_NAMES, Action, Decision, Episode, ScreenAgent, action_text, slot_text, to_jsonable
 from .. import paths
 from ..device import UserInterrupt
+from ..llm import LLMStopped
 from ..vision.battle import has_marker, read_action_value
 from ..vision.board import Portraits, Slot, back_hint, confirm_stars, detail_name, format_board, recheck_diff
 from ..vision.board import slots as board_slots
@@ -293,6 +294,9 @@ def _is_item(s: Slot, boxes: list[TextBox]) -> bool:
                                      for b in boxes)
 
 
+_REAL_SLEEP = time.sleep
+
+
 class Trace:
     def __init__(self, root: Path):
         self.root = root
@@ -510,6 +514,16 @@ class Runner:
             self._settle_stats[0] += 1
             self._settle_stats[1] += time.monotonic() - started
 
+    def _sleep(self, seconds: float) -> None:
+        """可被 stop 立刻打断的等待(测试 monkeypatch 了 time.sleep 时仍走 time.sleep)。"""
+        if self._stop is not None and time.sleep is _REAL_SLEEP:
+            if self._stop.wait(seconds):
+                raise UserInterrupt("已停止")
+            return
+        time.sleep(seconds)
+        if self._stop is not None and self._stop.is_set():
+            raise UserInterrupt("已停止")
+
     def _settle(self):
         frame = self.device.grab()
         self._settled = None
@@ -653,7 +667,7 @@ class Runner:
         elif a.type == "key":
             self.device.key(a.key)
         elif a.type == "wait":
-            time.sleep(min(a.seconds or 3, 60))
+            self._sleep(min(a.seconds or 3, 60))
         else:
             return f"{action_text(a)}:这里不能用"
         time.sleep(ACTION_GAP)
@@ -2157,7 +2171,9 @@ class Runner:
         if self._model_at is None:
             self._model_at = self._since_step()
         try:
-            decision = self.brain.decide(ep, text, recalled, on_delta=pending.feed)
+            decision = self.brain.decide(ep, text, recalled, on_delta=pending.feed, stop=self._stop)
+        except LLMStopped as e:
+            raise UserInterrupt(str(e)) from None
         finally:
             pending.close()
         record["decision"] = to_jsonable(decision)
@@ -2188,7 +2204,7 @@ class Runner:
             record["perception_issues"] = decision.perception_issues
         if decision.error:
             self.log(f"[{n}] 决策失败:{decision.error}")
-            time.sleep(3)
+            self._sleep(3)
             record["actions"] = ["等待 3s(决策失败,稍后重试)"]
             self._last_sig = sig
             self.trace.write(record)
@@ -2515,14 +2531,14 @@ class Runner:
         if screen == "environment_choice" and not self._env_waited:
             # 刚进投资环境选择时有约 3 秒的特效(维护者告知),等它过去再识别
             self._env_waited = True
-            time.sleep(ENV_EFFECT)
+            self._sleep(ENV_EFFECT)
             frame = self.device.grab()
             boxes = self.ocr(frame.image)
         if screen in ("environment_choice", "strategy_choice"):
             for _ in range(INVEST_WAITS):       # 三张卡是依次翻出来的,等都出来再交给模型
                 if investment_cards(boxes, screen) >= 3:
                     break
-                time.sleep(0.5)
+                self._sleep(0.5)
                 frame = self.device.grab()
                 boxes = self.ocr(frame.image)
         if screen == "environment_choice":
@@ -2589,7 +2605,10 @@ class Runner:
             except Exception as e:  # noqa: BLE001 - 单步出错不终止整局,记录后稍等重试
                 self.log(f"[{n}] 出错:{type(e).__name__}: {e}")
                 self.trace.write({"step": n, "error": f"{type(e).__name__}: {e}"})
-                time.sleep(3)
+                try:
+                    self._sleep(3)
+                except UserInterrupt:
+                    return "stopped" if opts.stop.is_set() else "interrupted"
                 continue
             if opts.on_step:
                 opts.on_step({"step": n, "screen": screen})

@@ -368,4 +368,5 @@ class PlayController:
 
     def stop(self) -> dict[str, Any]:
         self._stop.set()
+        BRIDGE.wake()
         return self.status()

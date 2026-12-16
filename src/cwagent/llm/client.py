@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 import random
 import secrets
+import threading
 import time
 from collections.abc import Callable, Iterator
 from email.utils import parsedate_to_datetime
@@ -15,12 +18,13 @@ import httpx
 
 from ..config import ModelEndpoint
 from . import anthropic_format, json_mode, openai_format
-from .base import ImageInput, LLMError, LLMResponse, Message, ToolSpec
+from .base import ImageInput, LLMError, LLMResponse, LLMStopped, Message, ToolSpec
 from .external import BRIDGE
 from .opencode import request_headers
 
 _ADAPTERS = {"openai": openai_format, "anthropic": anthropic_format}
 MAX_ERROR_BODY = 2000
+_REAL_SLEEP = time.sleep
 # 流式请求被拒(网关不认 stream / stream_options)的接口,本进程里之后都用非流式
 _NO_STREAM: set[tuple[str, str]] = set()
 
@@ -55,32 +59,58 @@ def _json_mode_messages(messages: list[Message], tools: list[ToolSpec]) -> list[
     return out
 
 
-def _sse(lines: Iterator[str]) -> Iterator[dict[str, Any]]:
+class _SseParser:
     """Server-Sent Events 的 data 行 → JSON。一行一个 JSON 是常态;跨行的按空行分隔拼起来。"""
-    buf: list[str] = []
-    for line in lines:
+
+    def __init__(self) -> None:
+        self._buf: list[str] = []
+
+    def feed(self, line: str) -> dict[str, Any] | None:
         if line.startswith("data:"):
             data = line[5:].strip()
             if data == "[DONE]":
-                continue
-            if not buf:
+                return None
+            if not self._buf:
                 try:
-                    yield json.loads(data)
-                    continue
+                    return json.loads(data)
                 except ValueError:
                     pass
-            buf.append(data)
-        elif not line.strip() and buf:
-            yield json.loads("\n".join(buf))
-            buf = []
-    if buf:
-        yield json.loads("\n".join(buf))
+            self._buf.append(data)
+        elif not line.strip() and self._buf:
+            out = json.loads("\n".join(self._buf))
+            self._buf = []
+            return out
+        return None
+
+    def flush(self) -> dict[str, Any] | None:
+        if not self._buf:
+            return None
+        out = json.loads("\n".join(self._buf))
+        self._buf = []
+        return out
+
+
+def _sse(lines: Iterator[str]) -> Iterator[dict[str, Any]]:
+    parser = _SseParser()
+    for line in lines:
+        event = parser.feed(line)
+        if event is not None:
+            yield event
+    tail = parser.flush()
+    if tail is not None:
+        yield tail
+
+
+def _check_stop(stop: threading.Event | None) -> None:
+    if stop is not None and stop.is_set():
+        raise LLMStopped("对局已停止")
 
 
 def _stream(client: httpx.Client, url: str, headers: dict[str, str], body: dict[str, Any], adapter,
-            on_delta: Delta) -> tuple[httpx.Response, dict[str, Any] | None]:
+            on_delta: Delta, stop: threading.Event | None = None) -> tuple[httpx.Response, dict[str, Any] | None]:
     """发流式请求,边收边把增量交给 on_delta;返回拼好的完整响应(状态码不是 200 时为 None)。"""
     with client.stream("POST", url, headers=headers, json=body) as resp:
+        _check_stop(stop)
         if resp.status_code != 200:
             resp.read()
             return resp, None
@@ -88,7 +118,9 @@ def _stream(client: httpx.Client, url: str, headers: dict[str, str], body: dict[
         acc = adapter.Accumulator()
         try:
             for event in _sse(resp.iter_lines()):
+                _check_stop(stop)
                 for kind, text in acc.feed(event):
+                    _check_stop(stop)
                     on_delta(kind, text)
         except anthropic_format.StreamError as e:
             raise LLMError(f"流式响应出错:{e}", status=200, retryable=True) from None
@@ -97,21 +129,91 @@ def _stream(client: httpx.Client, url: str, headers: dict[str, str], body: dict[
         return resp, acc.result()
 
 
+async def _stream_async(client: httpx.AsyncClient, url: str, headers: dict[str, str], body: dict[str, Any], adapter,
+                        on_delta: Delta, stop: threading.Event) -> tuple[httpx.Response, dict[str, Any] | None]:
+    """流式请求的异步版本,用于在 stop 触发时立刻取消在途连接和流式读取。"""
+    async with client.stream("POST", url, headers=headers, json=body) as resp:
+        _check_stop(stop)
+        if resp.status_code != 200:
+            await resp.aread()
+            return resp, None
+        on_delta("reset", "")
+        acc = adapter.Accumulator()
+        parser = _SseParser()
+        try:
+            async for line in resp.aiter_lines():
+                _check_stop(stop)
+                event = parser.feed(line)
+                if event is None:
+                    continue
+                for kind, text in acc.feed(event):
+                    _check_stop(stop)
+                    on_delta(kind, text)
+            tail = parser.flush()
+            if tail is not None:
+                for kind, text in acc.feed(tail):
+                    _check_stop(stop)
+                    on_delta(kind, text)
+        except anthropic_format.StreamError as e:
+            raise LLMError(f"流式响应出错:{e}", status=200, retryable=True) from None
+        except ValueError as e:
+            raise LLMError(f"无法解析流式响应:{e}", status=200) from None
+        return resp, acc.result()
+
+
+def _send_cancellable(timeout: httpx.Timeout, url: str, headers: dict[str, str], body: dict[str, Any], *,
+                      stream: bool, adapter, on_delta: Delta | None,
+                      stop: threading.Event) -> tuple[httpx.Response, dict[str, Any] | None]:
+    """在单次异步事件循环里发请求,stop 置位时立刻 cancel 在途任务并关闭连接。"""
+    async def run() -> tuple[httpx.Response, dict[str, Any] | None]:
+        async with httpx.AsyncClient(timeout=timeout, trust_env=True) as client:
+            if stream:
+                assert on_delta is not None
+                req: asyncio.Task[Any] = asyncio.create_task(
+                    _stream_async(client, url, headers, adapter.stream_body(body), adapter, on_delta, stop)
+                )
+            else:
+                req = asyncio.create_task(client.post(url, headers=headers, json=body))
+
+            async def watch() -> None:
+                while not stop.is_set():
+                    await asyncio.sleep(0.05)
+                req.cancel()
+
+            watcher = asyncio.create_task(watch())
+            try:
+                res = await req
+                return res if stream else (res, None)
+            except asyncio.CancelledError:
+                if stop.is_set():
+                    raise LLMStopped("对局已停止") from None
+                raise
+            finally:
+                watcher.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await watcher
+
+    return asyncio.run(run())
+
+
 def complete(profile: ModelEndpoint, system: str, messages: str | list[Message],
              tools: list[ToolSpec] | None = None, *, http: httpx.Client | None = None, max_retries: int = 4,
-             sleep: Callable[[float], None] = time.sleep, on_delta: Delta | None = None) -> LLMResponse:
+             sleep: Callable[[float], None] = time.sleep, on_delta: Delta | None = None,
+             stop: threading.Event | None = None) -> LLMResponse:
     """调用一次模型。messages 是一段 user 文字或多轮消息列表。
 
     给了 on_delta 就用流式请求,边收边回调思考、正文和工具参数的片段(网页上实时显示);
     拼出来的响应和非流式完全一样,解析、多轮传回都不变。网关不认流式参数时自动改用非流式。
+    给了 stop 时,stop 置位会立即中止正在等待或接收中的请求并抛出 LLMStopped。
     429、5xx 和网络错误按指数退避重试;其他 4xx 直接抛出 LLMError。
     """
+    _check_stop(stop)
     tools = tools or []
     if isinstance(messages, str):
         messages = [Message(role="user", content=messages)]
     system = profile.with_prompt(system)
     if profile.format == "external":
-        return BRIDGE.complete(system, messages, tools, model=profile.model)
+        return BRIDGE.complete(system, messages, tools, model=profile.model, stop=stop)
     adapter = _ADAPTERS[profile.format]
     native = profile.tool_mode == "native"
     if tools and not native:
@@ -122,28 +224,41 @@ def complete(profile: ModelEndpoint, system: str, messages: str | list[Message],
     stream = on_delta is not None and key not in _NO_STREAM
     fell_back = False
 
-    own = http is None
-    client = http or httpx.Client(timeout=httpx.Timeout(profile.timeout_seconds, connect=15.0),
-                                  trust_env=True)
+    timeout = httpx.Timeout(profile.timeout_seconds, connect=15.0)
+    cancellable = http is None and stop is not None
+    own = http is None and not cancellable
+    client = http or (httpx.Client(timeout=timeout, trust_env=True) if own else None)
     started = time.monotonic()
     try:
         attempt = 0
         while True:
+            _check_stop(stop)
             attempt += 1
             delay: float | None = None
             streamed: dict[str, Any] | None = None
             try:
-                if stream:
-                    resp, streamed = _stream(client, url, headers, adapter.stream_body(body), adapter, on_delta)
+                if cancellable:
+                    assert stop is not None
+                    resp, streamed = _send_cancellable(timeout, url, headers, body, stream=stream,
+                                                       adapter=adapter, on_delta=on_delta, stop=stop)
+                elif stream:
+                    assert client is not None and on_delta is not None
+                    resp, streamed = _stream(client, url, headers, adapter.stream_body(body), adapter, on_delta, stop)
                 else:
+                    assert client is not None
                     resp = client.post(url, headers=headers, json=body)
+            except LLMStopped:
+                raise
             except httpx.HTTPError as e:
+                _check_stop(stop)
                 error = LLMError(f"请求失败:{type(e).__name__}: {e}", retryable=True)
             except LLMError as e:
+                _check_stop(stop)
                 if not e.retryable:
                     raise
                 error = e
             else:
+                _check_stop(stop)
                 if stream and resp.status_code in (400, 422):
                     # 可能是网关不认 stream / stream_options:马上用非流式重发,不算一次重试;
                     # 非流式成功了才记下这个接口以后不用流式(400 也可能是别的原因)
@@ -166,10 +281,18 @@ def complete(profile: ModelEndpoint, system: str, messages: str | list[Message],
                 raise error
             if delay is None:
                 delay = min(60.0, 2.0 ** (attempt - 1)) + random.uniform(0, 0.5)
-            sleep(min(delay, 120.0))
+            wait = min(delay, 120.0)
+            if stop is not None and sleep is _REAL_SLEEP:
+                if stop.wait(wait):
+                    raise LLMStopped("对局已停止")
+            else:
+                sleep(wait)
+                _check_stop(stop)
     finally:
-        if own:
+        if own and client is not None:
             client.close()
+
+    _check_stop(stop)
 
     if fell_back:
         _NO_STREAM.add(key)
