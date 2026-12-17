@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..brain.ledger import node_types
+from ..jsonfile import read_dict
 from ..llm.external import EXTERNAL
 
 RESULT_BUTTONS = ("继续挑战", "前往结算")   # 每场战斗的结算画面;最终首领打完是「前往结算」(画面分类认成 other)
@@ -253,12 +254,7 @@ def _cell(v) -> str:
 
 def render(run: Path) -> str:
     steps = _steps(run)
-    meta = {}
-    if (run / "meta.json").exists():
-        try:
-            meta = json.loads((run / "meta.json").read_text(encoding="utf-8"))
-        except ValueError:
-            meta = {}
+    meta = read_dict(run / "meta.json")
     rows = node_rows(steps)
     calls = sum(1 for r in steps if r.get("decision"))
     tokens = sum(_total_input((r.get("decision") or {}).get("usage")) for r in steps)

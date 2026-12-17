@@ -274,7 +274,7 @@ src/cwagent/
 ├── replay/                 离线回放、逐节点报表、截图采集
 ├── server/                 后端接口、对局控制、MCP 服务
 ├── stream/                 实时画面、整局录像、游戏声音录制、外部程序下载
-└── 顶层:components(外部组件安装与卸载)、update / restart / github / webdist(版本与更新)、proc
+└── 顶层:components(外部组件安装与卸载)、update / restart / github / webdist(版本与更新)、proc、jsonfile(对局记录小文件的原子写与容错读)
 knowledge/                  规则卡、公共记忆、攻略池、羁绊补充、伙伴、词条、消耗品
 config/regions.yaml         区域坐标校对用(见 5.1)
 integrations/               各外部 agent 的接入文件(插件、skill、hook、安装脚本)
@@ -568,6 +568,8 @@ RapidOCR + onnxruntime。Windows 上用 `onnxruntime-directml` 走显卡,不可�
 | `video.mp4`、`video.log` | 整局录像(9.4) |
 | `pending.json` | 模型决策中的那一步(开始问模型时写,决策结束后删),流式思考和写到一半的判断最多每 0.25 秒更新一次;网页据此实时显示 |
 | `replays/` | 离线回放的输出 |
+
+`meta.json` 先写同目录临时文件再替换(Windows 上网页正在读导致替换失败时稍等重试,一直不行才直接写),进程被强制结束也不留半截文件;读到坏的 `meta.json` 时当作空的,对局列表照常列出。
 
 「进行中」的判断:`meta.json` 没有结束时间且跑这局的进程还在(进程号加启动时间,防进程号被重用)。不看多久没写记录:一场战斗最长约 30 分钟不写。
 

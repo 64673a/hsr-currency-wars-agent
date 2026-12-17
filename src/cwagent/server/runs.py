@@ -14,6 +14,7 @@ from typing import Any
 
 from .. import proc
 from ..config import ConfigStore
+from ..jsonfile import read_dict
 from ..llm.external import BRIDGE, EXTERNAL, AgentBook
 from ..orchestrator import pending as pending_file
 
@@ -65,7 +66,7 @@ class RunStore:
         stat = (d / "steps.jsonl").stat()
         key = (stat.st_mtime, stat.st_size)
         meta_path = d / "meta.json"
-        meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else {}
+        meta = read_dict(meta_path)
         cached = self._cache.get(d.name)
         if cached and cached[0] == key:
             info = cached[1]
@@ -115,7 +116,7 @@ class RunStore:
         d = self.dir(run_id)
         data = pending_file.read(d / "pending.json")
         meta_path = d / "meta.json"
-        if data is None or not meta_path.exists() or not self._live(json.loads(meta_path.read_text(encoding="utf-8"))):
+        if data is None or not meta_path.exists() or not self._live(read_dict(meta_path)):
             return None   # 进程崩溃留下的旧文件不算
         return {**data, "now": time.time()}   # 网页按服务端时间算已经想了多久(两台机器的钟可能差几秒)
 

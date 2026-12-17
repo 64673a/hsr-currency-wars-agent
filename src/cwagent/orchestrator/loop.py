@@ -23,6 +23,7 @@ from pathlib import Path
 
 from PIL import Image
 
+from ..jsonfile import read_dict, write_atomic
 from ..brain.ledger import MAX_LINE, RunLedger, compact_node, next_node, node_briefs, node_types
 from ..knowledge.affixes import AffixBook
 from ..knowledge.equipment import EquipmentBook
@@ -352,9 +353,9 @@ class Trace:
     def meta(self, **fields) -> None:
         """合并写入 meta.json(模型、难度、开始与结束时间、结果)。"""
         path = self.root / "meta.json"
-        data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        data = read_dict(path)
         data.update(fields)
-        path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+        write_atomic(path, json.dumps(data, ensure_ascii=False, indent=1))
 
     def write(self, record: dict) -> None:
         if self.stamp is not None:
