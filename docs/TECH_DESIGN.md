@@ -270,7 +270,7 @@ src/cwagent/
 ├── llm/                    两种格式的适配器、流式、重试、外部 agent 信箱、OpenCode 适配
 ├── brain/                  决策:ScreenAgent(提示词、act / lookup 工具定义)、本局档案 ledger
 ├── orchestrator/           主循环(Runner)、备战执行与宏、界面规则、局面要点、战斗监视、
-│                           难度与入口导航、安全闸、对局组装(session)
+│                           难度与入口导航、安全闸、操作权互斥(play_lock)、对局组装(session)
 ├── replay/                 离线回放、逐节点报表、截图采集
 ├── server/                 后端接口、对局控制、MCP 服务
 ├── stream/                 实时画面、整局录像、游戏声音录制、外部程序下载
@@ -446,6 +446,8 @@ RapidOCR + onnxruntime。Windows 上用 `onnxruntime-directml` 走显卡,不可�
 `device/windows.py` 用 `ctypes` 调 Win32 `SendInput`;站位移动、装备、合成用拖拽(按下 → 移动 → 抬起)。每个语义动作 = 原语序列 + 前置确认(对应按钮或格子存在)+ 后置核对;失败重试一次,仍失败放弃本次动作列表的剩余部分,回到重新感知。拖完把指针移到客户区左上角(指针停在卡上卡面会抬起,影响读卡)。
 
 停止:热键 Ctrl+Alt+F10(被占用时依次换 Ctrl+Alt+F9、Ctrl+Shift+F10)、网页上点停止,在模型思考/回复期间会立即取消当前请求、不再等待答完,也会在下一个键鼠操作前生效;鼠标甩到屏幕角落急停。单局有时长上限和步数上限。
+
+**操作权互斥**(`orchestrator/play_lock.py`):同一登录会话里只允许一个对局操作游戏。Windows 上用命名互斥量,网页开局、命令行 `cwagent play`、另一份便携版谁先开局谁拿到,后来的直接报错、不建对局目录;持有它的进程退出或崩溃时系统自动回收。网页开局原有的「记录里有进行中的对局就不开」只能看到同一个 `runs/` 目录,这一层补上不同目录和开局瞬间的竞争。
 
 **安全闸**(`orchestrator/safety.py`):每一步识别完界面、交给规则或模型之前检查,认出下面两类就不再发任何键鼠,以 `pause` 结束对局、保留现场,原因写进日志、这一步的记录(`safety`)和 `meta.json`(`safety_stop`):
 

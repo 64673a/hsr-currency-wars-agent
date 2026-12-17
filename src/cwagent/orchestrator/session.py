@@ -19,6 +19,7 @@ from ..llm.external import EXTERNAL
 from ..memory import MemoryStore
 from ..vision.board import Portraits
 from ..vision.ocr import Ocr
+from . import play_lock
 from .loop import Runner, RunOptions, Trace
 
 
@@ -159,9 +160,10 @@ def play(cfg: AppConfig, device, *, model: str | None = None, effort: Effort | N
          guide: str | None = None, record: bool = False, log=print, stop=None, resume: bool | None = None) -> str:
     if resume is not None:
         cfg = cfg.model_copy(update={"agent": cfg.agent.model_copy(update={"resume": resume})})
-    runner, run_dir = build_runner(cfg, device, model=model, effort=effort, guide=guide, log=log)
-    log(f"对局记录:{run_dir}")
-    opts = RunOptions(max_steps=max_steps, max_minutes=cfg.agent.max_run_minutes)
-    if stop is not None:
-        opts.stop = stop
-    return run_session(runner, opts, record=record, log=log)
+    with play_lock.held():   # 网页或另一份 cwagent 正在操作游戏时不开局
+        runner, run_dir = build_runner(cfg, device, model=model, effort=effort, guide=guide, log=log)
+        log(f"对局记录:{run_dir}")
+        opts = RunOptions(max_steps=max_steps, max_minutes=cfg.agent.max_run_minutes)
+        if stop is not None:
+            opts.stop = stop
+        return run_session(runner, opts, record=record, log=log)

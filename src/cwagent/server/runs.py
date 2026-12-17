@@ -17,6 +17,7 @@ from ..config import ConfigStore
 from ..jsonfile import read_dict
 from ..llm.external import BRIDGE, EXTERNAL, AgentBook
 from ..orchestrator import pending as pending_file
+from ..orchestrator import play_lock
 
 RUN_ID = re.compile(r"^[\w.-]+$")
 NODE = re.compile(r"[1-3]-\d{1,2}(?![\d%])")  # 战斗时节点号和进度会连在一起(如「1-30%」),这种不算
@@ -298,7 +299,12 @@ class PlayController:
             cfg.endpoint(model) if model else cfg.role_endpoint("tactical")   # 模型配置有误时在这里就报错
         if guide:
             find_guide(guide)   # 攻略找不到时在这里就报错
-        device = self.device_factory()
+        lease = play_lock.acquire()   # 命令行或另一份 cwagent 正在操作游戏时在这里就报错
+        try:
+            device = self.device_factory()
+        except BaseException:
+            lease.release()
+            raise
         if self._hotkey is None and sys.platform == "win32":
             from ..capture import windows as win
 
@@ -320,8 +326,11 @@ class PlayController:
                     with self._lock:
                         BRIDGE.end(self._state["result"] or ("error" if self._state["error"] else "stopped"))
                 close = getattr(device, "close", None)   # 拔掉虚拟手柄等
-                if close:
-                    close()
+                try:
+                    if close:
+                        close()
+                finally:
+                    lease.release()
 
         def rounds_loop() -> None:
             for i in range(1, rounds + 1):
@@ -363,7 +372,11 @@ class PlayController:
         if external:
             BRIDGE.begin(stop)   # 在线程启动前就绪,start_run 紧接着就要等局面
         self._thread = threading.Thread(target=work, name="play", daemon=True)
-        self._thread.start()
+        try:
+            self._thread.start()
+        except BaseException:
+            lease.release()
+            raise
         time.sleep(0.2)   # 让状态里先有本局的 run_id
         return self.status()
 
