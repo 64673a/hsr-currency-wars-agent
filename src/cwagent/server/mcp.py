@@ -31,7 +31,7 @@ from starlette.responses import PlainTextResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from .. import __version__, paths
-from ..brain.screen_agent import ACT_TOOL, LOOKUP_TOOL, ActInput, load_rules, system_prompt
+from ..brain.screen_agent import ACT_TOOL, LOOKUP_TOOL, ActInput, invalid_text, load_rules, system_prompt
 from ..llm.base import ImageInput
 from pydantic import ValidationError
 from ..config import ConfigError
@@ -311,7 +311,7 @@ class Tools:
         try:
             ActInput.model_validate(payload)
         except ValidationError as e:
-            raise ToolError(str(e)) from None
+            raise ToolError("act 参数不对,没有执行:" + invalid_text(e, payload) + "。改正后用同一个 turn 再调用 act。") from None
         if not BRIDGE.answer(payload, turn=args.get("turn")):
             raise ToolError("现在没有等你回答的局面(可能已经回答过)。调用 wait 看最新局面。")
         return await self._take(wait)

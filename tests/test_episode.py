@@ -95,9 +95,9 @@ def test_invalid_replies_are_withdrawn(monkeypatch):
     a = agent()
     ep = Episode(id=1, key=("prepare", "1-3"), screen="prepare", node="1-3", role="tactical", max_turns=4)
     d = a.decide(ep, "开场")
-    assert "actions: Field required" in d.error and ep.pending == []
+    assert "actions:缺少这一项" in d.error and ep.pending == []
     assert [m.role for m in ep.messages] == ["user", "user"]
-    assert ep.messages[1].content.startswith("上一次回复无效,已撤回:actions: Field required")
+    assert ep.messages[1].content.startswith("上一次回复无效,已撤回:actions:缺少这一项")
     assert not any(m.role == "assistant" for m in sent[1])                     # 重问时看不到错的回复
     assert len(d.withdrawn) == 2 and "</analysis>" in d.withdrawn[0]["tool_calls"][0]["arguments"]["analysis"]
     assert screen_agent.to_jsonable(d)["withdrawn"] == d.withdrawn               # 对局记录里留着,方便排查

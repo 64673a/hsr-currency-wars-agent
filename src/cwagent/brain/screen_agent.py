@@ -114,6 +114,60 @@ class Action(BaseModel):
         return self
 
 
+def invalid_text(e: ValidationError, raw: object = None, *, limit: int = 5) -> str:
+    """act 参数校验失败时给模型的说明:API 模式的重问和 MCP 的报错共用(设计文档 6.5)。
+    每条写「哪一个操作的哪个字段:怎么改」,只带出错的那个值(短的),不回显整份输入,也不带英文和链接。"""
+    actions = raw.get("actions") if isinstance(raw, dict) else None
+    lines = []
+    for er in e.errors(include_url=False)[:limit]:
+        lines.append(_where(er["loc"], actions) + _how(er))
+    more = len(e.errors()) - limit
+    return ";".join(lines) + (f";另有 {more} 处" if more > 0 else "")
+
+
+def _where(loc: tuple, actions) -> str:
+    if not loc:
+        return ""
+    if loc[0] == "actions" and len(loc) >= 2 and isinstance(loc[1], int):
+        kind = actions[loc[1]].get("type") if isinstance(actions, list) and loc[1] < len(actions) \
+            and isinstance(actions[loc[1]], dict) else None
+        head = f"第 {loc[1] + 1} 个操作" + (f"({kind})" if isinstance(kind, str) else "")
+        rest = ".".join(str(x + 1) if isinstance(x, int) else str(x) for x in loc[2:])
+        return head + (f"的 {rest}" if rest else "") + ":"
+    return ".".join(str(x + 1) if isinstance(x, int) else str(x) for x in loc) + ":"
+
+
+def _how(er: dict) -> str:
+    kind, ctx, value = er["type"], er.get("ctx") or {}, er.get("input")
+    got = f"(收到 {value!r})" if isinstance(value, (int, float, str)) and len(repr(value)) <= 30 else ""
+    if kind == "value_error":
+        return str(ctx.get("error") or er["msg"]).removeprefix("Value error, ")
+    if kind == "missing":
+        return "缺少这一项"
+    if kind in ("less_than_equal", "less_than"):
+        return f"不能大于 {ctx.get('le', ctx.get('lt'))}{got}"
+    if kind in ("greater_than_equal", "greater_than"):
+        return f"不能小于 {ctx.get('ge', ctx.get('gt'))}{got}"
+    if kind in ("int_parsing", "int_type", "int_from_float"):
+        return f"要填整数{got}"
+    if kind in ("float_parsing", "float_type"):
+        return f"要填数字{got}"
+    if kind in ("string_type",):
+        return "要填文字"
+    if kind in ("list_type",):
+        return "要填数组"
+    if kind == "string_pattern_mismatch":
+        pattern = str(ctx.get("pattern") or "")
+        choices = pattern.removeprefix("^(").removesuffix(")$")
+        return (f"只能是 {' / '.join(choices.split('|'))}{got}" if pattern.startswith("^(") and "|" in choices
+                else f"格式不对{got}")
+    if kind == "too_long":
+        return f"最多 {ctx.get('max_length')} 项"
+    if kind == "too_short":
+        return f"至少 {ctx.get('min_length')} 项"
+    return er["msg"]
+
+
 class Note(BaseModel):
     kind: str = "教训"
     title: str
@@ -853,7 +907,7 @@ class ScreenAgent:
                                          guide=data.guide, summary=data.summary, perception_issues=data.perception_issues,
                                          alternatives=[a.strip() for a in data.alternatives if a.strip()], **base))
                 except ValidationError as e:
-                    last_error = "; ".join(f"{'.'.join(map(str, er['loc']))}: {er['msg']}" for er in e.errors()[:5])
+                    last_error = invalid_text(e, call.arguments)
                 except ValueError as e:
                     last_error = str(e)
             sub["kind"] = "retry_invalid"
