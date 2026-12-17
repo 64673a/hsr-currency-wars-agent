@@ -65,12 +65,15 @@ RESULTS = {"settlement": "打完了(到了结算界面)", "pause": "暂停了,�
            "timeout": "超过了对局时长上限", "max_steps": "步数用完了", "interrupted": "有人接管了键鼠", "error": "出错了"}
 
 _EMPTY: dict[str, Any] = {"type": "object", "properties": {}}
+# wait / act / stop_run 可选带上这一局的编号:对局换了(网页或别的会话开了新局)时不会把新局当成自己的(设计文档 8.2)
+_RUN_ID = {"type": "string", "description": "这一局的对局编号(start_run 和每个新回合开头给出);填了以后,对局换成别的局时不会被当成你的"}
 TOOLS = [
     Tool(name="rules", description="读取玩法、规则和操作说明。开始前读一次,上下文被压缩后再读。", input_schema=_EMPTY),
     Tool(name="start_run", description="开始一局对局,等到第一个需要你判断的局面后返回它。",
          input_schema={"type": "object", "properties": {
              "difficulty": {"type": "string", "description": "难度:如 A8-1(职级加层数),或「最高职级」;还没解锁时按最高职级开局。不填用设置里的"}}}),
-    Tool(name="wait", description="等下一个需要你判断的局面并返回它。返回「还在等待」时再调用一次。", input_schema=_EMPTY),
+    Tool(name="wait", description="等下一个需要你判断的局面并返回它。返回「还在等待」时再调用一次。",
+         input_schema={"type": "object", "properties": {"run_id": _RUN_ID}}),
     Tool(name="act", description=ACT_TOOL.description + "执行完后返回执行结果和下一个需要判断的局面。",
          input_schema=ACT_TOOL.parameters),
     Tool(name="lookup", description=LOOKUP_TOOL.description, input_schema=LOOKUP_TOOL.parameters),
@@ -80,7 +83,8 @@ TOOLS = [
     Tool(name="stop_run", description="停止当前对局。默认立即停止;用户要求打完这场或这个位面再停时可以预约。",
          input_schema={"type": "object", "properties": {
              "mode": {"type": "string", "enum": ["now", "prepare", "battle", "plane", "cancel"],
-                      "description": "now 立即(默认);prepare 下次出战前;battle 本场结算后;plane 本面首领结算后;cancel 取消预约"}}}),
+                      "description": "now 立即(默认);prepare 下次出战前;battle 本场结算后;plane 本面首领结算后;cancel 取消预约"},
+             "run_id": _RUN_ID}}),
     Tool(name="hook", description="供外部 agent 插件的 hook 调用,不要直接调用。",
          input_schema={"type": "object", "properties": {
              "event": {"type": "string", "enum": ["tool", "stop"]}, "session": {"type": "string"}},
@@ -88,6 +92,7 @@ TOOLS = [
 ]
 TOOLS[3].input_schema = copy.deepcopy(ACT_TOOL.parameters)
 TOOLS[3].input_schema["properties"]["turn"] = {"type": "integer", "description": "本次局面的轮次"}
+TOOLS[3].input_schema["properties"]["run_id"] = _RUN_ID
 
 
 class Observation(str):
@@ -145,8 +150,9 @@ def _agent(ctx: ServerRequestContext) -> str:
         return agent_name(None)
 
 
-def _turn_text(turn: Turn) -> str:
-    return Observation(f"【第 {turn.seq} 轮{' · 新回合' if turn.opening else ''}】\n{turn.text}", turn.images)
+def _turn_text(turn: Turn, run_id: str | None = None) -> str:
+    head = f"第 {turn.seq} 轮" + (" · 新回合" if turn.opening else "") + (f" · 对局 {run_id}" if turn.opening and run_id else "")
+    return Observation(f"【{head}】\n{turn.text}", turn.images)
 
 
 def _rules_text(prefs: StartPrefs | None = None) -> str:
@@ -238,7 +244,7 @@ class Tools:
                 left = deadline - anyio.current_time()
                 turn = await anyio.to_thread.run_sync(BRIDGE.take, min(left, PROGRESS_EVERY), abandon_on_cancel=True)
                 if turn:
-                    return _turn_text(turn)
+                    return _turn_text(turn, self._run_id())
                 left = deadline - anyio.current_time()
                 if left <= 0 or not BRIDGE.status()["active"]:
                     return self._idle()
@@ -274,13 +280,34 @@ class Tools:
         except (RuntimeError, ConfigError) as e:
             raise ToolError(f"没能开始对局:{e}") from None
         result = await self._take(wait)
-        return Observation("对局已开始。\n\n" + note + result, getattr(result, "images", []))
+        run_id = self._run_id()
+        head = f"对局已开始(对局 {run_id})。" if run_id else "对局已开始。"
+        return Observation(head + "\n\n" + note + result, getattr(result, "images", []))
+
+    def _run_id(self) -> str | None:
+        status = getattr(self.player, "status", None)
+        return status().get("run_id") if status else None
+
+    def _other_run(self, args: dict[str, Any]) -> str | None:
+        """调用方带了 run_id、但现在的对局不是那一局(网页或别的会话开了新局):返回说明,不让它接着下。"""
+        mine = str(args.get("run_id") or "").strip()
+        current = self._run_id()
+        if not mine or not current or mine == current:
+            return None
+        return (f"【对局已更换】你在下的对局 {mine} 已经结束,现在进行的是 {current},不是你开的那一局。"
+                "不要接着操作,停下来向用户汇报;用户要你接手时再不带 run_id 调用 wait。")
 
     async def wait(self, args: dict[str, Any], wait: float) -> str:
+        other = self._other_run(args)
+        if other:
+            return other
         return await self._take(wait)
 
     async def act(self, args: dict[str, Any], wait: float) -> str:
-        payload = {k: v for k, v in args.items() if k != "turn"}
+        other = self._other_run(args)
+        if other:
+            raise ToolError(other)
+        payload = {k: v for k, v in args.items() if k not in ("turn", "run_id")}
         try:
             ActInput.model_validate(payload)
         except ValidationError as e:
@@ -298,7 +325,7 @@ class Tools:
         return out
 
     async def snapshot(self, args: dict[str, Any], wait: float) -> str:
-        out = _turn_text(BRIDGE.snapshot())
+        out = _turn_text(BRIDGE.snapshot(), self._run_id())
         BRIDGE.record_call("snapshot", chars=len(out))
         return out
 
@@ -354,6 +381,9 @@ class Tools:
     async def stop_run(self, args: dict[str, Any], wait: float) -> str:
         if not self.player.running:
             return "现在没有对局。"
+        other = self._other_run(args)
+        if other:
+            return "没有停止:" + other
         mode = args.get("mode") or "now"
         try:
             status = self.player.stop(mode)

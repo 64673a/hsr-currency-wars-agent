@@ -158,3 +158,4 @@ def test_web_and_mcp_can_schedule_and_cancel(tmp_path, monkeypatch):
     assert "已请求停止" in asyncio.run(tools.stop_run({}, 1))
     assert player.status()["stopping"] and player.status()["stop_mode"] is None
     assert "没有改" in asyncio.run(tools.stop_run({"mode": "battle"}, 1))
+
