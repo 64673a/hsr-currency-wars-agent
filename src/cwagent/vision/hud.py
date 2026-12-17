@@ -17,6 +17,9 @@ from .ocr import Ocr, TextBox, find
 
 GOLD_AREA = (0.815, 0.815, 0.09, 0.06)    # 右下「商店」按钮上的金币图标和数字
 LEVEL_AREA = (0.13, 0.82, 0.06, 0.045)    # 左下「购买经验」里的 Lv.N
+EXP_REGION = (0.12, 0.86, 0.07, 0.04)      # 「购买经验」下面的经验条文字,如 12/40
+# 升到下一级要的经验(规则卡;投资策略可能改,改了的分母对不上就不做恢复)
+EXP_LIMITS = {3: 4, 4: 6, 5: 20, 6: 40, 7: 52, 8: 72, 9: 84}
 # 以下取自 M7A S2 版(1920x1080 设计坐标换算)。商店展开时这两处被商店那一排挡住,读不到(2026-11-14 实测)。
 HP_AREA = (0.7406, 0.0574, 0.0359, 0.0352)        # 顶部爱心后面的数字(从爱心下方开始截,避开图标)
 DEPLOYED_DIGITS = (0.4656, 0.2028, 0.0797, 0.0657)   # 「已上场/上限」的数字(不含左边的小人图标)
@@ -178,13 +181,27 @@ def read_hp(image: Image.Image, boxes: list[TextBox], ocr: Ocr) -> int | None:
     return int(text) if text and len(text) <= 3 and int(text) <= 150 else None
 
 
+def read_exp(boxes: list[TextBox], level: int | None) -> str | None:
+    """经验条,如 12/40。斜杠常被认成 1(12/40 读成 12140):分母和当前等级升级要的经验对得上时按它恢复,
+    对不上(投资策略改了经验)或读出来的数不比分母小时不猜。"""
+    exp = find(boxes, r"^\d{1,3}/\d{1,3}$", region=EXP_REGION)
+    if exp:
+        return exp.text
+    limit = EXP_LIMITS.get(level) if level is not None else None
+    digits = find(boxes, r"^\d{3,5}$", region=EXP_REGION)
+    if limit is None or digits is None:
+        return None
+    match = re.fullmatch(rf"(\d{{1,2}})1{limit}", digits.text)
+    if match and int(match[1]) < limit:
+        return f"{int(match[1])}/{limit}"
+    return None
+
+
 def read_hud(image: Image.Image, boxes: list[TextBox], ocr: Ocr, node: str | None = None) -> Hud:
     hud = Hud(node=node)
     hud.hp = read_hp(image, boxes, ocr)
-    exp = find(boxes, r"^\d{1,3}/\d{1,3}$", region=(0.12, 0.86, 0.07, 0.04))
-    if exp:
-        hud.exp = exp.text
     hud.deployed, hud.over = read_deployed(image, boxes, ocr)
     hud.gold = read_gold(image, ocr)
     hud.level = read_level(image, ocr)
+    hud.exp = read_exp(boxes, hud.level)
     return hud
