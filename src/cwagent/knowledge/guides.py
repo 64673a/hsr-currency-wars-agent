@@ -13,8 +13,9 @@ from pathlib import Path
 
 from .pool import GuidePool, read_cards
 
-SEARCH_TOP = 5          # 检索最多返回几篇
+SEARCH_TOP = 8          # 检索最多返回几篇
 _SPLIT = re.compile(r"[\s,,、;;/|]+")
+_COST_QUERY = re.compile(r"^([1-7])费$")
 
 
 @dataclass
@@ -47,6 +48,16 @@ class Guide:
     @property
     def final_names(self) -> set[str]:
         return {r["name"] for side in ("front", "back") for r in self.final.get(side) or [] if isinstance(r, dict)}
+
+    @property
+    def carry_costs(self) -> dict[str, int]:
+        """最终阵容里主 C 的费用表(数据缺失时不含对应项)。"""
+        costs: dict[str, int] = {}
+        for side in ("front", "back"):
+            for r in self.final.get(side) or []:
+                if isinstance(r, dict) and r.get("name") and isinstance(r.get("cost"), int):
+                    costs[r["name"]] = r["cost"]
+        return {c: costs[c] for c in self.carries if c in costs}
 
 
 class GuideAdvisor:
@@ -88,7 +99,7 @@ class GuideAdvisor:
         self.by_code = {g.code: g for g in self.guides}
 
     def search(self, query: str, owned: list[str] | None = None, top: int = SEARCH_TOP) -> list[Guide]:
-        """按角色、羁绊、投资环境、节奏或标题里的词查攻略:对上的词越多、越是主 C 越靠前,一样时按编号。"""
+        """按角色、羁绊、投资环境、节奏、主 C 费用或标题里的词查攻略:对上的词越多、越是主 C 越靠前,一样时按编号。"""
         words = [w for w in _SPLIT.split(query or "") if w]
         if not words:
             return []
@@ -99,9 +110,15 @@ class GuideAdvisor:
             final = {t["name"]: int(t.get("count") or 0) for t in g.stage_traits.get("final") or []
                      if isinstance(t, dict) and t.get("name")}
             early = {t.get("name", "") for k in ("early", "middle") for t in g.stage_traits.get(k) or [] if isinstance(t, dict)}
+            carry_costs = set(g.carry_costs.values())
             for w in words:
                 s = (3 if w in g.carries else 2 if w in g.final_names else 1 if w in (g.early | g.middle) else 0)
-                s = max(s, max((2 + min(c, 9) / 10 for t, c in final.items() if w in t), default=0),
+                m = _COST_QUERY.fullmatch(w)
+                cost_score = (2 if (m and int(m.group(1)) in carry_costs)
+                              or (w == "高费" and any(c >= 4 for c in carry_costs))
+                              or (w == "低费" and any(c <= 2 for c in carry_costs)) else 0)
+                s = max(s, cost_score,
+                        max((2 + min(c, 9) / 10 for t, c in final.items() if w in t), default=0),
                         1 if any(w in t for t in early) else 0,
                         2 if any(w in e for e in g.environments) else 0,
                         1 if any(w in t for t in g.tempo) or w in g.title else 0)
@@ -146,11 +163,38 @@ def roster_notes(g: Guide) -> str:
     return ";".join(dict.fromkeys(h for h in hits if h))[:160]
 
 
+def carry_text(g: Guide) -> str:
+    """主 C 展示(带上费用,数据里没有费用时只写名字)。"""
+    if not g.carries:
+        return "?"
+    costs = g.carry_costs
+    return "、".join(f"{c}({costs[c]}费)" if c in costs else c for c in g.carries)
+
+
+def directory_line(g: Guide) -> str:
+    """系统提示词攻略目录里的一行:编号、标题、主 C(含费用)、节奏与前提。"""
+    tempo = f" 节奏:{'、'.join(g.tempo)}" if g.tempo else ""
+    note = f"({g.note})" if g.note else ""
+    return f"- {g.code} {g.title[:30]} 主 C {carry_text(g)}{tempo}{note}"
+
+
+def _early_transition(g: Guide) -> str:
+    """前期过渡摘要(优先前期羁绊,没有时列前期角色)。"""
+    traits = _traits(g.stage_traits.get("early") or [])
+    if traits:
+        return traits
+    b = g.boards.get("early") or {}
+    names = [_name(r) for side in ("front", "back") for r in b.get(side) or [] if _name(r)]
+    return "、".join(dict.fromkeys(names)) if names else ""
+
+
 def brief(g: Guide, owned: list[str] | None = None) -> str:
-    """检索结果里的一篇:编号、标题、主 C、前提、核心羁绊、节奏、投资环境,以及和现在的角色重合的部分。"""
+    """检索结果里的一篇:编号、标题、主 C(含费用)、前提、核心羁绊、前期过渡、节奏、投资环境,以及和现在的角色重合的部分。"""
     traits = _traits(g.stage_traits.get("final") or []) or "、".join(g.traits[:4])
-    parts = [f"{g.code}「{g.title}」主 C:{'、'.join(g.carries) or '?'}", f"前提:{g.note}" if g.note else "",
+    early = _early_transition(g)
+    parts = [f"{g.code}「{g.title}」主 C:{carry_text(g)}", f"前提:{g.note}" if g.note else "",
              f"核心羁绊:{traits}" if traits else "",
+             f"前期过渡:{early}" if early else "",
              f"节奏:{'、'.join(g.tempo)}" if g.tempo else "",
              f"适合投资环境:{'、'.join(g.environments)}" if g.environments else "",
              f"星徽攻略(要 {'、'.join(g.emblems)})" if g.emblems else "", "本期已过期" if g.sub_expired else ""]
@@ -190,7 +234,7 @@ def card(g: Guide, *, full: bool = True) -> str:
         return ";".join(sides)
 
     final_traits = _traits(g.stage_traits.get("final") or []) or "、".join(g.traits[:4])
-    head = (f"{g.code}「{g.title}」 主 C:{'、'.join(g.carries) or '?'}" + (f";节奏:{'、'.join(g.tempo)}" if g.tempo else "")
+    head = (f"{g.code}「{g.title}」 主 C:{carry_text(g)}" + (f";节奏:{'、'.join(g.tempo)}" if g.tempo else "")
             + (f";适合投资环境:{'、'.join(g.environments)}" if g.environments else "")
             + (f";星徽攻略(要 {'、'.join(g.emblems)})" if g.emblems else "")
             + (";本期已过期" + (f"(失效:{'、'.join(g.expired_items)})" if g.expired_items else "") if g.sub_expired else ""))

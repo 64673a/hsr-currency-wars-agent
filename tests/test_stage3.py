@@ -12,7 +12,7 @@ def test_stage3_prompt_and_tool_consistency():
     sys_text, _ = system_prompt("规则正文", [])
     # 不再向模型暴露 lookup 次数上限
     assert "最多查" not in sys_text and "{lookups}" not in sys_text
-    assert "最多" not in LOOKUP_TOOL.description or "最多 5 篇" in LOOKUP_TOOL.description
+    assert "最多" not in LOOKUP_TOOL.description or "最多 8 篇" in LOOKUP_TOOL.description
     assert "10 次" not in LOOKUP_TOOL.description and "8 次" not in LOOKUP_TOOL.description
 
     # 开场块顺序:本局经历在整局已知事实之前;不再提「界面文字和坐标」;说明 MCP 增量块

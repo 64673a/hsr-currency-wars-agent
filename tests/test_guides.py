@@ -143,6 +143,50 @@ def test_environment_recorded_from_choice(tmp_path, advisor):
 
 
 
+def test_directory_brief_and_cost_search(tmp_path):
+    """攻略目录展示主 C 费用与节奏;brief 含主 C 费用与前期过渡;支持按费用/高费/低费检索且最多返回 8 篇。"""
+    from cwagent.brain.screen_agent import system_prompt
+    from cwagent.knowledge.guides import brief, directory_line
+
+    db = tmp_path / "k.sqlite"
+    con = sqlite3.connect(db)
+    con.execute("CREATE TABLE guides (id TEXT, data TEXT)")
+    rows = [
+        {"id": "low1", "title": "低费老杨", "carries": ["瓦尔特"], "use_count": 500,
+         "final_board": {"front": [{"name": "瓦尔特", "cost": 1}], "back": [{"name": "星期日", "cost": 2}]},
+         "key_traits": [{"name": "连击", "count": 4}], "tempo_labels": ["5级搜牌"],
+         "example_boards": {"early": {"front": [{"name": "瓦尔特"}], "back": [{"name": "三月七"}]}},
+         "stage_traits": {"early": [{"name": "开拓银轨", "count": 2}]}},
+        {"id": "hi1", "title": "高费反击刃", "carries": ["刃"], "use_count": 400,
+         "final_board": {"front": [{"name": "刃", "cost": 4}], "back": [{"name": "风堇", "cost": 4}]},
+         "key_traits": [{"name": "反击", "count": 4}], "tempo_labels": ["速升9级"],
+         "example_boards": {"early": {"front": [{"name": "瓦尔特"}], "back": [{"name": "桂乃芬"}]}},
+         "stage_traits": {"early": [{"name": "持续伤害", "count": 3}, {"name": "仙舟舰队", "count": 2}]}},
+    ]
+    for i in range(8):
+        rows.append({"id": f"pad{i}", "title": f"高费备用{i}", "carries": [f"大C{i}"], "use_count": 100 - i,
+                     "final_board": {"front": [{"name": f"大C{i}", "cost": 5}], "back": []},
+                     "key_traits": [{"name": "连击", "count": 2}], "tempo_labels": ["速升9级"],
+                     "example_boards": {"early": {"front": [{"name": "瓦尔特"}], "back": []}}})
+    for r in rows:
+        con.execute("INSERT INTO guides VALUES (?, ?)", (r["id"], json.dumps(r, ensure_ascii=False)))
+    con.commit()
+    con.close()
+
+    adv = GuideAdvisor(db)
+    hi = adv.find("hi1")
+    assert directory_line(hi) == "- G2 高费反击刃 主 C 刃(4费) 节奏:速升9级"
+    sys_text, _ = system_prompt("", [], adv)
+    assert "主 C 刃(4费) 节奏:速升9级" in sys_text and "主 C 瓦尔特(1费) 节奏:5级搜牌" in sys_text
+
+    summary = brief(hi, ["瓦尔特"])
+    assert "主 C:刃(4费)" in summary and "前期过渡:3持续伤害、2仙舟舰队" in summary and "节奏:速升9级" in summary
+    assert [g.id for g in adv.search("4费")] == ["hi1"]
+    assert [g.id for g in adv.search("低费")] == ["low1"]
+    assert len(adv.search("高费")) == 8 and "hi1" in [g.id for g in adv.search("高费")]
+    assert len(adv.search("瓦尔特")) == 8 and "hi1" in [g.id for g in adv.search("瓦尔特")]
+
+
 def test_report_lists_lookups(tmp_path):
     from cwagent.replay import report
 

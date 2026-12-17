@@ -272,7 +272,7 @@ ACT_TOOL = ToolSpec(
 LOOKUP_TOOL = ToolSpec(
     name="lookup",
     description=("查资料,不操作游戏,结果直接返回。what 选查什么,query 填关键词或编号:"
-                 "guides 按角色、羁绊、投资环境的名字查玩家分享的阵容攻略(多个词用空格分开),返回最多 5 篇摘要和编号;"
+                 "guides 按角色、羁绊、投资环境、节奏或主 C 费用查玩家分享的阵容攻略(多个词用空格分开),返回最多 8 篇摘要和编号;"
                  "guide 按攻略编号看全文(作者思路、前期中期和最终阵容、装备顺序、推荐投资策略);"
                  "memory 按关键词查经验原文(多个词用空格分开);"
                  "equipment 按角色名查他在攻略最终阵容里常配的装备;"
@@ -467,8 +467,9 @@ def system_prompt(rules: str, memories: list[Memory], guides=None, assigned=None
         )
     else:
         general_block = ""
-    guide_list = "\n".join(f"- {g.code} {g.title[:30]} 主 C {'、'.join(g.carries) or '?'}" + (f"({g.note})" if g.note else "")
-                           for g in guides.guides) \
+    from ..knowledge.guides import directory_line
+
+    guide_list = "\n".join(directory_line(g) for g in guides.guides) \
         if guides is not None and guides.guides else "(攻略没有开启)"
     text = ((PROMPTS / "system.md").read_text(encoding="utf-8")
             .replace("{general_memories}", general_block)
