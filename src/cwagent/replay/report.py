@@ -14,6 +14,7 @@ from pathlib import Path
 from ..brain.ledger import node_types
 from ..jsonfile import read_dict
 from ..llm.external import EXTERNAL
+from ..orchestrator.phase_timing import NAMES
 
 RESULT_BUTTONS = ("继续挑战", "前往结算")   # 每场战斗的结算画面;最终首领打完是「前往结算」(画面分类认成 other)
 NAVIGATION = r"点击「(前往结算|下一步|继续挑战|返回|关闭)」"   # 没见过的界面上只是翻页的点击,不算选择
@@ -295,6 +296,7 @@ def render(run: Path) -> str:
                      f"{_cell(r.front)} | {stars} | {_cell(r.gold_out)} | {r.progress} | {_cell(r.deaths)} | {r.result} | "
                      f"{_cell(r.hp_after)} | {r.calls} | {'-' if external else r.tokens} | "
                      f"{'' if r.program is None else round(r.program)} |")
+    lines += _offline_time(steps, external)
     picks = [(r.node, c) for r in rows for c in r.choices]
     if picks:
         lines += ["", "## 选择", ""] + [f"- {n} {c}" for n, c in picks]
@@ -309,6 +311,52 @@ def render(run: Path) -> str:
     if pinned:
         lines += ["", "## 挂攻略", ""] + [f"- {n} {g}" for n, g in pinned]
     return "\n".join(lines) + "\n"
+
+
+def _offline_time(steps: list[dict], external: bool) -> list[str]:
+    """场外用时(整局减战斗)拆成等模型和程序处理,程序处理再按阶段列净用时(设计文档 9.2)。
+    战斗那几步里的识别算在战斗时间里,阶段只汇总不含战斗的步骤;各阶段净用时扣掉了嵌套的子阶段,可以相加。"""
+    timed = [r["timing"] for r in steps if r.get("timing")]
+    if not timed:
+        return []
+    total = sum(float(t.get("total") or 0) for t in timed)
+    battle = sum(float(t.get("battle") or 0) for t in timed)
+    model = sum(float(t.get("model") or 0) for t in timed)
+    program = sum(float(t.get("program") or 0) for t in timed)
+    decisions = sum(1 for r in steps if r.get("decision"))
+    waiting = "等外部 agent 回答" if external else "等模型"
+    out = ["", "## 场外用时", "",
+           f"- 整局 {_mmss(total)},战斗 {_mmss(battle)},场外 {_mmss(total - battle)}",
+           f"- 场外:{waiting} {_mmss(model)}(决策 {decisions} 轮"
+           + (f",平均每轮 {model / decisions:.1f} 秒" if decisions else "") + f"),程序处理 {_mmss(program)}"]
+    phases: dict[str, list[float]] = {}
+    for t in timed:
+        if t.get("battle"):
+            continue
+        for name, v in (t.get("phases") or {}).items():
+            row = phases.setdefault(name, [0, 0.0])
+            row[0] += int(v.get("count") or 0)
+            row[1] += float(v.get("self_s") or 0)
+    if not phases:
+        return out
+    off_battle = sum(float(t.get("program") or 0) for t in timed if not t.get("battle"))
+    known = sum(v[1] for v in phases.values())
+    out += ["", f"程序处理(不含战斗那几步)按阶段的净用时,共 {_mmss(off_battle)}:", "",
+            "| 阶段 | 次数 | 净用时 | 占比 |", "|---|---|---|---|"]
+    ranked = sorted(phases.items(), key=lambda kv: -kv[1][1])
+    for name, (count, seconds) in ranked:
+        share = f"{seconds / off_battle * 100:.0f}%" if off_battle else ""
+        label = NAMES.get(name) or (f"备战操作 {name[4:]}" if name.startswith("act:") else name)
+        out.append(f"| {label} | {count} | {_mmss(seconds)} | {share} |")
+    rest = off_battle - known
+    if rest > 1:
+        out.append(f"| 未归入阶段 | | {_mmss(rest)} | {rest / off_battle * 100:.0f}% |")
+    return out
+
+
+def _mmss(seconds: float) -> str:
+    seconds = max(0, round(seconds))
+    return f"{seconds // 60}:{seconds % 60:02d}"
 
 
 def write(run: Path) -> Path:
