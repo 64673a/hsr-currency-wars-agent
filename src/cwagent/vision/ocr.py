@@ -7,11 +7,13 @@ CPU 约 0.5 秒;同一套检测参数下两者读出的文字逐框一致(2026-1
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 import sys
 import threading
 import time
+from collections import OrderedDict
 from dataclasses import dataclass, replace
 
 from PIL import Image, ImageDraw
@@ -220,36 +222,94 @@ class Aliased:
         return self.aliases.get(text, text)
 
 
+CACHE_SIZE = 128              # 识别结果缓存的条数
+CACHE_LINE_PIXELS = 120_000   # line() 只缓存这么大以内的小图(已裁好的单行数字)
+
+
 class Timed:
-    """记下识别了几次、一共用了多久(每一步的耗时统计用),识别本身原样转给被包的 OCR。"""
+    """记下识别了几次、一共用了多久(每一步的耗时统计用),识别本身原样转给被包的 OCR。
+
+    像素完全一样的图(或同一块区域)再识别时直接用上次的结果:同一帧里几处代码各自读同一块(金币、商店、HUD)
+    很常见,识别对同样的像素结果也一样,所以没有副作用。键是图的尺寸、模式、区域和像素摘要,不留整张画面;
+    只缓存识别出东西的结果,最多 CACHE_SIZE 条。只对内置的 OCR 生效(测试里的假识别器按外部状态返回结果)。"""
 
     def __init__(self, ocr):
         self.ocr = ocr
         self.calls = 0
         self.seconds = 0.0
+        self.hits = 0        # 用了缓存的次数(不算进 calls / seconds)
         self.phases = None   # 主循环的分阶段计时(orchestrator/phase_timing.py),有就把每次识别记成「ocr」阶段
+        inner = ocr.ocr if isinstance(ocr, Aliased) else ocr
+        self._cacheable = isinstance(inner, Ocr)
+        self._cache: OrderedDict[tuple, tuple[TextBox, ...] | str] = OrderedDict()
 
     def _start(self) -> float:
         if self.phases is not None:
             self.phases.begin("ocr")
         return time.perf_counter()
 
-    def _count(self, started: float) -> None:
-        self.calls += 1
-        self.seconds += time.perf_counter() - started
+    def _count(self, started: float, hit: bool = False) -> None:
+        if hit:
+            self.hits += 1
+        else:
+            self.calls += 1
+            self.seconds += time.perf_counter() - started
         if self.phases is not None:
             self.phases.end()
 
+    def _key(self, kind: str, image: Image.Image, extra, region=None) -> tuple | None:
+        if not self._cacheable:
+            return None
+        source = image
+        if region is not None:
+            W, H = image.size
+            x, y, w, h = region
+            source = image.crop((round(x * W), round(y * H), round((x + w) * W), round((y + h) * H)))
+        elif kind == "line" and image.width * image.height > CACHE_LINE_PIXELS:
+            return None
+        digest = hashlib.blake2b(source.tobytes(), digest_size=16).digest()
+        return kind, image.size, image.mode, tuple(region) if region is not None else None, extra, digest
+
+    def _cached(self, key: tuple | None):
+        if key is None or key not in self._cache:
+            return None
+        self._cache.move_to_end(key)
+        return self._cache[key]
+
+    def _save(self, key: tuple | None, value) -> None:
+        if key is None or not value:
+            return
+        self._cache[key] = value
+        self._cache.move_to_end(key)
+        while len(self._cache) > CACHE_SIZE:
+            self._cache.popitem(last=False)
+
     def __call__(self, image: Image.Image, region: tuple[float, float, float, float] | None = None) -> list[TextBox]:
         started = self._start()
+        hit = False
         try:
-            return self.ocr(image, region) if region is not None else self.ocr(image)
+            key = self._key("boxes", image, None, region)
+            cached = self._cached(key)
+            if cached is not None:
+                hit = True
+                return list(cached)
+            boxes = self.ocr(image, region) if region is not None else self.ocr(image)
+            self._save(key, tuple(boxes))
+            return boxes
         finally:
-            self._count(started)
+            self._count(started, hit)
 
     def line(self, image: Image.Image, *, min_score: float = 0.9) -> str:
         started = self._start()
+        hit = False
         try:
-            return self.ocr.line(image, min_score=min_score)
+            key = self._key("line", image, min_score)
+            cached = self._cached(key)
+            if cached is not None:
+                hit = True
+                return cached
+            text = self.ocr.line(image, min_score=min_score)
+            self._save(key, text)
+            return text
         finally:
-            self._count(started)
+            self._count(started, hit)

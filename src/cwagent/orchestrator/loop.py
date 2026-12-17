@@ -559,6 +559,7 @@ class Runner:
         self._step_wall = time.time()
         self._model_at = None
         self._ocr_mark = (self.ocr.calls, self.ocr.seconds)
+        self._ocr_hits = getattr(self.ocr, "hits", 0)
         self._settle_stats = [0, 0.0]
         self._action_times = []
         self.phases.clear()
@@ -613,6 +614,9 @@ class Runner:
         }
         if self._model_at is not None:
             record["timing"]["model_at"] = self._model_at
+        hits = getattr(self.ocr, "hits", 0) - getattr(self, "_ocr_hits", 0)
+        if hits:
+            record["timing"]["ocr_hits"] = hits   # 同样的像素直接用了上次的识别结果(不算进 ocr 的次数和用时)
         phases = self.phases.snapshot()
         if phases:
             record["timing"]["phases"] = phases
