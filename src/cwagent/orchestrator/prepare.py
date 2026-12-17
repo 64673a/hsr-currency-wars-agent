@@ -180,6 +180,7 @@ class PrepareExecutor:
         self.clock = clock or time.monotonic
         self.capture = capture or (lambda: self.device.grab())
         self.phases = None        # Runner 的分阶段计时,有就把每个操作记成「act:<类型>」阶段
+        self.before_deploy: Callable[[], str | None] | None = None   # 点出战前问 Runner:预约了出战前停止就返回说明、不点
         self.shop = False         # 商店是否展开:看得出来时以画面为准,被遮住时沿用上次的判断
         self.frame = None         # 最近一次截图
         self.counts: dict[str, int] | None = None   # 前台、后台的格子数(Runner 识别阵容时更新)
@@ -1021,6 +1022,11 @@ class PrepareExecutor:
                     # 不管这一轮有没有别的操作,出战前都截一张:本局经历里「出战时前台几人」按它认(2026-11-20:
                     # ready 和上场一起发时,写进去的是回合开头的站位)
                     star_up_until = self._wait_buy(star_up_until)
+                    stop = self.before_deploy() if self.before_deploy else None
+                    if stop:
+                        out.results.append(f"{text}:没有出战,{stop}")
+                        out.observe = True
+                        break
                     out.ready_image = self._grab().image
                     self._click(out, *READY_BUTTON)
                     shown, left = self._wait_ready()

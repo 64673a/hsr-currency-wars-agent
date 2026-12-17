@@ -18,6 +18,7 @@ from ..jsonfile import read_dict
 from ..llm.external import BRIDGE, EXTERNAL, AgentBook
 from ..orchestrator import pending as pending_file
 from ..orchestrator import play_lock
+from ..orchestrator.stop_plan import StopPlan
 
 RUN_ID = re.compile(r"^[\w.-]+$")
 NODE = re.compile(r"[1-3]-\d{1,2}(?![\d%])")  # 战斗时节点号和进度会连在一起(如「1-30%」),这种不算
@@ -224,7 +225,7 @@ class PlayController:
         self._hotkey: str | None = None
         self._thread: threading.Thread | None = None
         self._runner = None   # 正在跑的那一局(Runner)
-        self._stop = threading.Event()
+        self._stop = StopPlan()
         self._state: dict[str, Any] = {"run_id": None, "profile": None, "difficulty": None, "round": 0,
                                        "rounds": 0, "result": None, "outcome": None, "final": None, "error": None,
                                        "log": []}
@@ -270,7 +271,11 @@ class PlayController:
         with self._lock:
             state = {**self._state, "log": list(self._state["log"])}
         return {"available": self.device_factory is not None, "running": self.running, "hotkey": self._hotkey,
-                "stopping": self.running and self._stop.is_set(), "agent": BRIDGE.status(), **state}
+                "stopping": self.running and self._stop.is_set(),
+                # 预约的停止时机(prepare / battle / plane,没有为 None)和给人看的一句
+                "stop_mode": self._stop.mode if self.running and not self._stop.is_set() else None,
+                "stop_note": self._stop.describe() if self.running else None,
+                "agent": BRIDGE.status(), **state}
 
     def start(self, *, model: str | None = None, effort: str | None = None, difficulty: str | None = None,
               max_steps: int = 700, rounds: int = 1, guide: str | None = None, record: bool = False,
@@ -310,7 +315,7 @@ class PlayController:
 
             # Ctrl+Alt+F12 被调试截图服务占着,agent 用自己的热键停止
             self._hotkey = win.register_hotkey(["ctrl+alt+f10", "ctrl+alt+f9", "ctrl+shift+f10"], self.stop) or ""
-        self._stop = threading.Event()
+        self._stop = StopPlan()
         stop = self._stop
         if hasattr(device, "stop"):
             device.stop = stop   # 快捷键 / 停止按钮在下一个键鼠操作前就生效
@@ -380,7 +385,12 @@ class PlayController:
         time.sleep(0.2)   # 让状态里先有本局的 run_id
         return self.status()
 
-    def stop(self) -> dict[str, Any]:
-        self._stop.set()
-        BRIDGE.wake()
+    def stop(self, mode: str = "now") -> dict[str, Any]:
+        """now 立即停止;prepare / battle / plane 预约在出战前、本场结算后、本面首领结算后停;cancel 取消预约。
+        时机不认识、对局已经在停止时还要改预约,抛 ValueError。"""
+        if mode != "now" and not self.running:
+            raise ValueError("现在没有对局")
+        self._stop.schedule(mode)
+        if mode == "now":
+            BRIDGE.wake()
         return self.status()

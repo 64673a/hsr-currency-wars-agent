@@ -88,6 +88,24 @@ def _mcp_url() -> str | None:
     return urlunsplit((parts.scheme, parts.netloc, parts.path or "/mcp", "", ""))
 
 
+def _stop_mode(tool_call: Any) -> str:
+    """stop_run 的 mode 参数(立即停止为空串或 now)。Lazy 调用的参数套在 Arguments 里,可能是 JSON 字符串。"""
+    if not isinstance(tool_call, dict):
+        return ""
+    args = tool_call.get("args") if isinstance(tool_call.get("args"), dict) else {}
+    for key in ("Arguments", "arguments", "Args"):
+        inner = args.get(key)
+        if isinstance(inner, str):
+            try:
+                inner = json.loads(inner)
+            except ValueError:
+                inner = None
+        if isinstance(inner, dict):
+            args = inner
+            break
+    return str(args.get("mode") or "").strip().lower()
+
+
 def extract_cwagent_tool(tool_call: Any) -> str | None:
     """判断一次工具调用是否属于 cwagent MCP 服务;命中时返回小写工具名,否则返回 None。"""
     if not isinstance(tool_call, dict):
@@ -196,7 +214,8 @@ def handle_post_tool(payload: dict[str, Any]) -> dict[str, Any]:
     tool = extract_cwagent_tool(payload.get("toolCall"))
     if tool is None:
         return {}
-    if tool == "stop_run" and not payload.get("error"):
+    # 预约停止(出战前、本场结算后、本面首领结算后)或取消预约时对局还在进行,照常续行,不清标记
+    if tool == "stop_run" and not payload.get("error") and _stop_mode(payload.get("toolCall")) in ("", "now"):
         _clear_state(conversation_id)
         return {}
     if tool in READONLY_TOOLS:

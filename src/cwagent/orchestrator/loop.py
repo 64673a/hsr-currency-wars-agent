@@ -131,6 +131,8 @@ ACTION_GAP = 0.7      # 每个操作之后等画面响应
 STABLE_GAP = 0.3      # 判断画面是否稳定:隔这么久再截一张比较
 STABLE_TRIES = 6      # 最多比几次(约 2 秒),还在动就用最后一帧
 STABLE_DIFF = 3.0     # 缩略灰度图整屏逐像素平均差(0~255)低于这个值算稳定
+# 备战界面上用点击类操作点「出战」时不执行(设计文档 7.1):出战只走 ready,出战前的晶矿、上场人数、停止预约检查才不会被绕过
+DEPLOY_BY_READY = "没有点击:出战用 ready(程序出战前会核对晶矿、上场人数和停止预约)"
 RECHECK_WAIT = 1.0    # 模型要求复查时先等这么久(动画放完)再重新截图识别
 OTHER_TURNS = 8       # 备战以外的回合最多问几轮,超过就重新开一个回合(清掉对话;投资策略/光环多次刷新与开拓商店常到 4~5 轮)
 STUCK_WARN = 3        # 同一节点第几次开备战回合时提醒模型前面没推进
@@ -406,6 +408,7 @@ class Runner:
                                        before_ready=self._crystals_before_ready, capture=self.settle,
                                        open_crystals=self._open_crystals_on_request,
                                        on_shop_closed=self._on_shop_closed)
+        self.prepare.before_deploy = self._stop_before_deploy
         self.prepare.phases = self.phases
         self.prepare.roster = self._role_costs
         self.prepare.book = equipment
@@ -560,6 +563,25 @@ class Runner:
         self._action_times = []
         self.phases.clear()
 
+    def _stop_at(self, boundary: str, *, boss: bool = False) -> bool:
+        """预约停止(设计文档 7.1):到了预约的边界就 set 停止信号,返回 True;没预约、普通 Event 返回 False。"""
+        reach = getattr(self._stop, "reach", None)
+        if reach is None or not reach(boundary, boss=boss):
+            return False
+        self.log(self._stop.describe())
+        return True
+
+    def _stop_before_deploy(self) -> str | None:
+        """备战执行器点「出战」之前问一声;预约了出战前停止就不点,返回说明。"""
+        return self._stop.describe() if self._stop_at("prepare") else None
+
+    def _stop_on_new_plane(self, node: str | None) -> bool:
+        reach = getattr(self._stop, "reach_plane", None)
+        if reach is None or not node or not reach(node.split("-")[0]):
+            return False
+        self.log(self._stop.describe())
+        return True
+
     def _shot(self, n: int, image) -> str:
         with self.phases.during("shot"):
             return self.trace.shot(n, image)
@@ -603,12 +625,23 @@ class Runner:
 
     # ---------------------------------------------------------------- 执行
 
+    @staticmethod
+    def _text_at(x: float, y: float, boxes: list[TextBox]) -> str | None:
+        return next((b.text for b in boxes if abs(b.x - x) <= max(b.w / 2, 0.012)
+                     and abs(b.y - y) <= max(b.h / 2, 0.012)), None)
+
+    def _deploy_click(self, label: str | None) -> bool:
+        """备战界面上点击落在「出战」按钮上:不点,让模型用 ready(出战前要核对晶矿、上场人数和停止预约)。"""
+        return self._last_screen == "prepare" and (label or "").strip() == "出战"
+
     def _raw(self, a: Action, boxes: list[TextBox]) -> str:
         """执行一个坐标类操作,返回结果说明。"""
         if a.mark is not None:
             mark = self._vision_marks.get(a.mark)
             if mark is None:
                 return f"{action_text(a)}:当前截图没有这个标号,没有执行"
+            if a.type in ("click", "inspect") and self._deploy_click(mark.label):
+                return f"{action_text(a)}:{DEPLOY_BY_READY}"
             if a.type == "inspect":
                 if a.mode == "click":
                     self.device.click(mark.x, mark.y)
@@ -620,6 +653,8 @@ class Runner:
         if a.type == "inspect":
             # 没有标号的地方(角色、阿哈面板、羁绊图标)按坐标查看(2026-11-19 报告 C1:原来只认标号)
             if a.mode == "click":
+                if self._deploy_click(self._text_at(a.x, a.y, boxes)):
+                    return f"{action_text(a)}:{DEPLOY_BY_READY}"
                 self.device.click(a.x, a.y)
             else:
                 self.device.move(a.x, a.y)
@@ -637,10 +672,14 @@ class Runner:
             if len(matches) <= a.nth:
                 return f"{action_text(a)}:界面上没找到这段文字"
             b = matches[a.nth]
+            if self._deploy_click(b.text):
+                return f"{action_text(a)}:{DEPLOY_BY_READY}"
             self._remember_choice(float(b.x), float(b.y), boxes)
             self.device.click(b.x, b.y)
             self._marks.append({"type": "click", "x": float(b.x), "y": float(b.y)})
         elif a.type == "click":
+            if self._deploy_click(self._text_at(a.x, a.y, boxes)):
+                return f"{action_text(a)}:{DEPLOY_BY_READY}"
             chosen = self._remember_choice(a.x, a.y, boxes)
             self.device.click(a.x, a.y)
             self._marks.append({"type": "click", "x": a.x, "y": a.y})
@@ -1723,6 +1762,9 @@ class Runner:
                 self._flush_battle()
                 if find(boxes, "^前往结算$"):
                     return [Action(type="click_text", text="前往结算", reason="最后一场打完或小队生命耗尽,去整局结算")]
+                if self._stop_at("battle", boss="boss" in self.ledger.node_kinds.get(self._node or "", set())):
+                    record["note"] = self._stop.describe()   # 停在节点结算页,不点继续
+                    return []
                 return [Action(type="click_text", text="继续挑战", reason="节点结算")]
             case "deploy_confirm":
                 # 出战时「可出战角色人数未达上限」(设计文档 7.3)。少不少人出战由模型决定,出战时由执行器按模型的
@@ -2611,6 +2653,9 @@ class Runner:
             record["safety"] = reason
             self.trace.meta(safety_stop=reason)
             return self.finish(record, screen, [Action(type="pause", reason=reason)], boxes, sig)
+        if self._stop_on_new_plane(node):
+            record["note"] = self._stop.describe()   # 没认出首领那场:进了下一个位面就停,不做任何操作
+            return self.finish(record, screen, [], boxes, sig)
 
         actions = self._mentor_transition(screen)
         if actions is None:

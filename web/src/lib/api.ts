@@ -234,11 +234,18 @@ export const CONFIDENCE: Record<Memory['confidence'], string> = { high: '已核�
 
 // ---------------------------------------------------------------- 对局
 
+/** 预约停止的时机,和后端 orchestrator/stop_plan.py 一致 */
+export type StopMode = 'prepare' | 'battle' | 'plane';
+
 export interface PlayStatus {
   available: boolean;
   running: boolean;
   hotkey: string | null;
   stopping: boolean;
+  /** 预约的停止时机,没有预约为 null */
+  stop_mode: StopMode | null;
+  /** 「已预约本场结算后停止」或「按预约在本场结算后停止」 */
+  stop_note: string | null;
   run_id: string | null;
   profile: string | null;
   difficulty: string | null;

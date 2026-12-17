@@ -268,13 +268,28 @@ def test_hook_end_to_end_with_mcp_server(mcp_server, tmp_path):
             state_dir,
         ) == {}
 
-        # 重新调用工具重置计数,调用 stop_run 清除本机标记
+        # 重新调用工具重置计数;预约停止时对局还在进行,照常续行
         _run_hook(
             plugin_dir,
             "post-tool",
             {"conversationId": "conv-b", "toolCall": {"name": "mcp_cwagent_act", "args": {}}},
             state_dir,
         )
+        _run_hook(
+            plugin_dir,
+            "post-tool",
+            {"conversationId": "conv-b", "toolCall": {"name": "mcp_cwagent_stop_run", "args": {"mode": "battle"}}},
+            state_dir,
+        )
+        assert _run_hook(
+            plugin_dir,
+            "stop",
+            {"conversationId": "conv-b", "terminationReason": "NO_TOOL_CALL", "fullyIdle": True},
+            state_dir,
+        )["decision"] == "continue"
+        assert hook_mod._stop_mode({"name": "call_mcp_tool", "args": {
+            "ServerName": "cwagent", "ToolName": "stop_run", "Arguments": '{"mode": "plane"}'}}) == "plane"
+        # 立即停止清除本机标记
         _run_hook(
             plugin_dir,
             "post-tool",

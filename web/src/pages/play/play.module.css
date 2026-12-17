@@ -7,6 +7,10 @@
 
 .controls { display: flex; align-items: center; gap: 16px; flex: none; }
 .round { font-size: var(--text-sm); color: var(--text-secondary); font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* 预约停止:标签只给读屏用,标题行里只露出选择框(占位文字就是「预约停止」) */
+.stopLater { width: 200px; }
+.stopLater label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.stopError { font-size: var(--text-sm); color: var(--danger); white-space: nowrap; }
 
 .skeleton { height: 100%; min-height: 320px; border-radius: var(--radius-surface); }
 

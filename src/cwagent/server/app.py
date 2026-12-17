@@ -10,7 +10,7 @@ import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from fastapi import FastAPI, HTTPException, Query, Request, Response
@@ -70,6 +70,10 @@ class SettingsIn(BaseModel):
     server: ServerSettings | None = None
     knowledge: KnowledgeSettings | None = None
     ocr: OcrSettings | None = None
+
+
+class StopBody(BaseModel):
+    mode: Literal["now", "prepare", "battle", "plane", "cancel"] = "now"
 
 
 class SyncIn(BaseModel):
@@ -317,8 +321,12 @@ def create_app(*, config_store: ConfigStore | None = None, knowledge_path: Path 
                  "title": (info.get(gid) or {}).get("title", "")} for gid, v in pool.local().items()]
 
     @app.post("/api/play/stop")
-    def play_stop() -> dict[str, Any]:
-        return player.stop()
+    def play_stop(body: StopBody | None = None) -> dict[str, Any]:
+        """立即停止;或预约出战前(prepare)、本场结算后(battle)、本面首领结算后(plane)停,cancel 取消预约。"""
+        try:
+            return player.stop(body.mode if body else "now")
+        except ValueError as e:
+            raise HTTPException(409, str(e)) from None
 
     # ------------------------------------------------------------ 外部 agent 用的模型和思考强度(用户填)
 

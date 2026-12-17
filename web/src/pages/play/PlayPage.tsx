@@ -11,7 +11,7 @@ import { Select } from '@/components/arc/select/select';
 import { Skeleton } from '@/components/arc/skeleton/skeleton';
 import {
   api, EFFORTS, effortName, enc, errorText, EXTERNAL_AGENT,
-  type ExternalAgent, type GuideOption, type ModelProfile, type PlayStatus, type RunSummary,
+  type ExternalAgent, type GuideOption, type ModelProfile, type PlayStatus, type RunSummary, type StopMode,
 } from '@/lib/api';
 import page from '@/lib/page.module.css';
 import { useToast } from '@/lib/toast';
@@ -275,25 +275,45 @@ function StartForm({ onChange }: { onChange: () => void }) {
   );
 }
 
-/** 进行中:标题行右边的状态和停止按钮 */
+const STOP_LATER: { value: StopMode; label: string }[] = [
+  { value: 'prepare', label: '出战前停止' },
+  { value: 'battle', label: '本场结算后停止' },
+  { value: 'plane', label: '本面首领结算后停止' },
+];
+
+/** 进行中:标题行右边的状态、预约停止和停止按钮 */
 function RunningControls({ status, onChange }: { status: PlayStatus; onChange: () => void }) {
   const [busy, setBusy] = useState(false);
-  const stop = async () => {
+  const [error, setError] = useState<string | null>(null);
+  const send = async (mode: StopMode | 'now' | 'cancel') => {
     setBusy(true);
+    setError(null);
     try {
-      await api('/api/play/stop', { method: 'POST' });
+      await api('/api/play/stop', { method: 'POST', body: { mode } });
       onChange();
+    } catch (e) {
+      setError(errorText(e));
     } finally {
       setBusy(false);
     }
   };
+  const later = status.stop_mode
+    ? [...STOP_LATER, { value: 'cancel', label: '取消预约' }]
+    : STOP_LATER;
   return (
     <div className={styles.controls}>
       {status.profile === EXTERNAL_AGENT && status.agent.waiting && <span className={styles.round}>等 agent 回答</span>}
       {status.rounds > 1 && <span className={styles.round}>第 {status.round} / {status.rounds} 局</span>}
       {status.hotkey && <span className={styles.round}>{status.hotkey.replace(/\b\w/g, (c) => c.toUpperCase())} 停止</span>}
-      <Button variant="danger" onClick={stop} loading={busy || status.stopping}>
-        {status.stopping ? '正在停止' : '停止对局'}
+      {error && <span className={styles.stopError}>{error}</span>}
+      {!status.stopping && (
+        <div className={styles.stopLater}>
+          <Select label="预约停止" placeholder="预约停止" options={later} value={status.stop_mode ?? ''}
+                  disabled={busy} onValueChange={(v) => send(v as StopMode | 'cancel')} />
+        </div>
+      )}
+      <Button variant="danger" onClick={() => send('now')} loading={busy || status.stopping}>
+        {status.stopping ? (status.stop_note ?? '正在停止') : '停止对局'}
       </Button>
     </div>
   );

@@ -77,7 +77,10 @@ TOOLS = [
     Tool(name="status", description="查看对局状态。", input_schema=_EMPTY),
     Tool(name="snapshot", description="读取完整档案及最近截图,用于接手或上下文压缩后恢复,不执行游戏操作。", input_schema=_EMPTY),
     Tool(name="observe", description="只截图并标号,用于连通性与读图测试;不开始对局、不发送键鼠。", input_schema=_EMPTY),
-    Tool(name="stop_run", description="停止当前对局。", input_schema=_EMPTY),
+    Tool(name="stop_run", description="停止当前对局。默认立即停止;用户要求打完这场或这个位面再停时可以预约。",
+         input_schema={"type": "object", "properties": {
+             "mode": {"type": "string", "enum": ["now", "prepare", "battle", "plane", "cancel"],
+                      "description": "now 立即(默认);prepare 下次出战前;battle 本场结算后;plane 本面首领结算后;cancel 取消预约"}}}),
     Tool(name="hook", description="供外部 agent 插件的 hook 调用,不要直接调用。",
          input_schema={"type": "object", "properties": {
              "event": {"type": "string", "enum": ["tool", "stop"]}, "session": {"type": "string"}},
@@ -351,8 +354,16 @@ class Tools:
     async def stop_run(self, args: dict[str, Any], wait: float) -> str:
         if not self.player.running:
             return "现在没有对局。"
-        self.player.stop()
-        return "已请求停止,当前操作做完后停下。"
+        mode = args.get("mode") or "now"
+        try:
+            status = self.player.stop(mode)
+        except ValueError as e:
+            return f"没有改停止时机:{e}"
+        if mode == "now":
+            return "已请求停止,当前操作做完后停下。"
+        if mode == "cancel":
+            return "已取消停止预约,对局继续。"
+        return f"{status.get('stop_note') or '已预约停止'}。对局继续,照常调用 wait / act,到点后返回「对局结束」。"
 
 
 def create_mcp(player: PlayController, agents: AgentBook | None = None,
