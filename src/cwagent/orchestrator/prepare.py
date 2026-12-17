@@ -70,6 +70,9 @@ UNDERSTAFFED_CONFIRM = (0.618, 0.621)
 POLL = 0.15
 SHOP_TRIES = 12
 BUY_TRIES = 8
+EXP_TRIES = 8          # 买经验后最多看几眼金币有没有扣
+EXP_PRICE = 4          # 买一次经验的常态价格(规则卡),还没扣过钱时按它估
+EXP_MAX_PRESSES = 20   # buy_exp 按 level 买时最多按几次
 MOVE_TRIES = 12
 SELL_TRIES = 8
 EQUIP_TRIES = 12
@@ -179,6 +182,7 @@ class PrepareExecutor:
         self.sleep = sleep or (lambda s: time.sleep(s))
         self.clock = clock or time.monotonic
         self.capture = capture or (lambda: self.device.grab())
+        self.exp_price: int | None = None   # 买一次经验实际扣的金币(按回执学下来;常态 4,投资策略可能改变)
         self.phases = None        # Runner 的分阶段计时,有就把每个操作记成「act:<类型>」阶段
         self.before_deploy: Callable[[], str | None] | None = None   # 点出战前问 Runner:预约了出战前停止就返回说明、不点
         self.shop = False         # 商店是否展开:看得出来时以画面为准,被遮住时沿用上次的判断
@@ -524,6 +528,75 @@ class PrepareExecutor:
         except Exception:  # noqa: BLE001 - 读不出金币就按花掉的算
             return None
 
+    def _below_keep(self, keep: int | None, price: int | None, what: str) -> str | None:
+        """模型给了保底金币(keep_gold)时,这一步做完金币会低于它就返回原因;价格或金币读不出来也不做。"""
+        if keep is None:
+            return None
+        gold = self._gold()
+        if price is None or gold is None:
+            return f"设了保底 {keep} 金,但{what if price is None else '金币'}没读出来"
+        if gold - price < keep:
+            return f"做完剩 {gold - price} 金,低于保底 {keep} 金"
+        return None
+
+    @staticmethod
+    def _refresh_cost(boxes: list[TextBox] | None) -> tuple[int | None, int]:
+        """刷新要花多少金币:(读到的价格,免费为 0、读不出为 None;按它估的价格,读不出按 2)。"""
+        if boxes is not None and find(boxes, "免费刷新", region=REFRESH_REGION) is not None:
+            return 0, 0
+        box = find(boxes or [], r"^\d{1,2}$", region=REFRESH_PRICE_REGION)
+        price = int(box.text) if box is not None else None
+        return price, 2 if price is None else price
+
+    def _buy_exp(self, a: Action, text: str) -> tuple[str, bool]:
+        """买经验:times 次,或连着买到 level 级;给了保底金币(keep_gold)时每次买前看金币够不够。
+        没给 level 和 keep_gold 时照原来按 F 键 times 次。返回(结果说明, 有没有按要求做完)。
+        要核对时每按一次等金币扣了再按下一次(没扣就是买不了:金币不够或已满级),经验价格按扣的钱学下来,
+        常态 4 金(规则卡),投资策略可能改变。"""
+        before = self._level()
+        if a.level is None and a.keep_gold is None:
+            for _ in range(a.times or 1):
+                self.device.key("f")
+                self.sleep(0.3)
+            self.sleep(0.8)   # 升级有动画,紧接着点商店会点不上(2026-11-14 实机)
+            return text + self._after_level_up(before, self._level()), True
+        if a.level is not None and before is not None and before >= a.level:
+            return f"{text}:已经 {before} 级,没有买", True
+        level, bought, spent, why = before, 0, 0, ""
+        for _ in range(a.times or EXP_MAX_PRESSES):
+            gold = self._gold()
+            cost = self.exp_price or EXP_PRICE
+            if a.keep_gold is not None and (gold is None or gold - cost < a.keep_gold):
+                why = ("金币没读出来,设了保底就不买" if gold is None
+                       else f"再买一次(约 {cost} 金)就低于保底 {a.keep_gold} 金")
+                break
+            self.device.key("f")
+
+            def paid(_boxes) -> bool:
+                now = self._gold()
+                return gold is not None and now is not None and now < gold
+
+            _, ok = self._until(paid, tries=EXP_TRIES, read=False)
+            now = self._gold()
+            if not ok or gold is None or now is None:
+                why = "按了以后金币没变,没买上(可能金币不够或已满级)"
+                break
+            bought += 1
+            spent += gold - now
+            self.exp_price = gold - now
+            if a.level is not None:
+                self.sleep(0.3)   # 升级时等级数字跟着变,稍等再读
+                level = self._level() or level
+                if level is not None and level >= a.level:
+                    break
+        self.sleep(0.8)   # 升级有动画,紧接着点商店会点不上(2026-11-14 实机)
+        after = self._level()
+        done = not why and (a.level is None or (after is not None and after >= a.level))
+        if a.level is not None and not why and not done:
+            why = f"买了 {bought} 次还没到 {a.level} 级" if after is not None else "等级没读出来,不知道到没到"
+        head = f"{text}:买了 {bought} 次,花 {spent} 金" + (f",现在 {after} 级" if after is not None else "")
+        return head + (f";{why}" if why else "") + self._after_level_up(before, after), done
+
     def _shop_cards(self, boxes: list[TextBox]) -> list[tuple[int, str | None, int | None]]:
         """商店五张卡(名字、价格):名字认不出时重读,价格漏检时按金币图标补读,和交给模型的商店一样。"""
         cards = read_shop(boxes)
@@ -671,9 +744,7 @@ class PrepareExecutor:
             if refreshes >= limit:
                 reason = f"刷新到了 {limit} 次的上限"
                 break
-            free = find(boxes, "免费刷新", region=REFRESH_REGION) is not None
-            price_box = find(boxes, r"^\d{1,2}$", region=REFRESH_PRICE_REGION)
-            cost = 0 if free else int(price_box.text) if price_box is not None else 2
+            cost = self._refresh_cost(boxes)[1]
             if gold is not None and gold - cost < keep:
                 reason = f"再刷新(要 {cost} 金)就低于保底 {keep} 金"
                 break
@@ -808,6 +879,11 @@ class PrepareExecutor:
                         out.observe = True
                         break
                     _, name, price = read_shop(boxes)[a.slot - 1]
+                    short = self._below_keep(a.keep_gold, price, "这一格的价格")
+                    if short:
+                        out.results.append(f"{text}" + (f"({name})" if name else "") + f":没买,{short}")
+                        failed = True
+                        continue
                     why, boxes = self._buy_slot(out, a.slot, boxes)
                     if why:
                         out.results.append(f"{text}" + (f"({name})" if name else "") + f":{why}")
@@ -969,7 +1045,8 @@ class PrepareExecutor:
                         out.results.append(f"{text}:商店没有打开")
                         out.observe = True
                         break
-                    out.results.append(self._refresh(out, boxes, text))
+                    short = self._below_keep(a.keep_gold, self._refresh_cost(boxes)[0], "刷新价")
+                    out.results.append(f"{text}:没刷新,{short}" if short else self._refresh(out, boxes, text))
                     out.observe = True
                     break
                 elif a.type == "roll":
@@ -984,12 +1061,9 @@ class PrepareExecutor:
                     out.observe = True
                     break
                 elif a.type == "buy_exp":
-                    before = self._level()
-                    for _ in range(a.times or 1):
-                        self.device.key("f")
-                        self.sleep(0.3)
-                    self.sleep(0.8)   # 升级有动画,紧接着点商店会点不上(2026-11-14 实机)
-                    out.results.append(text + self._after_level_up(before, self._level()))
+                    result, ok = self._buy_exp(a, text)
+                    out.results.append(result)
+                    failed = failed or not ok
                     boxes = None      # 升级后界面变了(上场上限、商店价格),后面要用时重新看
                 elif a.type in ("compose", "equip"):
                     done, boxes = self._equipment(a, text, out, occupied, boxes)

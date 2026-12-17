@@ -415,7 +415,7 @@ RapidOCR + onnxruntime。Windows 上用 `onnxruntime-directml` 走显卡,不可�
 
 | 类别 | 操作 |
 |---|---|
-| 商店与经济 | `buy`、`sell`、`refresh`、`roll`(宏)、`buy_exp` |
+| 商店与经济 | `buy`、`sell`、`refresh`、`roll`(宏)、`buy_exp`(按次数 `times`,或买到第几级 `level`);`buy`、`refresh`、`buy_exp` 可带保底金币 `keep_gold`:做完会低于它、或价格和金币读不出来时不做,并说明原因 |
 | 站位 | `move` |
 | 装备与道具 | `compose`、`equip`(可按名字指定装备,编号则按当前装备栏解释;`zone: aha` 把阿哈装备交给阿哈)、`open`、`take`(从武装箱拿指定装备)、`open_crystals` |
 | 回合控制 | `ready`(出战)、`pause`、`wait` |
@@ -423,6 +423,8 @@ RapidOCR + onnxruntime。Windows 上用 `onnxruntime-directml` 走显卡,不可�
 | 观察 | `zoom`、`inspect`(悬停或点开读说明)、`recheck`(让程序重新截图识别并列出变化) |
 
 `roll`:程序反复「买下商店里的目标 → 刷新」,目标是角色名加要凑到的星级或买几张,`until` 决定全部或任意一个达成才停;保底金币、最多刷新次数可设。**刷中停下**:新商店里有差 1 张就升星的同名卡、已挂攻略最终阵容里还没有的角色、或达到指定费用的角色时,停下不买、把商店交给模型。买卡、刷新前都先确认商店开着。程序不在开刷前估算概率(商店概率会被各种修正改变)。
+
+`buy_exp` 带 `level` 或 `keep_gold` 时每按一次都等金币扣了再按下一次(没扣就是买不了),经验价格按实际扣的钱学下来(常态 4 金,还没扣过时按它估);不带时照原来连按 `times` 次。
 
 `refresh` 之后同一轮后面的操作不执行,重新感知后再问模型。模型可以一次性把前面都能核对的操作和 `ready` 一起发:全部成功就直接出战,有失败或有程序核对不了的点击拖拽就先不出战,把实际局面交回。
 

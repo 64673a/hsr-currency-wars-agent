@@ -70,11 +70,12 @@ class Action(BaseModel):
     to_zone: str | None = Field(default=None, pattern="^(front|back|bench)$")
     to_index: int | None = Field(default=None, ge=1, le=9)
     times: int | None = Field(default=None, ge=1, le=20)      # buy_exp:买几次
+    level: int | None = Field(default=None, ge=2, le=10)      # buy_exp:连着买到这一级就停(和 times 二选一)
     item: int | None = Field(default=None, ge=1, le=24)       # compose / equip:装备栏第几件
     onto: int | None = Field(default=None, ge=1, le=24)       # compose:拖到第几件上
     targets: list[RollTarget] | None = None                   # roll:要找的牌
     until: str | None = Field(default=None, pattern="^(all|any)$")   # roll:all 全部达成才停(默认),any 任意一个
-    keep_gold: int | None = Field(default=None, ge=0, le=999)        # roll:保底金币,买卡和刷新都不低于它
+    keep_gold: int | None = Field(default=None, ge=0, le=999)        # roll、buy、refresh、buy_exp:做完后金币不低于它
     max_refresh: int | None = Field(default=None, ge=1, le=ROLL_MAX)  # roll:最多刷新几次
     stop_min_cost: int | None = Field(default=None, ge=0, le=5)      # roll:刷出达到该费用的角色就停,0 不按费用停
     reason: str = ""
@@ -102,6 +103,8 @@ class Action(BaseModel):
         # 原来两个都给时按标号点、坐标被悄悄丢掉:issue #5 里模型想点关闭按钮的坐标,带着一个错的标号,两次点到了付费按钮
         if self.mark is not None and (self.x is not None or self.y is not None) and self.type in ("click", "inspect"):
             raise ValueError(f"{self.type} 的标号 mark 和坐标 x、y 只能二选一:按标号点就不填 x、y,按坐标点就不填 mark")
+        if self.type == "buy_exp" and self.times is not None and self.level is not None:
+            raise ValueError("buy_exp 的 times(买几次)和 level(买到几级)只能二选一")
         if self.zone == "aha" and self.type != "equip":
             raise ValueError("zone 填 aha 只用于 equip(把阿哈装备交给阿哈)")
         if self.region is not None:
@@ -167,6 +170,8 @@ ACT_TOOL = ToolSpec(
                         "mode": {"type": "string", "enum": ["hover", "click"]},
                         "slot": {"type": "integer"}, "zone": _EQUIP_SLOT, "index": {"type": "integer"},
                         "to_zone": _SLOT, "to_index": {"type": "integer"}, "times": {"type": "integer"},
+                        "level": {"type": "integer", "minimum": 2, "maximum": 10,
+                                  "description": "buy_exp 可选:连着买到这一级就停,和 times 二选一"},
                         "item": {"type": "integer"}, "onto": {"type": "integer"},
                         "text": {"type": "string",
                                  "description": "click_text 要点的文字;take 选项名;equip 装备名;compose 要合成的成品名"},
@@ -178,7 +183,8 @@ ACT_TOOL = ToolSpec(
                             "name": {"type": "string"}, "stars": {"type": "integer", "minimum": 1, "maximum": 3},
                             "count": {"type": "integer", "minimum": 1, "maximum": 9}}, "required": ["name"]}},
                         "until": {"type": "string", "enum": ["all", "any"]},
-                        "keep_gold": {"type": "integer", "minimum": 0},
+                        "keep_gold": {"type": "integer", "minimum": 0,
+                                      "description": "roll、buy、refresh、buy_exp 可选:做完后金币不低于它,不够就不做"},
                         "max_refresh": {"type": "integer", "minimum": 1, "maximum": ROLL_MAX},
                         "stop_min_cost": {"type": "integer", "minimum": 0, "maximum": 5,
                                           "description": "roll 可选:刷新后出现达到该费用的角色就停下不买;填 0 不按费用停(不填时 7 级及以下 4 费、8 级 5 费,9 级起不按费用停)"},
@@ -873,16 +879,20 @@ def slot_text(zone: str | None, index: int | None) -> str:
     return f"{ZONE_NAMES.get(zone or '', zone)}{index}号"
 
 
+def _keep(a: Action) -> str:
+    return f"(保底 {a.keep_gold} 金)" if a.keep_gold is not None else ""
+
+
 def action_text(a: Action) -> str:
     match a.type:
         case "buy":
-            return f"买商店第 {a.slot} 格"
+            return f"买商店第 {a.slot} 格" + _keep(a)
         case "sell":
             return f"卖掉{slot_text(a.zone, a.index)}"
         case "move":
             return f"{slot_text(a.zone, a.index)} → {slot_text(a.to_zone, a.to_index)}"
         case "refresh":
-            return "刷新商店"
+            return "刷新商店" + _keep(a)
         case "roll":
             want = "、".join(f"{t.name}" + (f"×{t.count}" if t.count else f" {t.stars}星" if t.stars > 1 else "")
                             for t in a.targets or [])
@@ -897,7 +907,7 @@ def action_text(a: Action) -> str:
             return (f"{head}({mode}{extra}保底 {a.keep_gold or 0} 金,"
                     f"最多刷新 {min(a.max_refresh or ROLL_REFRESHES, ROLL_MAX)} 次)")
         case "buy_exp":
-            return f"买经验 ×{a.times or 1}"
+            return (f"买经验到 {a.level} 级" if a.level else f"买经验 ×{a.times or 1}") + _keep(a)
         case "ready":
             return "出战"
         case "compose":
