@@ -27,3 +27,4 @@ web/dist/
 # 便携包构建产物(scripts/build_portable.py)
 /dist/
 *.tsbuildinfo
+/.codegraph
