@@ -560,6 +560,10 @@ def test_every_step_records_its_timing(tmp_path):
     steps = [json.loads(x) for x in (tmp_path / "run" / "steps.jsonl").read_text(encoding="utf-8").splitlines()]
     timings = [s["timing"] for s in steps]
     assert all({"total", "model", "battle", "program", "ocr", "settle", "actions", "start"} <= set(t) for t in timings)
+    # 分阶段计时:每步都有文字识别和存截图,执行点击类操作的那一步有 execute;净用时不超过整步
+    assert all({"ocr", "shot"} <= set(t["phases"]) for t in timings)
+    assert "execute" in timings[0]["phases"] and timings[0]["phases"]["ocr"]["count"] == timings[0]["ocr"][0]
+    assert all(sum(p["self_s"] for p in t["phases"].values()) <= t["total"] + 0.01 for t in timings)
     assert timings[0]["ocr"][0] >= 1 and timings[0]["actions"][0][0] == "click"
     assert [a[0] for a in timings[1]["actions"]] == ["click_text"]
     # 和录像对齐用:开始时刻带日期、毫秒和时区;问模型、每个操作记距这一步开始的秒数(2026-11-24)

@@ -227,20 +227,28 @@ class Timed:
         self.ocr = ocr
         self.calls = 0
         self.seconds = 0.0
+        self.phases = None   # 主循环的分阶段计时(orchestrator/phase_timing.py),有就把每次识别记成「ocr」阶段
+
+    def _start(self) -> float:
+        if self.phases is not None:
+            self.phases.begin("ocr")
+        return time.perf_counter()
 
     def _count(self, started: float) -> None:
         self.calls += 1
         self.seconds += time.perf_counter() - started
+        if self.phases is not None:
+            self.phases.end()
 
     def __call__(self, image: Image.Image, region: tuple[float, float, float, float] | None = None) -> list[TextBox]:
-        started = time.perf_counter()
+        started = self._start()
         try:
             return self.ocr(image, region) if region is not None else self.ocr(image)
         finally:
             self._count(started)
 
     def line(self, image: Image.Image, *, min_score: float = 0.9) -> str:
-        started = time.perf_counter()
+        started = self._start()
         try:
             return self.ocr.line(image, min_score=min_score)
         finally:

@@ -24,6 +24,7 @@ from pathlib import Path
 from PIL import Image
 
 from ..jsonfile import read_dict, write_atomic
+from .phase_timing import PhaseTiming, measured
 from ..brain.ledger import MAX_LINE, RunLedger, compact_node, next_node, node_briefs, node_types
 from ..knowledge.affixes import AffixBook
 from ..knowledge.equipment import EquipmentBook
@@ -381,6 +382,8 @@ class Runner:
         self.trace = trace
         # 开拓者在商店、补给、角色详情里显示的是玩家自己取的名字,识别出来统一换成「开拓者」
         self.ocr = Timed(Aliased(ocr or Ocr(), {trailblazer: "开拓者"}) if trailblazer.strip() else (ocr or Ocr()))
+        self.phases = PhaseTiming()   # 每一步程序时间按阶段拆开(设计文档 9.1)
+        self.ocr.phases = self.phases
         self.portraits = portraits
         self.on_companion = on_companion
         self.on_memories_injected = on_memories_injected
@@ -403,6 +406,7 @@ class Runner:
                                        before_ready=self._crystals_before_ready, capture=self.settle,
                                        open_crystals=self._open_crystals_on_request,
                                        on_shop_closed=self._on_shop_closed)
+        self.prepare.phases = self.phases
         self.prepare.roster = self._role_costs
         self.prepare.book = equipment
         self.prepare.positions = lambda: self._role_facts().positions
@@ -501,6 +505,7 @@ class Runner:
 
     # ---------------------------------------------------------------- 截图
 
+    @measured("settle")
     def settle(self):
         """等画面稳定再返回(过场动画、界面切换中途不识别),最多比 STABLE_TRIES 次,一直在动(战斗)就用最后一帧。
 
@@ -515,6 +520,7 @@ class Runner:
             self._settle_stats[0] += 1
             self._settle_stats[1] += time.monotonic() - started
 
+    @measured("sleep")
     def _sleep(self, seconds: float) -> None:
         """可被 stop 立刻打断的等待(测试 monkeypatch 了 time.sleep 时仍走 time.sleep)。"""
         if self._stop is not None and time.sleep is _REAL_SLEEP:
@@ -525,8 +531,12 @@ class Runner:
         if self._stop is not None and self._stop.is_set():
             raise UserInterrupt("已停止")
 
+    def _grab(self):
+        with self.phases.during("grab"):
+            return self.device.grab()
+
     def _settle(self):
-        frame = self.device.grab()
+        frame = self._grab()
         self._settled = None
         if not self.settle_frames:
             return frame
@@ -534,7 +544,7 @@ class Runner:
             if self._stop is not None and self._stop.is_set():
                 raise UserInterrupt("已停止")
             time.sleep(STABLE_GAP)
-            nxt = self.device.grab()
+            nxt = self._grab()
             if frame_diff(frame.image, nxt.image) < STABLE_DIFF:
                 self._settled = (frame, nxt)
                 return nxt
@@ -548,6 +558,11 @@ class Runner:
         self._ocr_mark = (self.ocr.calls, self.ocr.seconds)
         self._settle_stats = [0, 0.0]
         self._action_times = []
+        self.phases.clear()
+
+    def _shot(self, n: int, image) -> str:
+        with self.phases.during("shot"):
+            return self.trace.shot(n, image)
 
     def _since_step(self) -> float:
         """距这一步开始的秒数(墙上时钟,和录像对齐用)。"""
@@ -576,6 +591,9 @@ class Runner:
         }
         if self._model_at is not None:
             record["timing"]["model_at"] = self._model_at
+        phases = self.phases.snapshot()
+        if phases:
+            record["timing"]["phases"] = phases
 
     def _earlier(self, image) -> Image.Image | None:
         """settle 返回 image 时,比它早 STABLE_GAP 截的那一帧(核对星级用)。"""
@@ -651,7 +669,7 @@ class Runner:
                 self._privilege_role = None
                 item = self._item_at(self._items, a)
                 if item is None:
-                    item = self._item_at(read_items(self.device.grab().image), a)
+                    item = self._item_at(read_items(self._grab().image), a)
             # seconds:拖到目标后按住几秒再松开(黄金大饭店把角色拖到白厄身上要按住约 5 秒才喂食,维护者 2026-11-18)
             self.device.drag(a.x, a.y, a.x2, a.y2, duration=0.8, hold=min(a.seconds or 0.0, 15.0))
             if hasattr(self.device, "move"):
@@ -823,6 +841,7 @@ class Runner:
             return entity.name
         return None
 
+    @measured("execute")
     def execute(self, actions: list[Action], boxes: list[TextBox]) -> list[str]:
         results = []
         for a in actions:
@@ -850,6 +869,7 @@ class Runner:
             self.log(f"出战前认阵容出错:{type(e).__name__}: {e}")
             return None
 
+    @measured("perceive")
     def perceive(self, image, boxes: list[TextBox], node: str | None) -> tuple[str, dict, list[str]]:
         """备战界面:读数字、阵容和商店。返回(给模型的文字, 记进记录的结构, 认出的角色名)。"""
         hud = read_hud(image, boxes, self.ocr, node=node)
@@ -1081,6 +1101,7 @@ class Runner:
         self._remember_hud(image, boxes)
         self._cache_items(image, shrink=shrink)
 
+    @measured("items")
     def _read_items(self, image, *, shop_open: bool) -> list:
         if not shop_open:
             found = list(read_items(image, self.ocr))
@@ -1091,6 +1112,7 @@ class Runner:
         self._items_cache = list(merged)
         return merged
 
+    @measured("inspect")
     def _identify_unknown(self, n: int, frame, boxes: list[TextBox]) -> tuple | None:
         """头像认不出的角色卡:点开看详情面板里的名字(M7A 的做法),把卡面存成这个角色的头像模板,之后直接认。
         只在商店收起、界面静止时做,每个节点最多 DETAIL_PER_NODE 张。返回最新的(画面, 文字);没做事返回 None。
@@ -1113,7 +1135,7 @@ class Runner:
             where = slot_text(s.zone, s.index + 1)
             self.device.click(s.x, s.y)
             time.sleep(0.8)
-            text = detail_name(self.ocr(self.device.grab().image))
+            text = detail_name(self.ocr(self._grab().image))
             rid = self.portraits.role_of(text) if text else None
             if rid:
                 self.portraits.learn_card(card, rid)
@@ -1123,7 +1145,7 @@ class Runner:
             for _ in range(2):                                  # 关掉详情:点左上角最边上的空白(M7A)
                 self.device.click(*CLOSE_CORNER)
                 time.sleep(0.6)
-                frame = self.device.grab()
+                frame = self._grab()
                 boxes = self.ocr(frame.image)
                 if detail_name(boxes) is None:
                     break
@@ -1233,6 +1255,7 @@ class Runner:
             self.log(f"[{n}] 投资环境刷新过了:{'、'.join(self._env_titles)} → {'、'.join(titles)}")
             self._env_titles = titles
 
+    @measured("inspect")
     def _peek_items(self, n: int, boxes: list[TextBox]) -> tuple | None:
         """备战席里没看过的道具(武装箱等)先点开看选项、不选:模型据此决定现在开还是留着凑配方。
         动过画面(收商店、点开道具)就返回最新的(画面, 文字),没动返回 None。"""
@@ -1263,9 +1286,10 @@ class Runner:
         self.ledger.items.update(result.seen)
         if not touched:
             return None
-        frame = self.device.grab()
+        frame = self._grab()
         return frame, self.ocr(frame.image)
 
+    @measured("inspect")
     def _read_aha(self, n: int, frame, boxes: list[TextBox]) -> tuple | None:
         """激活了欢愉(左上有阿哈面板)时点开阿哈详情卡读装备格(阿哈身上有什么、哪格锁着、下一件阿哈装备和哪格合成),
         关掉后交给模型。阿哈的装备整局固定(维护者 2026-12-12),读一次就够:交给阿哈合成后执行层按确认框更新;
@@ -1293,7 +1317,7 @@ class Runner:
         else:
             self._aha_failed = self._node
             self.log(f"[{n}] 阿哈详情卡没打开")
-        frame = self.device.grab()
+        frame = self._grab()
         return frame, self.ocr(frame.image)
 
     def _joy_tier(self) -> int | None:
@@ -1302,6 +1326,7 @@ class Runner:
             return None
         return situation.reached(self._board, self._role_facts(), aha_view.TRAIT, self.ledger.equipped)
 
+    @measured("inspect")
     def _read_scripts(self, n: int, boxes: list[TextBox]) -> tuple | None:
         """星核猎手第一次出现在左侧羁绊列表时,点开羁绊详情读本局揭示的 3 件剧本装备(详情里只有图标,用装备模板认),
         关掉详情,名单记进整局事实。羁绊备注写着与它们同名的装备都是剧本装备,自己合成的同名装备角标是黄色、
@@ -1321,11 +1346,11 @@ class Runner:
         names: list[str | None] = []
         for _ in range(10):
             time.sleep(0.2)
-            frame = self.device.grab()
+            frame = self._grab()
             seen = self.ocr(frame.image)
             if find(seen, "^星核猎手$", region=SCRIPT_PANEL_TITLE) is not None and has(seen, "剧本装备"):
                 time.sleep(0.3)                          # 图标有淡入
-                names = reader.read_script_panel(self.device.grab().image)
+                names = reader.read_script_panel(self._grab().image)
                 break
         self.device.click(*CLOSE_POINT)
         time.sleep(0.6)
@@ -1339,9 +1364,10 @@ class Runner:
             self.log(f"[{n}] 星核猎手剧本装备:{'、'.join(x or '认不出' for x in names)}")
         else:
             self.log(f"[{n}] 星核猎手详情没打开或图标都没认出")
-        frame = self.device.grab()
+        frame = self._grab()
         return frame, self.ocr(frame.image)
 
+    @measured("inspect")
     def _read_chimeras(self, n: int, boxes: list[TextBox]) -> tuple | None:
         """奇兽花园弹窗:没读过的角色专属奇美拉,逐个点「详情」读效果和连携效果,再关掉面板,交给模型时一起列出。
         原来模型要自己一张张点详情(2026-11-30 那局 1-1 为此问了 4 轮,还点错一次标号)。
@@ -1353,7 +1379,7 @@ class Runner:
             return None
 
         def glance() -> tuple:
-            frame = self.device.grab()
+            frame = self._grab()
             return frame, self.ocr(frame.image)
 
         def wait(done, tries: int = 10) -> tuple:
@@ -1382,7 +1408,7 @@ class Runner:
                 break
         if frame is None:
             return None
-        frame = self.device.grab()
+        frame = self._grab()
         return frame, self.ocr(frame.image)
 
     def _lineup(self) -> str:
@@ -1394,6 +1420,7 @@ class Runner:
 
     # ---------------------------------------------------------------- 固定流程
 
+    @measured("ready_prepare")
     def ready_prepare(self, *, boss: bool = False) -> tuple | None:
         """关键操作(收集节点、开晶矿、看道具)前确认界面状态(维护者建议):是备战界面、商店收起、棋盘中间没有弹窗、
         画面静止。打完一关回到备战界面时游戏会自动打开商店,奇遇伙伴也常在开局等时候弹出动画(如「团队规模提升」),
@@ -1401,7 +1428,7 @@ class Runner:
         deadline = time.monotonic() + READY_SECONDS
         prev, popup = None, []
         while time.monotonic() < deadline:
-            frame = self.device.grab()
+            frame = self._grab()
             boxes = self.ocr(frame.image)
             if classify(boxes) != "prepare":
                 return None
@@ -1504,6 +1531,7 @@ class Runner:
             if name and (trial or name not in self._trial):
                 self._trial[name] = trial or self._trial.get(name, False)
 
+    @measured("knowledge")
     def _refresh_knowledge(self) -> None:
         """对局中读到的伙伴、词条刷进知识库(网页知识库马上能看到);失败不影响对局。"""
         try:
@@ -1513,6 +1541,7 @@ class Runner:
         except Exception as e:  # noqa: BLE001
             self.log(f"刷新知识库里的伙伴、词条出错:{type(e).__name__}: {e}")
 
+    @measured("inspect")
     def _read_companions(self) -> None:
         """点左上角读本局的奇遇伙伴(详情页左下角),记进本局经历。整局一次。"""
         if self._companion_done or self._companion_tries >= 2:
@@ -1543,6 +1572,7 @@ class Runner:
             self._macro_detail["companions"] = found
             self._refresh_knowledge()
 
+    @measured("crystals")
     def _open_crystals(self, image, *, requested: bool = False) -> str | None:
         """开晶矿,返回结果说明;没有晶矿返回 None。自动开启每个节点有失败次数上限,模型主动要求(requested)时不受限。"""
         node = self._node or ""
@@ -1573,7 +1603,7 @@ class Runner:
             return None
         self._ready_checked = node
         try:
-            if not find_orbs(self.device.grab().image):
+            if not find_orbs(self._grab().image):
                 self._crystal_full = None
                 return None
             ready = self.ready_prepare()
@@ -1935,6 +1965,7 @@ class Runner:
                 levels[n] = "full"
         return levels, field_roles
 
+    @measured("hints")
     def _hints(self, screen: str, frame, boxes: list[TextBox], record: dict, opening: bool) -> tuple[str, list[str]]:
         hints, names = "", []
         if screen == "prepare":
@@ -2084,7 +2115,7 @@ class Runner:
             # 原来是在每轮开头就打开、紧接着固定流程又要求收起来,一开一收来回点,画面一直在闪
             # (维护者 2026-11-16 看到的「一直点商店」);现在只有真的要做固定流程时才收一次。
             if not self.prepare.shop_now(boxes):
-                frame = self.device.grab()
+                frame = self._grab()
                 boxes = self.ocr(frame.image)
                 now = self.screen_of(frame.image, boxes)
                 attempted = now == "prepare" and shop_state(boxes) is False
@@ -2226,6 +2257,7 @@ class Runner:
             return self._finish_prepare(record, decision.actions, boxes, sig, screen)
         return self.finish(record, screen, decision.actions, boxes, sig)
 
+    @measured("marks")
     def _set_vision(self, ep: Episode, step: int, screen: str, image: Image.Image, boxes, record) -> None:
         picture, marks = annotate(image, boxes, screen=screen, shop_open=self.prepare.shop_now(boxes),
                                   equipment=(record.get("state") or {}).get("equipment"),
@@ -2384,6 +2416,7 @@ class Runner:
         if result or hp is not None:
             record["outcome"] = {"result": result, "hp": hp}
 
+    @measured("settlement")
     def _read_hp_detail(self, boxes: list[TextBox], record: dict) -> None:
         """输掉的那场在节点结算页点开「小队生命值」右边的「i」,读这一场小队生命的逐项增减(基础伤害、
         未完成进度伤害、长线作战、保险机制……,行数不固定),模型不用再猜扣了多少、保险触发没有(维护者 2026-12-06)。
@@ -2403,6 +2436,7 @@ class Runner:
                                    for r in rows]
             self.log(f"小队生命明细:{'、'.join(r.text() for r in rows)}")
 
+    @measured("settlement")
     def _read_damage(self, boxes: list[TextBox], record: dict) -> None:
         """节点结算页点开「数据统计」面板读每个人的伤害,算成占比写进战斗那一行(维护者 2026-12-06):
         模型原来不知道谁在打伤害,装备给谁、主 C 是谁、「伤害第一的队员」类投资策略都只能猜。输赢都读。"""
@@ -2533,14 +2567,14 @@ class Runner:
             # 刚进投资环境选择时有约 3 秒的特效(维护者告知),等它过去再识别
             self._env_waited = True
             self._sleep(ENV_EFFECT)
-            frame = self.device.grab()
+            frame = self._grab()
             boxes = self.ocr(frame.image)
         if screen in ("environment_choice", "strategy_choice"):
             for _ in range(INVEST_WAITS):       # 三张卡是依次翻出来的,等都出来再交给模型
                 if investment_cards(boxes, screen) >= 3:
                     break
                 self._sleep(0.5)
-                frame = self.device.grab()
+                frame = self._grab()
                 boxes = self.ocr(frame.image)
         if screen == "environment_choice":
             self._track_env_refresh(boxes, n)
@@ -2554,7 +2588,7 @@ class Runner:
             self.prepare.node = node
         self._scan_screen_vitals(boxes, screen)
         record: dict = {"step": n, "ts": time.strftime("%H:%M:%S"), "screen": screen, "node": node,
-                        "shot": self.trace.shot(n, frame.image), "texts": [str(b) for b in boxes]}
+                        "shot": self._shot(n, frame.image), "texts": [str(b) for b in boxes]}
         sig = text_signature(boxes)
         if screen in ("run_intro", "environment_choice", "prepare", "battle"):
             if not self.in_run and not self._difficulty_set:

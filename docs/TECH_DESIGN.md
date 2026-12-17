@@ -270,7 +270,8 @@ src/cwagent/
 ├── llm/                    两种格式的适配器、流式、重试、外部 agent 信箱、OpenCode 适配
 ├── brain/                  决策:ScreenAgent(提示词、act / lookup 工具定义)、本局档案 ledger
 ├── orchestrator/           主循环(Runner)、备战执行与宏、界面规则、局面要点、战斗监视、
-│                           难度与入口导航、安全闸、操作权互斥(play_lock)、对局组装(session)
+│                           难度与入口导航、安全闸、操作权互斥(play_lock)、分阶段计时(phase_timing)、
+│                           对局组装(session)
 ├── replay/                 离线回放、逐节点报表、截图采集
 ├── server/                 后端接口、对局控制、MCP 服务
 ├── stream/                 实时画面、整局录像、游戏声音录制、外部程序下载
@@ -561,7 +562,7 @@ RapidOCR + onnxruntime。Windows 上用 `onnxruntime-directml` 走显卡,不可�
 | 文件 | 内容 |
 |---|---|
 | `meta.json` | 模型档案(不含 key)、思考强度、难度、使用的攻略、开始和结束时间、`result`(settlement / stopped / timeout / pause / …)、`outcome`(通关 / 失败)、`final`(节点、胜负、小队生命、评价)、跑这局的进程号和启动时间;外部 agent 另记 agent 名字和用户填的模型;有录像时记录像信息 |
-| `steps.jsonl` | 每个循环步一条:步号、时间、界面、节点、截图、模型回答(局势、思考、操作、理由)、执行结果、战斗数据(`battle`)、结算数据(`hp_detail`、`damage_text`)、查资料(`lookups`)、`timing`、`perception_issues` 等;规则处理的步骤也记录(没有决策),这样回放是完整的 |
+| `steps.jsonl` | 每个循环步一条:步号、时间、界面、节点、截图、模型回答(局势、思考、操作、理由)、执行结果、战斗数据(`battle`)、结算数据(`hp_detail`、`damage_text`)、查资料(`lookups`)、`timing`(整步、模型、战斗、程序自己的秒数,识别和等画面静止的次数与用时,每个操作的用时,以及 `phases`:程序时间按阶段拆开,见下)、`perception_issues` 等;规则处理的步骤也记录(没有决策),这样回放是完整的 |
 | `system.md` | 主档案接上 `extra_prompt` 后的系统提示词全文 |
 | `requests/` | 每次决策实际发给模型的内容(含最终 system、工具定义、去重图片引用以及每个子请求:lookup、无效重问、网络重试及用量) |
 | `shots/`、`vision/` | 每步截图;每次发给模型的带标号的图 |
@@ -574,6 +575,8 @@ RapidOCR + onnxruntime。Windows 上用 `onnxruntime-directml` 走显卡,不可�
 `meta.json` 先写同目录临时文件再替换(Windows 上网页正在读导致替换失败时稍等重试,一直不行才直接写),进程被强制结束也不留半截文件;读到坏的 `meta.json` 时当作空的,对局列表照常列出。
 
 「进行中」的判断:`meta.json` 没有结束时间且跑这局的进程还在(进程号加启动时间,防进程号被重用)。不看多久没写记录:一场战斗最长约 30 分钟不写。
+
+**分阶段计时**(`orchestrator/phase_timing.py`):主循环和备战执行器把截图、等画面静止、文字识别、存截图、读局面、画标号、组装输入、备战固定流程、开晶矿、点开读说明、读结算明细、主动等待和每种备战操作(`act:<类型>`)记成阶段,`timing.phases` 里每个阶段有次数、净用时 `self_s`(扣掉嵌套的子阶段,可以相加)和含子阶段的 `elapsed_s`(不能相加);只记主循环线程。用来找程序时间花在哪,再决定先优化什么。
 
 和录像对齐:`steps.jsonl` 每步的 `timing.start` 是这一步开始的本地时间(带日期、毫秒、时区),`timing.model_at` 是开始问模型的时刻,每个操作也有开始时刻;`meta.json` 的 `video.started_at` 是录像第 0 帧的时刻,相减就是录像里的位置。
 

@@ -179,6 +179,7 @@ class PrepareExecutor:
         self.sleep = sleep or (lambda s: time.sleep(s))
         self.clock = clock or time.monotonic
         self.capture = capture or (lambda: self.device.grab())
+        self.phases = None        # Runner 的分阶段计时,有就把每个操作记成「act:<类型>」阶段
         self.shop = False         # 商店是否展开:看得出来时以画面为准,被遮住时沿用上次的判断
         self.frame = None         # 最近一次截图
         self.counts: dict[str, int] | None = None   # 前台、后台的格子数(Runner 识别阵容时更新)
@@ -794,6 +795,8 @@ class PrepareExecutor:
                     out.observe = True
                     break
             started = time.monotonic()
+            if self.phases is not None:
+                self.phases.begin("act:" + a.type)
             try:
                 if a.type == "buy":
                     if boxes is given or boxes is None:
@@ -1076,6 +1079,8 @@ class PrepareExecutor:
                 break
             finally:
                 out.timings.append([a.type, round(time.monotonic() - started, 2)])
+                if self.phases is not None:
+                    self.phases.end()
         if watch and garden and popped is None and not out.ready:
             # 最后一步让奇兽花园第一次凑到某档:免费招聘约 2.6 秒后才弹出来,这里不等的话,
             # 主循环紧接着截的图里还没有弹窗,模型拿到的是旧界面。别的上场、下场照旧不等(移动只看像素确认,要快)
