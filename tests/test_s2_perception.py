@@ -85,6 +85,11 @@ def test_detail_name_and_learning(tmp_path: Path):
                    ("出售", 0.922, 0.847))
     assert detail_name(boxes) == "那刻夏"
     assert detail_name(_boxes(("备战阶段", 0.17, 0.07))) is None
+    assert detail_name(boxes, strict=True) == "那刻夏"
+    # 严格模式:标签上方还混着一个名字(仍露着的商店卡名)、或有两个站位标签时不认,宁可不学头像
+    mixed = boxes + _boxes(("银狼LV.999", 0.80, 0.230))
+    assert detail_name(mixed, strict=True) is None and detail_name(mixed) == "银狼LV.999"
+    assert detail_name(boxes + _boxes(("后台", 0.80, 0.33)), strict=True) is None
     p = Portraits(tmp_path, {"1": "那刻夏", "2": "银狼LV.999"})
     assert p.role_of("银狼LV.999") == "2" and p.role_of("露") is None
     rng = np.random.default_rng(0)

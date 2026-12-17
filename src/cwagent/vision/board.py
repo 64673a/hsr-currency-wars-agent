@@ -459,14 +459,20 @@ DETAIL_ROLE = re.compile(r"^(前台|后台|前后台)$")
 DETAIL_SKIP = {"试用", "试用角色", "备战阶段", "角色详情", "装备追踪中"}
 
 
-def detail_name(boxes: list[TextBox]) -> str | None:
+def detail_name(boxes: list[TextBox], *, strict: bool = False) -> str | None:
     """角色详情面板(右侧)里的名字:在「前台 / 后台 / 前后台」标签正上方(2026-11-14 实测:名字约 (0.79, 0.213),
-    标签约 (0.81, 0.250);试用角色的名字上方还有「试用」)。没有详情面板返回 None。"""
-    role = next((b for b in boxes if DETAIL_ROLE.match(b.text) and b.x > 0.74 and 0.15 < b.y < 0.4), None)
-    if role is None:
+    标签约 (0.81, 0.250);试用角色的名字上方还有「试用」)。没有详情面板返回 None。
+    strict:要拿名字去学头像模板时用,右侧只能有一个站位标签、标签上方只能有一个名字,且在商店名字那一行上面、
+    和标签对齐;否则返回 None。仍露着的商店卡名(也是角色名)混进来会把卡面记成别的角色,而且之后一直认错
+    (外部分叉 R5 的实机修正)。"""
+    tags = [b for b in boxes if DETAIL_ROLE.match(b.text) and b.x > 0.74 and 0.15 < b.y < 0.4]
+    if not tags or (strict and len(tags) != 1):
         return None
+    role = tags[0]
     above = [b for b in boxes if b.x > 0.73 and 0.008 < role.y - b.y < 0.06 and b.text not in DETAIL_SKIP
              and re.search(r"[\u4e00-\u9fff]", b.text)]
+    if strict and (len(above) != 1 or not 0.15 < above[0].y < SHOP_NAME_Y[0] or abs(above[0].x - role.x) > 0.14):
+        return None
     return max(above, key=lambda b: b.y).text if above else None
 
 

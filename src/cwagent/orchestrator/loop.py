@@ -1174,7 +1174,7 @@ class Runner:
             where = slot_text(s.zone, s.index + 1)
             self.device.click(s.x, s.y)
             time.sleep(0.8)
-            text = detail_name(self.ocr(self._grab().image))
+            text = detail_name(self.ocr(self._grab().image), strict=True)   # 读错就把卡面记成别的角色,宁可不学
             rid = self.portraits.role_of(text) if text else None
             if rid:
                 self.portraits.learn_card(card, rid)
