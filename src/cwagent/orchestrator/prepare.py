@@ -1195,6 +1195,10 @@ class PrepareExecutor:
             out.marks.append({"type": "click", "x": x, "y": y})
             boxes, _ = self._until(lambda b: read_panel(b) is not None, tries=12)
             panel = read_panel(boxes)
+        if panel is not None and not panel[1]:
+            # 标题先出来、选项还在动画里:再等几眼选项到齐
+            boxes, _ = self._until(lambda b: bool((read_panel(b) or ("", []))[1]), tries=8)
+            panel = read_panel(boxes) or panel
         return panel
 
     def peek(self, out: PrepareResult, x: float, y: float, index: int) -> tuple[str, list[str]] | None:
