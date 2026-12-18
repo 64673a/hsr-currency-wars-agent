@@ -1,7 +1,8 @@
 """文字识别(RapidOCR)。坐标全部归一化到 0~1,与截图分辨率无关。
 
-Windows 上默认用显卡(DirectML,M7A 的默认做法)跑,用哪块显卡在网页设置里选(配置的 ocr 段):整屏一次约 0.18 秒,
-CPU 约 0.5 秒;同一套检测参数下两者读出的文字逐框一致(2026-11-20 Windows 实测)。显卡初始化失败时退回 CPU。
+Windows 上默认用显卡(DirectML,M7A 的默认做法)跑,用哪块显卡在网页设置里选(配置的 ocr 段);同一套检测参数下
+显卡和 CPU 读出的文字逐框一致(2026-11-20 Windows 实测)。显卡初始化失败时退回 CPU。识别模型按填充宽度并批
+(_GroupedRec):实机备战画面整屏一次从约 0.39 秒降到约 0.24 秒(2026-12-18,RTX 5060 Ti)。
 同样的设置在进程里共用一个引擎:加载模型、初始化显卡都要时间,网页的只读截图不必每次重来。
 """
 
@@ -102,6 +103,65 @@ def _on_gpu(ocr) -> bool | None:
         return None
 
 
+class _GroupedRec:
+    """识别模型的包装:把填充宽度相同的文字块并成一批推理,每块的输入张量与 rapidocr 原来的分批完全一样。
+
+    rapidocr 按宽高比排序后每 rec_batch_num(6)块一批,批内补零到这一批最宽的那块(至少 320 宽)。一整屏
+    四十来块就是七八次推理,显卡上每次的固定开销比算的时间还长(2026-12-18 Windows 实测:识别 210ms,
+    并批后约 100ms)。这里先照原样分好「每块会被补到多宽」,再把同宽的块交给原识别器一次认完:同一组里
+    最宽的那块一定在组里,所以原识别器算出的补零宽度不变,结果与原来逐字一致。"""
+
+    def __init__(self, inner):
+        self._inner = inner
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+    def __call__(self, args):
+        import numpy as np
+        from rapidocr.ch_ppocr_rec.typings import TextRecInput
+
+        inner = self._inner
+        size = inner.rec_batch_num
+        imgs = [args.img] if isinstance(args.img, np.ndarray) else list(args.img)
+        if args.return_word_box or len(imgs) <= size:
+            return inner(args)
+        ratios = np.array([im.shape[1] / float(im.shape[0]) for im in imgs])
+        order = np.argsort(ratios)           # 与 rapidocr 同样的排序,分出同样的批
+        _, height, width = inner.rec_image_shape[:3]
+        groups: dict[float, list[int]] = {}
+        for beg in range(0, len(imgs), size):
+            chunk = [int(i) for i in order[beg:beg + size]]
+            groups.setdefault(max(width / height, *(ratios[i] for i in chunk)), []).extend(chunk)
+        txts, scores, words = [""] * len(imgs), [0.0] * len(imgs), [None] * len(imgs)
+        elapse = 0.0
+        out = None
+        for members in groups.values():
+            inner.rec_batch_num = len(members)
+            try:
+                out = inner(TextRecInput(img=[imgs[i] for i in members], return_word_box=False))
+            finally:
+                inner.rec_batch_num = size
+            elapse += out.elapse or 0.0
+            for k, i in enumerate(members):
+                txts[i], scores[i], words[i] = out.txts[k], out.scores[k], out.word_results[k]
+        return replace(out, imgs=imgs, txts=tuple(txts), scores=tuple(scores), word_results=tuple(words),
+                       elapse=elapse)
+
+
+def _group_rec(ocr) -> None:
+    """让引擎的识别模型按填充宽度并批(见 _GroupedRec);rapidocr 内部结构变了就保持原样。"""
+    load = getattr(ocr, "_load_rec_model", None)
+    if load is None:
+        return
+    try:
+        rec = load()
+        if not isinstance(rec, _GroupedRec) and hasattr(rec, "rec_batch_num") and hasattr(rec, "rec_image_shape"):
+            ocr.text_rec = _GroupedRec(rec)
+    except Exception as e:  # noqa: BLE001 - 并不了批只是慢一点
+        logging.getLogger(__name__).warning("文字识别没能按宽度并批,照原样分批:%s", e)
+
+
 def engine(device: str = "gpu", adapter: str | None = None) -> tuple[object, str]:
     """进程里共用的识别引擎和它实际用的设备(「显卡:<名字>」或「CPU」)。
 
@@ -131,6 +191,7 @@ def engine(device: str = "gpu", adapter: str | None = None) -> tuple[object, str
                 except Exception as e:  # noqa: BLE001 - 显卡用不了就用 CPU,不影响对局
                     logging.getLogger(__name__).warning("文字识别用显卡(DirectML)初始化失败,改用 CPU:%s", e)
             _ENGINES[key] = built or (RapidOCR(), "CPU")
+            _group_rec(_ENGINES[key][0])
         return _ENGINES[key]
 
 
