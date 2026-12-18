@@ -1462,10 +1462,13 @@ class PrepareExecutor:
         self.unknown_names = [i.name for i in before if i.guessed and i is not item]
         self._bag(after)
         who = occupied.get(src, "") if occupied is not None else ""
-        out.results.append(f"{text}:{name} 给了 {who or slot_text(a.zone, a.index)}"
+        # 特权版和普通版同一个图标,名字上不带「·特权」:回执和本局档案要带上,不然穿上以后就只记成普通版
+        # (2026-12-18 那局碎星斩舰刀·特权、高周波电锯·特权都这样)
+        worn = item.name + PRIVILEGE if item.name and item.privileged and not item.name.endswith(PRIVILEGE) else item.name
+        out.results.append(f"{text}:{worn or name} 给了 {who or slot_text(a.zone, a.index)}"
                            + (",和身上的简易装备合成了(点了确认)" if merged is not None else ""))
-        if who and item.name:
-            out.equipped.append((who, item.name))
+        if who and worn:
+            out.equipped.append((who, worn))
         if self.bag_seen is not None:
             self.bag_seen = [i.name for i in after]    # 后面的编号由 _shift 跟着顺移,和这一栏对得上
         return item.index, boxes

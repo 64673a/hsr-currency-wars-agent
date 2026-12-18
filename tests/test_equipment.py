@@ -752,3 +752,22 @@ def test_runner_reads_script_list_from_hunter_detail(tmp_path, monkeypatch):
     assert r._read_scripts(2, prep) is None and len(device.clicks) == 2       # 读到了就不再点
     r.equipment_reader.script_names, r._script_tries = set(), 0
     assert r._read_scripts(3, [prep[0]]) is None and len(device.clicks) == 2   # 列表里没有星核猎手:不点
+
+
+def test_equipping_a_privileged_item_keeps_the_suffix(monkeypatch):
+    """2026-12-18 那局:高周波电锯·特权装给大黑塔,回执和本局档案只记成「高周波电锯」。"""
+    from dataclasses import replace
+
+    class PrivilegedBag(Bag):
+        def read(self, image):
+            return [replace(i, privileged=True) for i in super().read(image)]
+
+    bag = PrivilegedBag(["高周波电锯"])
+    dev = Dev(bag)
+    monkeypatch.setattr(prep, "find_compose_confirm", lambda image, *_: None)
+    ex = PrepareExecutor(dev, lambda image: [], raw=lambda a, b: "", sleep=lambda s: None, equipment=bag)
+    from cwagent.vision.board import Slot
+
+    out = ex.run([Action(type="equip", item=1, zone="front", index=1)], [], [Slot("front", 0, 0.3885, 0.372, "大黑塔", 2)])
+    assert out.results == ["装备 1号 → 前台1号:高周波电锯·特权 给了 大黑塔"]
+    assert out.equipped == [("大黑塔", "高周波电锯·特权")]
