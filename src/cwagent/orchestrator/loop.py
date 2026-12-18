@@ -48,8 +48,8 @@ from ..vision.cards import FIXED_UNITS
 from ..vision.supply import describe as describe_supply
 from ..vision.supply import read_supply
 from ..vision.supply import required as supply_required
-from ..vision.shop import (aha_card, format_shop, free_refreshes, read_prices, read_shop, reread_names, shop_state,
-                           trial_slots, two_star)
+from ..vision.shop import (aha_card, check_prices, format_shop, free_refreshes, read_prices, read_shop, reread_names,
+                           shop_state, trial_slots, two_star)
 from ..vision import aha as aha_view
 from ..vision.annotate import annotate, bond_icon, legend, save_image
 from ..llm.base import ImageInput
@@ -989,6 +989,7 @@ class Runner:
                     self.log(f"读商店价格出错:{type(e).__name__}: {e}")
                 cards = [(i, name, price if price is not None else (prices.get(i) if name else None))
                          for i, name, price in cards]
+            cards = check_prices(cards, self._role_costs())
             self._shop_names = [name for _, name, _ in cards if name]
             trial = trial_slots(boxes)
             self._note_roster({name: i in trial for i, name, _ in cards if name and not aha_card(name, gear)})

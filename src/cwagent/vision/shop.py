@@ -115,11 +115,18 @@ def reread_names(image: Image.Image, cards: list[tuple[int, str | None, int | No
     return out
 
 
+COIN_RIGHT = 0.045     # 金币图标右边缘在卡片中心线右边多远(按画面宽度;1920 宽约 86 像素,各格实测一致)
+PRICE_MAX = 15         # 最贵的卡:5 费二星
+
+
 def read_prices(image: Image.Image, ocr: Ocr) -> dict[int, int]:
     """每张卡名字栏右边「金币图标 + 价格」里的价格:{格子: 价格}。
 
     价格是单个数字,整屏识别经常检测不到(2026-11-16 Codex 那局五张卡的价格全没读出来,模型只能看图):
     按 hud.read_gold 的办法先按颜色找到金币图标,只把它右边的白字放大识别。卡片买走了(没有金币图标)就不给。
+    - 5 费卡的名字栏本身是金色,和金币连成一整条(找到的「金币」又宽又贴着左边),这时按金币的固定位置往右读;
+    - 卡片高亮(白边框)时边框的竖线比数字高,识别结果按从上到下排,竖线排在数字前面,3 读成「13」
+      (历史对局里读出的两位数价格全是这样);贯穿整个名字栏高度的、贴着左边的白块都不是数字,先去掉。
     """
     from .hud import _ocr_mask
 
@@ -136,15 +143,42 @@ def read_prices(image: Image.Image, ocr: Ocr) -> dict[int, int]:
         k = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
         if stats[k, cv2.CC_STAT_AREA] < 60 * (H / 540) ** 2:
             continue
-        d = hsv[:, stats[k, cv2.CC_STAT_LEFT] + stats[k, cv2.CC_STAT_WIDTH] + 1:]
-        white = ((d[..., 2] >= 200) & (d[..., 1] <= 60)).astype(np.uint8) * 255
+        left, width, height = stats[k, cv2.CC_STAT_LEFT], stats[k, cv2.CC_STAT_WIDTH], stats[k, cv2.CC_STAT_HEIGHT]
+        right = left + width + 1
+        if width > 2 * height:                     # 金色名字栏连着金币
+            right = round(COIN_RIGHT * W) + 1
+        d = hsv[:, right:]
+        white = ((d[..., 2] >= 200) & (d[..., 1] <= 60)).astype(np.uint8)
+        m, labels, parts, _ = cv2.connectedComponentsWithStats(white)
+        for j in range(1, m):
+            if parts[j, cv2.CC_STAT_HEIGHT] >= 0.8 * white.shape[0] or parts[j, cv2.CC_STAT_LEFT] == 0:
+                white[labels == j] = 0
+        white *= 255
         text = _ocr_mask(ocr, white)
         if not text:
             text = _ocr_mask(ocr, white, detect=False)
         text = re.sub(r"\D", "", text.replace("O", "0").replace("o", "0"))
-        if re.fullmatch(r"\d{1,2}", text) and 0 < int(text) <= 30:
+        if re.fullmatch(r"\d{1,2}", text) and 0 < int(text) <= PRICE_MAX:
             out[i] = int(text)
     return out
+
+
+def check_prices(cards: list[tuple[int, str | None, int | None]],
+                 costs: dict[str, set[int]]) -> list[tuple[int, str | None, int | None]]:
+    """商店五张卡的价格逐张按角色费用纠正(见 checked_price);不是角色的卡(阿哈装备等)照读到的。"""
+    norm = {re.sub(r"[·•・]", "·", k): v for k, v in costs.items()}
+    return [(i, name, checked_price(price, norm.get(re.sub(r"[·•・]", "·", name)) if name else None))
+            for i, name, price in cards]
+
+
+def checked_price(price: int | None, costs: set[int] | None) -> int | None:
+    """按角色费用纠正读到的价格:正常只能是费用(一星)或费用的 3 倍(二星)。读成两位数、末位是费用、
+    又不是二星价的(高亮边框读出的「13」),按一星算;别的照读到的(价格可能被投资策略之类改过)。不知道费用就照读到的。"""
+    if price is None or not costs or price < 10:
+        return price
+    if any(price in (c, 3 * c) for c in costs):
+        return price
+    return price % 10 if price % 10 in costs else price
 
 
 TRIAL_Y = (0.10, 0.15)   # 卡面右上角「试用」标签的高度(商店展开时;2026-11-16 实机在卡片中心右边约 0.048)

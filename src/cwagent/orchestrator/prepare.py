@@ -35,7 +35,8 @@ from ..vision.equipment import (
 from ..vision.hud import read_gold, read_level
 from ..vision.motion import frame_diff
 from ..vision.ocr import Ocr, TextBox, find
-from ..vision.shop import aha_card, format_shop, read_prices, read_shop, reread_names, shop_state, two_star
+from ..vision.shop import (aha_card, check_prices, format_shop, read_prices, read_shop, reread_names, shop_state,
+                           two_star)
 from .screens import SCREEN_NAMES, classify
 
 SHOP_BUTTON = (0.845, 0.909)      # 右下「商店」/「收起」(同一个位置,1920x1080 实测)
@@ -597,16 +598,17 @@ class PrepareExecutor:
         head = f"{text}:买了 {bought} 次,花 {spent} 金" + (f",现在 {after} 级" if after is not None else "")
         return head + (f";{why}" if why else "") + self._after_level_up(before, after), done
 
-    def _shop_cards(self, boxes: list[TextBox]) -> list[tuple[int, str | None, int | None]]:
-        """商店五张卡(名字、价格):名字认不出时重读,价格漏检时按金币图标补读,和交给模型的商店一样。"""
+    def _shop_cards(self, boxes: list[TextBox], *, names: bool = True) -> list[tuple[int, str | None, int | None]]:
+        """商店五张卡(名字、价格):名字认不出时重读(names=False 时不重读),价格漏检时按金币图标补读、按费用纠正,
+        和交给模型的商店一样。"""
         cards = read_shop(boxes)
-        known = ({_dots(n) for n in self.roster()} | {"开拓者"} | self._gear()) if self.roster else set()
+        known = ({_dots(n) for n in self.roster()} | {"开拓者"} | self._gear()) if self.roster and names else set()
         if self.frame is not None and known and any(n and _dots(n) not in known and not aha_card(n) for _, n, _ in cards):
             cards = reread_names(self.frame.image, cards, self.ocr, known)
         if self.frame is not None and any(n and p is None for _, n, p in cards):
             prices = read_prices(self.frame.image, self.ocr)
             cards = [(i, n, p if p is not None else (prices.get(i) if n else None)) for i, n, p in cards]
-        return cards
+        return check_prices(cards, self.roster()) if self.roster else cards
 
     def _wait_buy(self, until: float) -> float:
         """如果刚买卡 / 升星的动画还没放完,补睡剩下的时间,返回归零后的截止时间。"""
@@ -878,7 +880,9 @@ class PrepareExecutor:
                         out.results.append(f"{text}:商店没有打开")
                         out.observe = True
                         break
-                    _, name, price = read_shop(boxes)[a.slot - 1]
+                    # 和交给模型的商店读法一样(整屏识别漏读价格时按金币图标补读、按费用核对);原来只用整屏识别,
+                    # 模型看到「灵砂 1 金」,设了保底去买却报「价格没读出来」(2026-12-18 那局 1-2)
+                    _, name, price = self._shop_cards(boxes, names=False)[a.slot - 1]
                     short = self._below_keep(a.keep_gold, price, "这一格的价格")
                     if short:
                         out.results.append(f"{text}" + (f"({name})" if name else "") + f":没买,{short}")

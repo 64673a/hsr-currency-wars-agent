@@ -168,3 +168,58 @@ def test_await_camera_waits_until_the_board_settles():
     assert len(frames) == 2 and any(b.text == "后台区域" and b.y == 0.574 for b in boxes)
     settled = [TextBox("收起", 0.845, 0.908, 0.03, 0.02, 0.9), TextBox("后台区域", 0.505, 0.573, 0.04, 0.02, 0.9)]
     assert Runner._await_camera(fake, 1, None, settled) is None
+
+
+def test_read_prices_on_gold_name_bar():
+    """3-1 商店(对局记录缩到 960 宽):1 号克拉拉是 5 费卡,名字栏本身是金色,和金币连成一整条,原来读不出价格。"""
+    from pathlib import Path
+
+    from cwagent.vision.ocr import Ocr
+    from cwagent.vision.shop import read_prices
+
+    image = Image.open(Path(__file__).parent / "fixtures" / "shop" / "prices-3-1-gold.jpg")
+    assert read_prices(image, Ocr()) == {1: 5, 2: 3, 3: 2, 4: 3, 5: 1}   # 克拉拉、飞霄、白露、大丽花、长夜月
+
+
+def test_read_prices_ignores_highlighted_card_frame():
+    """卡片高亮(白边框)时边框竖线排在数字前面,历史对局里 3 读成「13」、4 读成「14」。"""
+    from pathlib import Path
+
+    from PIL import ImageDraw
+
+    from cwagent.vision.ocr import Ocr
+    from cwagent.vision.shop import SHOP_X, read_prices
+
+    image = Image.open(Path(__file__).parent / "fixtures" / "shop" / "prices-3-1-gold.jpg").resize((1920, 1080))
+    draw = ImageDraw.Draw(image)
+    for i in (2, 3, 4):
+        x = int((SHOP_X[i - 1] + 0.068) * 1920)
+        draw.rectangle((x, 60, x + 3, 340), fill=(235, 235, 240))
+    assert read_prices(image, Ocr()) == {1: 5, 2: 3, 3: 2, 4: 3, 5: 1}
+
+
+def test_checked_price_by_cost():
+    from cwagent.vision.shop import check_prices, checked_price
+
+    assert checked_price(13, {3}) == 3 and checked_price(11, {1}) == 1 and checked_price(14, {4}) == 4
+    assert checked_price(12, {4}) == 12 and checked_price(9, {3}) == 9      # 二星
+    assert checked_price(7, {2}) == 7 and checked_price(5, None) == 5 and checked_price(16, {4}) == 16
+    cards = [(1, "千冶·刃", 14), (2, "瓦尔特", 1), (3, None, None), (4, "高周波电锯", 3)]
+    assert check_prices(cards, {"千冶•刃": {4}, "瓦尔特": {1}}) == [(1, "千冶·刃", 4), (2, "瓦尔特", 1), (3, None, None),
+                                                                (4, "高周波电锯", 3)]
+
+
+def test_buy_with_keep_gold_reads_price_like_the_prompt(monkeypatch):
+    """1-2:整屏识别没读出灵砂的价格,模型看到的商店是按金币图标补读的「1 金」,设了保底去买却被拒。"""
+    from cwagent.brain.screen_agent import Action
+    from cwagent.orchestrator import prepare
+    from tests.test_roll import Shop, executor
+
+    class NoPriceText(Shop):
+        def boxes(self, image=None):
+            return [b for b in super().boxes(image) if not b.text.isdigit() or b.x > 0.84]
+
+    shop = NoPriceText([[("火花", 1), ("景元", 1), None, None, None]], gold=11)
+    monkeypatch.setattr(prepare, "read_prices", lambda image, ocr: {1: 1, 2: 1})
+    out = executor(shop).run([Action(type="buy", slot=2, keep_gold=10)], shop.boxes(), [])
+    assert out.results == ["买商店第 2 格(保底 10 金)(景元)"] and shop.gold == 10
