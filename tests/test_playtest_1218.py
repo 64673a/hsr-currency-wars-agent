@@ -127,3 +127,44 @@ def test_final_node_needs_the_boss_and_nothing_after_it():
     led2 = RunLedger()
     led2.node_kinds.update(node_types([f"3-{k} {NODE_DESC[k]}" for k in range(1, 7)]))   # 首领节点没收集到
     assert not led2.final_node("3-6")
+
+
+def test_camera_matches_shop_state():
+    """进场时商店已经弹开、镜头还在拉远:后台区域标题在 0.546~0.559(D10、D45、D69),不是展开时的 0.574。"""
+    from cwagent.vision.board import camera_matches
+
+    def rows(front, back):
+        out = [TextBox("收起", 0.845, 0.908, 0.03, 0.02, 0.9)]
+        if front:
+            out.append(TextBox("前台区域", 0.505, front, 0.04, 0.02, 0.9))
+        if back:
+            out.append(TextBox("后台区域", 0.505, back, 0.04, 0.02, 0.9))
+        return out
+
+    assert camera_matches(rows(0.385, 0.574), True) is True
+    assert camera_matches(rows(0.292, 0.533), False) is True
+    assert camera_matches(rows(None, 0.546), True) is False
+    assert camera_matches(rows(0.385, 0.559), True) is False
+    assert camera_matches(rows(None, None), True) is None
+
+
+def test_await_camera_waits_until_the_board_settles():
+    from types import SimpleNamespace
+
+    from cwagent.orchestrator.loop import Runner
+    from cwagent.vision.board import shop_is_open
+
+    seq = iter([0.549, 0.566, 0.574])
+    frames = []
+
+    def ocr(image):
+        return [TextBox("收起", 0.845, 0.908, 0.03, 0.02, 0.9), TextBox("后台区域", 0.505, next(seq), 0.04, 0.02, 0.9)]
+
+    fake = SimpleNamespace(prepare=SimpleNamespace(shop_now=shop_is_open), _sleep=lambda s: None,
+                           _grab=lambda: frames.append(1) or SimpleNamespace(image=None), ocr=ocr,
+                           screen_of=lambda image, boxes: "prepare", log=lambda m: None)
+    first = ocr(None)
+    frame, boxes = Runner._await_camera(fake, 1, None, first)
+    assert len(frames) == 2 and any(b.text == "后台区域" and b.y == 0.574 for b in boxes)
+    settled = [TextBox("收起", 0.845, 0.908, 0.03, 0.02, 0.9), TextBox("后台区域", 0.505, 0.573, 0.04, 0.02, 0.9)]
+    assert Runner._await_camera(fake, 1, None, settled) is None

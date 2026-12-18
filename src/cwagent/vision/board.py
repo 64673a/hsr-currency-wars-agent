@@ -190,6 +190,22 @@ def slot_changed(before: Image.Image, after: Image.Image, slot: tuple[str, int],
     return float(cv2.absdiff(a, b).mean()) > SWAP_DIFF
 
 
+# 前台、后台区域标题的高度:商店收起和展开时镜头远近不同,格子坐标也按这两套算(FRONT_Y、FRONT_Y_SHOP 等)。
+# 历史对局 4000 多张备战画面里这两个高度的差都不超过 0.003;对不上的 7 张全是刚进备战、商店已经自动弹开
+# 而镜头还在拉远的时候,这时按「收起」二字选展开的坐标,整排格子都错位(2026-12-18 那局 1-4、2-6、3-4 进场)
+ROW_TITLE_Y = {False: {"前台区域": 0.292, "后台区域": 0.533}, True: {"前台区域": 0.385, "后台区域": 0.574}}
+ROW_TITLE_SLACK = 0.006
+
+
+def camera_matches(boxes: list[TextBox], shop_open: bool) -> bool | None:
+    """镜头远近和商店开合对得上:读到的区域标题都在该在的高度返回 True,有一个不在返回 False,没读到标题返回 None。"""
+    want = ROW_TITLE_Y[shop_open]
+    titles = [(b.text, b.y) for b in boxes if b.text in want and 0.45 < b.x < 0.56]
+    if not titles:
+        return None
+    return all(abs(y - want[t]) <= ROW_TITLE_SLACK for t, y in titles)
+
+
 def shop_is_open(boxes: list[TextBox]) -> bool:
     """商店展开时右下角的按钮是「收起」。"""
     return any(b.text == "收起" and b.x > 0.8 and b.y > 0.85 for b in boxes)

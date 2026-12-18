@@ -34,7 +34,8 @@ from .. import paths
 from ..device import UserInterrupt
 from ..llm import LLMStopped
 from ..vision.battle import has_marker, read_action_value
-from ..vision.board import Portraits, Slot, back_hint, confirm_stars, detail_name, format_board, recheck_diff
+from ..vision.board import (Portraits, Slot, back_hint, camera_matches, confirm_stars, detail_name, format_board,
+                             recheck_diff)
 from ..vision.board import slots as board_slots
 from ..vision.buttons import lit
 from ..vision.hud import read_crop, read_gold, read_hud
@@ -139,6 +140,7 @@ STUCK_WARN = 3        # 同一节点第几次开备战回合时提醒模型前�
 STUCK_PAUSE = 5       # 同一节点开到第几次备战回合就暂停,请人处理
 DIFFICULTY_LLM_STEPS = 8   # 难度交给模型后最多调几步
 ENV_GUIDES = 2             # 投资环境界面每个环境列几篇攻略
+CAMERA_WAIT = 3.0          # 进备战后最多等几秒镜头和商店开合对上
 READY_SECONDS = 8          # 关键操作前等界面静下来最多等几秒
 ENV_EFFECT = 3.0           # 刚进投资环境选择时的特效时长(秒)
 INVEST_WAITS = 8           # 投资界面最多等几次(每次 0.5 秒)三张卡都翻出来
@@ -913,6 +915,25 @@ class Runner:
             return None
 
     @measured("perceive")
+    def _await_camera(self, n: int, frame, boxes: list[TextBox]) -> tuple | None:
+        """认阵容前确认镜头已经到位:刚进备战时商店自动弹开,镜头要过一会儿才拉远,这时格子还在收起时的位置,
+        按展开的坐标认会整排错位(把佩佩认成开拓者,星级也读错)。区域标题不在该在的高度就等一等再截。
+        没等(本来就对得上或没读到标题)返回 None;等过了返回新的(画面, 文字),等满还没到位也用最后一眼。"""
+        if camera_matches(boxes, self.prepare.shop_now(boxes)) is not False:
+            return None
+        deadline = time.monotonic() + CAMERA_WAIT
+        while True:
+            self._sleep(0.3)
+            frame = self._grab()
+            boxes = self.ocr(frame.image)
+            if self.screen_of(frame.image, boxes) != "prepare":
+                return frame, boxes
+            if camera_matches(boxes, self.prepare.shop_now(boxes)) is not False:
+                return frame, boxes
+            if time.monotonic() >= deadline:
+                self.log(f"[{n}] 镜头一直没和商店开合对上,按最后一眼识别")
+                return frame, boxes
+
     def perceive(self, image, boxes: list[TextBox], node: str | None) -> tuple[str, dict, list[str]]:
         """备战界面:读数字、阵容和商店。返回(给模型的文字, 记进记录的结构, 认出的角色名)。"""
         hud = read_hud(image, boxes, self.ocr, node=node)
@@ -2215,6 +2236,12 @@ class Runner:
                     self._last_sig = sig
                     self.trace.write(record)
                     return self.screen_of(frame.image, boxes)
+        if screen == "prepare":
+            fresh = self._await_camera(n, frame, boxes)
+            if fresh is not None:
+                frame, boxes = fresh
+                record["shot"] = self.trace.shot(n, frame.image)
+                record["texts"] = [str(b) for b in boxes]
         hints, names = self._hints(screen, frame, boxes, record, opening)
         if opening and self._handoff:
             hints = (self._handoff + "\n\n" + hints).strip() if hints else self._handoff
