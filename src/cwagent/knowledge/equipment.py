@@ -13,17 +13,35 @@ import sqlite3
 from collections import Counter, defaultdict
 from pathlib import Path
 
+import yaml
+
+from .. import paths
 from ..vision.equipment import EquipmentReader, Item, family
 from .pool import GuidePool, pool_cards
 
 
+def load_extra(path: Path | None = None) -> list[dict]:
+    """装备补充(knowledge/equipment.yaml):官方接口里没有、对局里会出现的装备(如金垃圾袋)。"""
+    target = path or paths.extra_equipment_file()
+    if not target.exists():
+        return []
+    data = yaml.safe_load(target.read_text(encoding="utf-8")) or []
+    return [e for e in data if isinstance(e, dict) and e.get("id") and e.get("name")]
+
+
 class EquipmentBook:
-    def __init__(self, db_path: Path, pool: GuidePool | None = None):
+    def __init__(self, db_path: Path, pool: GuidePool | None = None, extra: list[dict] | None = None):
         con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
         try:
             rows = con.execute("SELECT id, name, summary FROM equipment").fetchall()
             self.names = {i: n for i, n, _ in rows}
             self.categories = {i: json.loads(s).get("category", "") for i, _, s in rows}
+            # 装备补充:知识库还没重建(或别人的知识库)时也要认得出;官方有了同名的就不用补充的
+            have = set(self.names.values())
+            for e in load_extra() if extra is None else extra:
+                if e["name"] not in have:
+                    self.names[str(e["id"])] = e["name"]
+                    self.categories[str(e["id"])] = e.get("category", "")
             self.recipes: dict[tuple[str, str], str] = {}
             for product, a, b, _ in con.execute("SELECT product_id, a_id, b_id, craft_id FROM recipes"):
                 if a in self.names and b in self.names and product in self.names:

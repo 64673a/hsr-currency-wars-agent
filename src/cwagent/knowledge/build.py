@@ -97,9 +97,10 @@ def build(config: dict[str, Any], lineups: list[dict[str, Any]],
           companions: list[dict[str, Any]] | None = None,
           affixes: list[dict[str, Any]] | None = None,
           trait_notes: dict[str, dict[str, Any]] | None = None,
-          role_skills: dict[str, dict[str, Any]] | None = None) -> Knowledge:
+          role_skills: dict[str, dict[str, Any]] | None = None,
+          extra_equipment: list[dict[str, Any]] | None = None) -> Knowledge:
     """trait_notes 是羁绊补充(knowledge/traits.yaml);role_skills 是角色技能数值表(id -> skill_numbers,
-    来自 CI 抽取的 data/role_skills.json)。"""
+    来自 CI 抽取的 data/role_skills.json);extra_equipment 是装备补充(knowledge/equipment.yaml,官方没有的装备)。"""
     props = {p["property_type"]: p["name"] for p in config.get("role_property_list", []) if p.get("name")}
 
     def c(text: str | None) -> str:
@@ -264,6 +265,16 @@ def build(config: dict[str, Any], lineups: list[dict[str, Any]],
                                search=" ".join([e["name"], category, data["desc"]])))
         if e.get("icon"):
             icons["equipment"][eid] = e["icon"]
+    official = {e.name for e in equipment}
+    for e in extra_equipment or []:
+        if e["name"] in official:      # 官方有了就以官方为准
+            continue
+        category = e.get("category") or "其他"
+        data = {"id": str(e["id"]), "name": e["name"], "category": category, "desc": e.get("desc") or "",
+                "ability_name": "", "priority": 0, "properties": list(e.get("properties") or []),
+                "recipes": [], "used_in": [], "listed": False, "intrinsic_role": "", "icon": ""}
+        equipment.append(Entry(data["id"], e["name"], data, summary={"category": category, "recipes": []},
+                               sort=len(equipment), search=" ".join([e["name"], category, data["desc"]])))
 
     # ---------------------------------------------------------------- 投资策略 / 环境 / 主角光环
     augments = []

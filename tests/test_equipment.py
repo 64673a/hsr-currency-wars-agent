@@ -771,3 +771,30 @@ def test_equipping_a_privileged_item_keeps_the_suffix(monkeypatch):
     out = ex.run([Action(type="equip", item=1, zone="front", index=1)], [], [Slot("front", 0, 0.3885, 0.372, "大黑塔", 2)])
     assert out.results == ["装备 1号 → 前台1号:高周波电锯·特权 给了 大黑塔"]
     assert out.equipped == [("大黑塔", "高周波电锯·特权")]
+
+
+def test_gold_trash_bag_from_extra_templates(db):
+    """2026-12-18 那局 2-7 首领掉的金垃圾袋:官方装备数据里没有,原来报「认不出」,不能按名字 equip。
+    装备补充(knowledge/equipment.yaml)加上名字,模板是实机截图裁的格子;右下角的蓝底白 V 不算特权。"""
+    from cwagent.knowledge.equipment import EquipmentBook, load_extra
+
+    extra = {e["name"]: e for e in load_extra()}
+    assert extra["金垃圾袋"]["category"] == "其他"
+    book = EquipmentBook(db)
+    assert "金垃圾袋" in book.by_name and book.category("金垃圾袋") == "其他"
+    assert "金垃圾袋" not in EquipmentBook(db, extra=[]).by_name
+    r = EquipmentReader(REAL / "templates", {**REAL_NAMES, "x-gold-trash-bag": "金垃圾袋"},
+                        {**REAL_CATEGORIES, "x-gold-trash-bag": "其他"})
+    items = r.read(real_bar("bar-gold-trash-bag.png"))
+    assert len(items) == 5 and items[0].name == "光能电池"
+    assert (items[3].name, items[3].privileged) == ("金垃圾袋", False)
+
+
+def test_extra_equipment_goes_into_the_knowledge_base():
+    from cwagent.knowledge.build import build
+    from tests.fixtures.official_sample import config
+
+    k = build(config(), [], extra_equipment=[{"id": "x-gold-trash-bag", "name": "金垃圾袋", "category": "其他",
+                                             "properties": [{"name": "前台强度", "value": "30%"}]}])
+    entry = next(e for e in k.entries["equipment"] if e.name == "金垃圾袋")
+    assert entry.id == "x-gold-trash-bag" and entry.data["properties"] == [{"name": "前台强度", "value": "30%"}]

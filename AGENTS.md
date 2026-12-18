@@ -17,7 +17,7 @@
 |---|---|
 | `docs/` | `TECH_DESIGN.md` 设计文档;`RULES_EVIDENCE.md` 规则卡和羁绊补充的出处、冲突项、待核实条目(不发给模型);`ROLE_SKILLS_SOURCE.md` 角色技能数值的数据源与解析说明 |
 | `src/cwagent/` | agent 本体,模块划分见设计文档 4.1 |
-| `knowledge/` | 随仓库发布的知识:规则卡 `rules.md`、公共记忆 `memories.yaml`、攻略池 `guides.yaml`、羁绊补充 `traits.yaml`、奇遇伙伴 `companions.yaml`、怪物词条 `affixes.yaml`、消耗品 `consumables.yaml` |
+| `knowledge/` | 随仓库发布的知识:规则卡 `rules.md`、公共记忆 `memories.yaml`、攻略池 `guides.yaml`、羁绊补充 `traits.yaml`、奇遇伙伴 `companions.yaml`、怪物词条 `affixes.yaml`、消耗品 `consumables.yaml`、装备补充 `equipment.yaml`(官方接口里没有的装备) |
 | `config/` | `regions.yaml`(只给 `cwagent regions check` 校对用,运行时感知不读) |
 | `integrations/` | 外部 agent 的接入文件(Claude Code 插件、Codex、DSH、Antigravity),各有 README |
 | `packaging/`、`scripts/` | 便携包的启动脚本和构建脚本 |

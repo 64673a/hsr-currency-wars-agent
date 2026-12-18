@@ -18,6 +18,7 @@ import yaml
 from .. import paths
 from . import db
 from .build import Knowledge, build
+from .equipment import load_extra
 from .official_api import OfficialApi, OfficialApiError
 from .pool import GuidePool
 
@@ -200,7 +201,7 @@ def download_avatars(out_dir: Path, *, progress: Progress | None = None,
 
 def rebuild(*, db_path: Path | None = None, export_dir: Path | None = None) -> SyncResult:
     """不联网,用库里存的上次接口原始响应(raw_snapshots)重新整理一遍知识库。改了整理逻辑(如攻略卡片多存了字段)
-    之后用,不必再请求官方接口;奇遇伙伴、敌人词条、羁绊补充照常从 YAML 读最新的。"""
+    之后用,不必再请求官方接口;奇遇伙伴、敌人词条、羁绊补充、装备补充照常从 YAML 读最新的。"""
     path = db_path or paths.knowledge_db()
     if not path.exists():
         raise FileNotFoundError(f"没有知识库:{path},先运行 cwagent knowledge sync")
@@ -212,7 +213,7 @@ def rebuild(*, db_path: Path | None = None, export_dir: Path | None = None) -> S
     if "config" not in raw or "lineups" not in raw:
         raise FileNotFoundError("知识库里没有上次同步的原始响应,先运行 cwagent knowledge sync")
     knowledge = build(raw["config"], raw["lineups"], load_companions(), load_affixes(),
-                      load_trait_notes(), load_role_skills())
+                      load_trait_notes(), load_role_skills(), load_extra())
     db.write(path, knowledge, {"config": raw["config"], "lineups": raw["lineups"]})
     export_yaml(knowledge, export_dir or paths.export_dir())
     return SyncResult(counts=knowledge.counts(), meta=knowledge.meta, warnings=knowledge.warnings,
@@ -325,7 +326,8 @@ def sync(*, max_lineups: int = 300, interval: float = 1.0, templates: bool = Tru
         skills_map = load_role_skills(role_skills_path)
 
     report("build", "整理数据")
-    knowledge = build(config, lineups, load_companions(), load_affixes(), load_trait_notes(), skills_map)
+    knowledge = build(config, lineups, load_companions(), load_affixes(), load_trait_notes(), skills_map,
+                      load_extra())
     knowledge.warnings += fetch_warnings
     report("write", "写入知识库")
     db.write(path, knowledge, {"config": config, "lineups": lineups})

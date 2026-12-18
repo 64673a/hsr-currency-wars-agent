@@ -163,13 +163,14 @@
 | 羁绊与特殊光环说明里被省掉的数值 | 手动补在 `knowledge/traits.yaml`(羁绊补充),来源是米游社观测枢 wiki 的羁绊页和游戏解包数据(5 个残缺光环特殊羁绊);整理知识库时按规则合进去:介绍整段替换,档位只换已有档的文字,术语按名称替换或追加,以冒号结尾的主角光环自动拼接同名特殊羁绊说明;**档位阈值和成员仍以官方为准**,冲突项和出处记在 `docs/RULES_EVIDENCE.md` |
 | 角色各星级技能数值 | CI(`.github/workflows/gamedata.yml`)从 `DimbreathBot/TurnBasedGameData` 抽取 S2 角色前后台技能数值与升星属性加成(数据源与解析见 `docs/ROLE_SKILLS_SOURCE.md`),自检完整性后发布到独立 `gamedata` 分支的 `role_skills.json`;`cwagent knowledge sync` 自动下载到 `data/role_skills.json`(GitHub → jsDelivr → Fastly 镜像回退)并在入库时校验与官方 `role_list` 覆盖率,拿不到时沿用上次缓存或官方简述 |
 | 经济数值、节点结构、扣血、商店概率、道具效果 | 游戏内核实后写进规则卡 `knowledge/rules.md` 和消耗品表 `knowledge/consumables.yaml` |
+| 官方接口里没有的装备(如金垃圾袋) | 实机遇到时记进装备补充 `knowledge/equipment.yaml`(和官方条目同样的字段,id 用 `x-` 开头),图标从实机截图裁装备栏格子放 `src/cwagent/assets/equipment/extra/<id>.png`;整理知识库时并进装备表,认装备栏时也直接并进去(不用重建知识库就认得出);官方有了同名的就以官方为准 |
 | 界面流程与坐标 | 参考 M7A 的 S2 版(第 13 节),实机核对后采用 |
 
 B 站 wiki 对 S2 内容基本是空的,不作数据源。
 
 ### 3.3 知识库存储
 
-单文件 sqlite(`data/knowledge.sqlite`)加 YAML 导出(`data/export/*.yaml`,便于人看和 git diff)。内容:meta(赛季、版本、同步时间)、角色及技能、羁绊及档位和术语、装备及配方、投资策略、投资环境、主角光环、奇遇伙伴、怪物词条、攻略(指引卡加原始阵容 JSON)、接口原始响应。公共档案(伙伴、词条、羁绊补充)在 `knowledge/`,同步时合进库;本机遇到的优先。
+单文件 sqlite(`data/knowledge.sqlite`)加 YAML 导出(`data/export/*.yaml`,便于人看和 git diff)。内容:meta(赛季、版本、同步时间)、角色及技能、羁绊及档位和术语、装备及配方、投资策略、投资环境、主角光环、奇遇伙伴、怪物词条、攻略(指引卡加原始阵容 JSON)、接口原始响应。公共档案(伙伴、词条、羁绊补充、装备补充)在 `knowledge/`,同步时合进库;本机遇到的优先。
 
 模板库(`data/templates/`)在同步时下载角色头像、装备图标等 CDN 图片;另有随包的 `src/cwagent/assets/`(M7A 角色头像含皮肤、装备边框、晶矿、道具、固定单位、界面模板)。
 

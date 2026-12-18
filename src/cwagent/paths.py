@@ -68,6 +68,10 @@ def trait_notes_file() -> Path:
     return root() / "knowledge" / "traits.yaml"
 
 
+def extra_equipment_file() -> Path:
+    return root() / "knowledge" / "equipment.yaml"
+
+
 def guide_pool_file() -> Path:
     return root() / "knowledge" / "guides.yaml"
 

@@ -59,6 +59,8 @@ MIN_SCORE = 0.5
 MIN_GAP = 0.1         # 第一名要比第二名(不同装备)高出这么多,才算认得出
 EMBLEM_INNER = 0.25   # 星徽之间分不开时只比图标中间一半:四边各裁掉这么多
 CONFIRM = Path(__file__).resolve().parents[1] / "assets" / "equipment" / "compose-confirm.png"
+# 官方接口里没有的装备(knowledge/equipment.yaml)的图标:从实机截图裁的装备栏格子,文件名是补充里的 id
+EXTRA_TEMPLATES = CONFIRM.with_name("extra")
 SCRIPT_BADGE = CONFIRM.with_name("script-badge.png")
 SCRIPT_BADGE_SCORE = 0.75   # 徽标模板这么像就算有这个角标(剧本、阿哈、骇客通用)
 # 模板差一点、右下角色块颜色对得上也算(动画、悬停高亮时模板分会掉)。2026-12-11 统计 40 格实机:
@@ -155,7 +157,7 @@ class EquipmentReader:
         self.aha_badge = imread(str(AHA_BADGE), cv2.IMREAD_GRAYSCALE)
         self.hack_badge = imread(str(HACK_BADGE), cv2.IMREAD_GRAYSCALE)
         self.templates: dict[str, list[np.ndarray]] = {}
-        for p in sorted(Path(templates_dir).glob("*.png")):
+        for p in sorted(Path(templates_dir).glob("*.png")) + sorted(EXTRA_TEMPLATES.glob("*.png")):
             t = imread(str(p), cv2.IMREAD_UNCHANGED)
             if t is None or p.stem not in names:
                 continue

@@ -1,0 +1,22 @@
+# 装备补充:官方阵容工具接口里没有、对局里实际会出现的装备。整理知识库时并进装备表(和官方条目同样的字段),
+# 认装备栏时也直接并进去(不用重建知识库就能认出来);官方以后有了同名装备就以官方为准。
+# id 用 x- 开头,不和官方的数字 id 冲突;图标模板是 src/cwagent/assets/equipment/extra/<id>.png,
+# 从实机截图裁的装备栏格子(1920x1080 下中间 64x64)。
+# 出处和核对记录在 docs/RULES_EVIDENCE.md。
+- id: x-gold-trash-bag
+  name: 金垃圾袋
+  category: 其他
+  desc: ''
+  properties:
+  - name: 前台强度
+    value: 30%
+  - name: 后台强度
+    value: 30%
+  - name: 幸运一击率
+    value: 30%
+  - name: 幸运一击伤害
+    value: 30%
+  - name: 速度增幅
+    value: 30%
+  - name: 伤害增幅
+    value: 30%
