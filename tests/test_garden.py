@@ -6,7 +6,7 @@
 import re
 
 from cwagent.brain.screen_agent import Action
-from cwagent.orchestrator.prepare import GARDEN_POPUP_TRIES, POPUP_TRIES, PrepareExecutor
+from cwagent.orchestrator.prepare import LATE_POPUP_TRIES, POPUP_TRIES, PrepareExecutor
 from cwagent.orchestrator.screens import classify
 from cwagent.orchestrator.situation import RoleFacts
 from cwagent.vision import garden
@@ -126,8 +126,8 @@ def run_move(seen: set[int], appear_at: int):
 
     ex = PrepareExecutor(dev, ocr=ocr, raw=lambda a, b: "", sleep=lambda s: None)
     f = facts()
-    ex.garden_tiers = lambda names: f.tiers("奇兽花园", names)
-    ex.garden_seen = set(seen)
+    ex.trait_tiers = f.tiers
+    ex.tiers_seen = {"奇兽花园": set(seen)}
     ex.deployed = "2/3"
     board = [Slot("front", 0, 0.47, 0.451, name="那刻夏", score=0.9),
              Slot("front", 1, 0.53, 0.451, name="长夜月", score=0.9),
@@ -140,8 +140,8 @@ def test_waits_longer_for_first_garden_tier():
     """2026-11-30 那局 1-1:最后一步把第三个奇兽花园角色拖上场,约 2.6 秒后才弹窗,程序已经把旧界面交给了模型。"""
     r, looks, ex = run_move(set(), appear_at=POPUP_TRIES + 3)
     assert any("弹出了「奇兽花园」" in x for x in r.results), r.results
-    assert r.observe and ex.garden_seen == {3}
-    assert looks <= GARDEN_POPUP_TRIES + 2
+    assert r.observe and ex.tiers_seen["奇兽花园"] == {3}
+    assert looks <= LATE_POPUP_TRIES + 2
 
 
 def test_tier_seen_before_only_glances_briefly():

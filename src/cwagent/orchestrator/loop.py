@@ -86,7 +86,6 @@ from . import situation
 from .pending import PendingDecision
 from .prepare import (
     BENCH_FULL,
-    GARDEN,
     REST,
     READY_DEFERRED,
     UNDERSTAFFED_CANCEL,
@@ -416,7 +415,7 @@ class Runner:
         self.prepare.book = equipment
         self.prepare.positions = lambda: self._role_facts().positions
         self.prepare.guide_roles = lambda: (self._guide.final_names if self._guide is not None else set())
-        self.prepare.garden_tiers = lambda names: self._role_facts().tiers(GARDEN, names)
+        self.prepare.trait_tiers = lambda trait, names: self._role_facts().tiers(trait, names)
         self._chimeras: dict[str, tuple[str, str]] = {}        # 这局读过详情的奇美拉:名字 →(效果, 连携效果)
         self._script_tries = 0                                 # 读星核猎手剧本装备名单试过几次(整局最多 2 次)
         self._aha_tier: int | None = None                      # 读阿哈详情卡以来欢愉到过的最高档(升到更高档会开新格子,要重读)

@@ -223,3 +223,76 @@ def test_buy_with_keep_gold_reads_price_like_the_prompt(monkeypatch):
     monkeypatch.setattr(prepare, "read_prices", lambda image, ocr: {1: 1, 2: 1})
     out = executor(shop).run([Action(type="buy", slot=2, keep_gold=10)], shop.boxes(), [])
     assert out.results == ["买商店第 2 格(保底 10 金)(景元)"] and shop.gold == 10
+
+
+def test_take_waits_until_the_item_lands_in_the_bag():
+    """1-9:拿了折叠小刀紧接着合成碎星斩舰刀,装备栏里还没有它,报「凑不齐材料」。拿到的是装备就等它进装备栏。"""
+    from types import SimpleNamespace
+
+    from cwagent.orchestrator.prepare import PrepareExecutor, PrepareResult
+
+    head = [TextBox("简易武装箱", 0.535, 0.056, 0.05, 0.02, 0.9), TextBox("请选择1个", 0.535, 0.091, 0.05, 0.02, 0.9)]
+    cards = [TextBox(t, x, 0.31, 0.05, 0.02, 0.9)
+             for t, x in (("以太钻头", 0.308), ("折叠小刀", 0.460), ("量产型装甲", 0.611), ("幸运星", 0.762))]
+
+    class Dev:
+        def __init__(self):
+            self.panel, self.grabs_after, self.closed = False, 0, False
+
+        def grab(self):
+            if self.closed:
+                self.grabs_after += 1
+            return Frame(image=Image.new("RGB", (8, 8)), timestamp=0)
+
+        def click(self, x, y, **k):
+            if abs(y - 0.80) < 0.01:
+                self.panel = True
+            elif self.panel and abs(y - 0.23) < 0.01:
+                self.panel, self.closed = False, True
+
+        def drag(self, *a, **k):
+            pass
+
+    dev = Dev()
+    ex = PrepareExecutor(dev, lambda image, region=None: head + cards if dev.panel else [], raw=lambda a, b: "",
+                         sleep=lambda s: None)
+    ex.book = SimpleNamespace(by_name={"折叠小刀": 1, "幸运星": 2})
+    ex.equipment = SimpleNamespace(read=lambda image: [1, 2] if dev.grabs_after >= 4 else [1])
+    got = ex.take(PrepareResult(), 0.228, 0.80, "折叠小刀")
+    assert got == "拿到 折叠小刀(来自简易武装箱)" and dev.grabs_after >= 4
+
+
+def test_waits_for_dance_popup_after_first_dream_tier():
+    """2-7:最后一步把黄泉拖上前台凑成 2 梦境交织,共舞弹窗晚一会儿才出来,模型拿到旧界面只能 recheck。"""
+    from cwagent.brain.screen_agent import Action
+    from cwagent.orchestrator.prepare import POPUP_TRIES, PrepareExecutor
+    from cwagent.orchestrator.situation import RoleFacts
+    from cwagent.vision.board import Slot
+
+    class Dev:
+        def __init__(self):
+            self.drags = []
+
+        def drag(self, *a, **k):
+            self.drags.append(a)
+
+        def grab(self):
+            return Frame(image=Image.new("RGB", (8, 8)), timestamp=0)
+
+    dance = [TextBox("梦境交织", 0.5, 0.06, 0.05, 0.02, 0.9), TextBox("选择2名角色进行共舞", 0.5, 0.1, 0.1, 0.02, 0.9)]
+    dev, looks = Dev(), []
+
+    def ocr(_image):
+        if not dev.drags:
+            return []
+        looks.append(1)
+        return dance if len(looks) >= POPUP_TRIES + 3 else []
+
+    ex = PrepareExecutor(dev, ocr=ocr, raw=lambda a, b: "", sleep=lambda s: None)
+    facts = RoleFacts(traits_of={"花火": ["梦境交织"], "黄泉": ["梦境交织", "群攻"]}, layers={"梦境交织": [2, 3, 4, 5]})
+    ex.trait_tiers = facts.tiers
+    ex.deployed = "9/10"
+    board = [Slot("front", 0, 0.47, 0.451, name="花火", score=0.9), Slot("bench", 0, 0.229, 0.845, name="黄泉", score=0.9)]
+    r = ex.run([Action(type="move", zone="bench", index=1, to_zone="front", to_index=2)], [], board)
+    assert any("弹出了「梦境交织共舞」" in x for x in r.results), r.results
+    assert ex.tiers_seen["梦境交织"] == {2}
