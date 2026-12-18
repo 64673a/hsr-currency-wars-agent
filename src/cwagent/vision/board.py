@@ -24,6 +24,7 @@ import numpy as np
 from PIL import Image
 
 from .cards import PEPPY, bench_marks, card_cost, fixed_companion, is_peppy, star_colors
+from .memo import Memo, digest, pmap_each
 from .ocr import TextBox
 
 # 每格卡片的中心和大小(归一化)。前台、后台每排居中、等距。前台固定 4 格;后台 6 格起,每个佩佩 / 叽米、
@@ -268,6 +269,8 @@ class Portraits:
         self.cards_dir = templates_dir / "cards"
         self.avatars: list[tuple[str, np.ndarray]] = []   # (role_id, 头像中央),一个角色可以有多张(皮肤)
         self._scaled: dict[int, list[tuple[str, list[np.ndarray]]]] = {}   # 卡宽 -> 缩放好的头像
+        self._sized: dict[tuple[int, int, int], tuple[np.ndarray, np.ndarray]] = {}   # 缩放好的官方图标
+        self._memo = Memo(512)   # 卡面像素 → 认出的角色(read 用;模板库变了就清空)
         self.icons: dict[str, np.ndarray] = {}
         self.cards: dict[str, np.ndarray] = {}
         self.learned_dir = templates_dir / "learned"
@@ -300,25 +303,44 @@ class Portraits:
             th = int(t.shape[0] * tw / t.shape[1])
             if th < q.shape[0] or tw < q.shape[1]:
                 continue
-            tt = cv2.resize(t, (tw, th), interpolation=cv2.INTER_AREA)
-            best = max(best, float(cv2.matchTemplate(tt, q, cv2.TM_CCOEFF_NORMED).max()))
+            best = max(best, float(cv2.matchTemplate(self._resized(t, tw, th), q, cv2.TM_CCOEFF_NORMED).max()))
         return best
 
-    def _score_card(self, q: np.ndarray, art: np.ndarray) -> float:
+    def _resized(self, t: np.ndarray, tw: int, th: int) -> np.ndarray:
+        """官方图标缩放到卡面大小:每张卡、每个图标都要缩三档,同样的尺寸只缩一次。"""
+        key = (id(t), tw, th)
+        hit = self._sized.get(key)
+        if hit is not None and hit[0] is t:
+            return hit[1]
+        tt = cv2.resize(t, (tw, th), interpolation=cv2.INTER_AREA)
+        self._sized[key] = (t, tt)
+        return tt
+
+    @staticmethod
+    def _card_scales(q: np.ndarray) -> list[np.ndarray]:
+        """卡面中央按商店立绘的比例放大的几档(实测商店立绘里的头像约是卡面的 1.44 倍)。"""
+        return [cv2.resize(q, (int(q.shape[1] * scale), int(q.shape[0] * scale))) for scale in (1.32, 1.44, 1.56)]
+
+    def _score_card(self, q: np.ndarray, art: np.ndarray, scaled: list[np.ndarray] | None = None) -> float:
+        """scaled:已经算好的 _card_scales(q)(和每张立绘比时都一样,算一次就够)。"""
         best = -1.0
-        for scale in (1.32, 1.44, 1.56):         # 实测商店立绘里的头像约是卡面的 1.44 倍
-            qq = cv2.resize(q, (int(q.shape[1] * scale), int(q.shape[0] * scale)))
+        for qq in scaled if scaled is not None else self._card_scales(q):
             if qq.shape[0] > art.shape[0] or qq.shape[1] > art.shape[1]:
                 continue
             best = max(best, float(cv2.matchTemplate(art, qq, cv2.TM_CCOEFF_NORMED).max()))
         return best
 
-    def _score_avatars(self, card: np.ndarray, rids: set[str] | None = None) -> dict[str, float]:
-        h, w = card.shape[:2]
+    def _scaled_for(self, w: int) -> list[tuple[str, list[np.ndarray]]]:
+        """头像按卡宽缩放好的几档(每种卡宽算一次)。"""
         if w not in self._scaled:
             self._scaled[w] = [(rid, [cv2.resize(t, None, fx=w * AVATAR_SCALE * f, fy=w * AVATAR_SCALE * f,
                                                  interpolation=cv2.INTER_AREA) for f in AVATAR_STEPS])
                                for rid, t in self.avatars]
+        return self._scaled[w]
+
+    def _score_avatars(self, card: np.ndarray, rids: set[str] | None = None) -> dict[str, float]:
+        h, w = card.shape[:2]
+        self._scaled_for(w)
         half = AVATAR_SIDE * w * AVATAR_SCALE * max(AVATAR_STEPS) / 2
         cx, cy = AVATAR_CENTER[0] * w, AVATAR_CENTER[1] * h
         dx, dy = half + AVATAR_SLACK * w, half + AVATAR_SLACK * h
@@ -330,7 +352,7 @@ class Portraits:
             return float(cv2.matchTemplate(window, t, cv2.TM_CCOEFF_NORMED).max())
 
         scaled = [(rid, ts) for rid, ts in self._scaled[w] if rids is None or rid in rids]
-        first = [match(ts[0]) for _, ts in scaled]
+        first = pmap_each(lambda one: match(one[1][0]), scaled)
         top = sorted(range(len(first)), key=first.__getitem__, reverse=True)[:AVATAR_REFINE]
         scores: dict[str, float] = {}
         for i, (rid, ts) in enumerate(scaled):
@@ -360,13 +382,15 @@ class Portraits:
                     return rid, best
         q = _inner(card)
         w = card.shape[1]
+        # 官方图标和商店立绘逐一比(分给几个线程同时算),再按原来的顺序汇总
+        jobs = [(rid, t, True) for rid, t in self.icons.items() if rids is None or rid in rids]
+        jobs += [(rid, art, False) for rid, art in self.cards.items() if rids is None or rid in rids]
+        q_scaled = self._card_scales(q)
+        got = pmap_each(lambda job: self._score_icon(q, w, job[1]) if job[2] else self._score_card(q, job[1], q_scaled),
+                        jobs)
         scores: dict[str, float] = {}
-        for rid, t in self.icons.items():
-            if rids is None or rid in rids:
-                scores[rid] = self._score_icon(q, w, t)
-        for rid, art in self.cards.items():
-            if rids is None or rid in rids:
-                scores[rid] = max(scores.get(rid, -1.0), self._score_card(q, art))
+        for (rid, _, icon), value in zip(jobs, got, strict=True):
+            scores[rid] = value if icon else max(scores.get(rid, -1.0), value)
         if not scores:
             return None, 0.0
         rid = max(scores, key=scores.__getitem__)
@@ -377,32 +401,46 @@ class Portraits:
     def read(self, image: Image.Image, *, shop_open: bool = False, back_hint: int | None = None) -> list[Slot]:
         img = _bgr(image.resize((1920, 1080)) if image.size != (1920, 1080) else image)
         self.counts["back"] = back_count(img, shop_open, back_hint, self.counts["back"])
-        out = []
+        out: list[Slot] = []
+        cards: list[tuple[Slot, np.ndarray]] = []   # 要比头像的格子
         for s in slots(shop_open, self.counts):
             w, h = _size(s.zone, shop_open)
             card = _crop(img, s.x, s.y, w, h)
             if s.zone == "bench":
                 s.mark = bench_marks(img, round(s.x * 1920), round(s.y * 1080))
+            out.append(s)
             if not _filled(card) or s.mark == "乱流格":     # 空的乱流格上只有一个标记,不是角色
-                out.append(s)
                 continue
             if s.zone == "back" and is_peppy(img, round(s.x * 1920), round(s.y * 1080), shop_open=shop_open):
                 s.name, s.score, s.mark = PEPPY, 1.0, "固定,不能拖动或出售"
-                out.append(s)
                 continue
             if s.zone == "back":
                 name, score = fixed_companion(card)
                 if name is not None:
                     s.name, s.score, s.mark = name, score, "奇遇占位,固定,不能拖动或出售"
-                    out.append(s)
                     continue
-            rid, score = self.identify(card)
+            cards.append((s, card))
+        for (s, card), (rid, score) in zip(cards, self._identify_all([c for _, c in cards]), strict=True):
             s.role_id, s.name, s.score = rid, self.names.get(rid) if rid else None, max(score, 0.01)
             gold, blue = star_colors(card)
             s.stars, s.halo = (blue, True) if blue and not gold else (gold, False)
             s.cost = card_cost(card)
-            out.append(s)
         return out
+
+    def _identify_all(self, cards: list[np.ndarray]) -> list[tuple[str | None, float]]:
+        """一帧里的各张卡面:像素和以前见过的一模一样就用上次的结果,其余逐张比(每张卡和模板的比对分给几个线程,
+        见 memo.py)。"""
+        library = (len(self.avatars), len(self.icons), len(self.cards))
+        keys = [(library, digest(c)) for c in cards]
+        found: list[tuple[str | None, float] | None] = [self._memo.get(k) for k in keys]
+        todo = [i for i, r in enumerate(found) if r is None]
+        if self.avatars:
+            for w in {cards[i].shape[1] for i in todo}:   # 缩放好的头像先备齐,线程里只读
+                self._scaled_for(w)
+        for i in todo:
+            found[i] = self.identify(cards[i])
+            self._memo.put(keys[i], found[i])
+        return found  # type: ignore[return-value]
 
     # ---------------------------------------------------------------- 从详情面板学头像
 
@@ -426,6 +464,7 @@ class Portraits:
         Image.fromarray(cv2.cvtColor(t, cv2.COLOR_BGR2RGB)).save(self.learned_dir / f"{rid}-{n + 1}.png")
         self.avatars.append((rid, t))
         self._scaled.clear()
+        self._memo.clear()
 
     def card_image(self, image: Image.Image, slot: Slot, shop_open: bool = False) -> np.ndarray:
         img = _bgr(image.resize((1920, 1080)) if image.size != (1920, 1080) else image)
@@ -451,6 +490,7 @@ class Portraits:
             self.cards_dir.mkdir(parents=True, exist_ok=True)
             Image.fromarray(cv2.cvtColor(art, cv2.COLOR_BGR2RGB)).save(self.cards_dir / f"{rid}.png")
             self.cards[rid] = art
+            self._memo.clear()
             learned.append(self.names[rid])
         return learned
 

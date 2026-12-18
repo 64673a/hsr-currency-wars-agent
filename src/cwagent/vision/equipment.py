@@ -35,6 +35,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from .files import imread
+from .memo import Memo, digest, pmap_each
 from .ocr import TextBox, find
 
 COL_X = 1845          # 第一列格子中心(像素)
@@ -166,31 +167,45 @@ class EquipmentReader:
         # 本局星核猎手揭示的剧本装备名(去掉「·特权」):与它们同名的装备都是剧本装备(羁绊备注原文),
         # 自己合成的同名装备角标是黄色、和发放的淡紫角标不同,所以按名字标,不只靠角标
         self.script_names: set[str] = set()
+        self._memo = Memo(256)   # 格子像素 → 认出的装备(模板库建好后不变)
 
     def identify(self, cell: np.ndarray) -> tuple[str | None, float, tuple | None]:
         """返回(装备 id, 分数, 匹配位置)。特权版和普通版的官方图标完全一样,按「家族」(去掉「·特权」)比,
         认出时报普通版;是不是特权版另看右下角的 V。
 
         先整张图标比;认不出再遮掉右下角(角标)比一次。带遮罩的比法慢 3 倍多(每格约 0.27 秒),
-        只给认不出的格子用。"""
-        found = self._rank(cell, masked=False)
-        return found if found[0] is not None else self._rank(cell, masked=True)
+        只给认不出的格子用。像素和以前见过的格子一模一样时直接用上次的结果(见 memo.py)。"""
+        key = (len(self.templates), digest(cell))
+        found = self._memo.get(key)
+        if found is None:
+            found = self._rank(cell, masked=False)
+            if found[0] is None:
+                found = self._rank(cell, masked=True)
+            self._memo.put(key, found)
+        return found
+
+    def _score(self, cell: np.ndarray, ts: list[np.ndarray], masked: bool) -> tuple[float, tuple | None]:
+        """一件装备几档大小的模板里最像的一次:(分数, (模板, 位置))。"""
+        score, where = -1.0, None
+        for t in ts:
+            if t.shape[0] > cell.shape[0] or t.shape[1] > cell.shape[1]:
+                continue
+            if masked:
+                r = cv2.matchTemplate(cell, t, cv2.TM_CCOEFF_NORMED, mask=self.masks[t.shape[0]])
+                r = np.nan_to_num(r, nan=-1.0, posinf=-1.0, neginf=-1.0)   # 遮罩下的平坦区域会算出 inf
+            else:
+                r = cv2.matchTemplate(cell, t, cv2.TM_CCOEFF_NORMED)
+            _, mx, _, loc = cv2.minMaxLoc(r)
+            if mx > score:
+                score, where = float(mx), (t, loc)
+        return score, where
 
     def _rank(self, cell: np.ndarray, masked: bool) -> tuple[str | None, float, tuple | None]:
+        keys = list(self.templates)
+        # 一百多件装备分给几个线程同时比(见 memo.py),汇总仍按原来的顺序
+        scored = pmap_each(lambda k: self._score(cell, self.templates[k], masked), keys)
         best: dict[str, tuple[float, str, tuple]] = {}
-        for k, ts in self.templates.items():
-            score, where = -1.0, None
-            for t in ts:
-                if t.shape[0] > cell.shape[0] or t.shape[1] > cell.shape[1]:
-                    continue
-                if masked:
-                    r = cv2.matchTemplate(cell, t, cv2.TM_CCOEFF_NORMED, mask=self.masks[t.shape[0]])
-                    r = np.nan_to_num(r, nan=-1.0, posinf=-1.0, neginf=-1.0)   # 遮罩下的平坦区域会算出 inf
-                else:
-                    r = cv2.matchTemplate(cell, t, cv2.TM_CCOEFF_NORMED)
-                _, mx, _, loc = cv2.minMaxLoc(r)
-                if mx > score:
-                    score, where = float(mx), (t, loc)
+        for k, (score, where) in zip(keys, scored, strict=True):
             fam = family(self.names[k])
             prefer = not self.names[k].endswith(PRIVILEGE)
             if fam not in best or (score, prefer) > (best[fam][0], not self.names[best[fam][1]].endswith(PRIVILEGE)):
@@ -299,26 +314,27 @@ class EquipmentReader:
         """从第 1 格往后读到第一个空格为止(装备从第 1 格起连续排)。有东西但认不出的格子报 name=None,照样占一格。
         第一行的高度用 self.top(主循环每个备战步骤按有没有「装备追踪中」设好,见 grid_top)。"""
         img = _bgr(image)
-        items: list[Item] = []
+        cells: list[tuple[int, float, float, np.ndarray]] = []
         for index in range(1, ROWS * COLS + 1):
             x, y = cell_center(index, self.top)
             cx, cy = round(x * 1920), round(y * 1080)
             if not occupied(img, cx, cy):
                 break
-            cell = img[cy - HALF:cy + HALF, cx - HALF:cx + HALF]
-            if self.has_hack_badge(cell):      # 官方装备里没有骇客改件,不用比图标
-                items.append(Item(index, x, y, None, HACK_MOD, hacked=True))
-                continue
-            key, score, _ = self.identify(cell)
-            privileged, scripted, aha = self.variants(cell, self.categories.get(key, "") if key else "")
-            if key is not None and not aha and family(self.names[key]) in self.script_names:
-                scripted = True
-            if key is None:
-                items.append(Item(index, x, y, None, None, score=score, scripted=scripted, aha=aha))
-                continue
-            items.append(Item(index, x, y, key, self.names[key], self.categories.get(key, ""), score,
-                              privileged=privileged, scripted=scripted, aha=aha))
-        return items
+            cells.append((index, x, y, img[cy - HALF:cy + HALF, cx - HALF:cx + HALF]))
+        return [self._item(c) for c in cells]
+
+    def _item(self, cell_at: tuple[int, float, float, np.ndarray]) -> Item:
+        index, x, y, cell = cell_at
+        if self.has_hack_badge(cell):      # 官方装备里没有骇客改件,不用比图标
+            return Item(index, x, y, None, HACK_MOD, hacked=True)
+        key, score, _ = self.identify(cell)
+        privileged, scripted, aha = self.variants(cell, self.categories.get(key, "") if key else "")
+        if key is not None and not aha and family(self.names[key]) in self.script_names:
+            scripted = True
+        if key is None:
+            return Item(index, x, y, None, None, score=score, scripted=scripted, aha=aha)
+        return Item(index, x, y, key, self.names[key], self.categories.get(key, ""), score,
+                    privileged=privileged, scripted=scripted, aha=aha)
 
 
     def read_script_panel(self, image: Image.Image) -> list[str | None]:
