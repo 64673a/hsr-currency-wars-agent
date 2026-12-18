@@ -296,3 +296,22 @@ def test_waits_for_dance_popup_after_first_dream_tier():
     r = ex.run([Action(type="move", zone="bench", index=1, to_zone="front", to_index=2)], [], board)
     assert any("弹出了「梦境交织共舞」" in x for x in r.results), r.results
     assert ex.tiers_seen["梦境交织"] == {2}
+
+
+def test_confirm_waits_until_the_button_lights_up(monkeypatch):
+    """2-3 补给:选卡后紧接着点「确认」,按钮还没亮,点了没用,多花一轮。"""
+    from types import SimpleNamespace
+
+    from cwagent.orchestrator import loop
+    from cwagent.orchestrator.loop import Runner
+
+    states = iter([False, False, True])
+    grabs = []
+    monkeypatch.setattr(loop, "lit", lambda image, b: next(states))
+    monkeypatch.setattr(loop.time, "sleep", lambda s: None)
+    fake = SimpleNamespace(_last_screen="supply", _grab=lambda: grabs.append(1) or SimpleNamespace(image=None))
+    Runner._wait_lit(fake, TextBox("确认", 0.88, 0.91, 0.05, 0.03, 0.9))
+    assert len(grabs) == 3
+    fake._last_screen = "prepare"           # 只管选项界面
+    Runner._wait_lit(fake, TextBox("确认", 0.88, 0.91, 0.05, 0.03, 0.9))
+    assert len(grabs) == 3

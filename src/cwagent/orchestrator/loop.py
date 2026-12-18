@@ -139,6 +139,8 @@ STUCK_WARN = 3        # 同一节点第几次开备战回合时提醒模型前�
 STUCK_PAUSE = 5       # 同一节点开到第几次备战回合就暂停,请人处理
 DIFFICULTY_LLM_STEPS = 8   # 难度交给模型后最多调几步
 ENV_GUIDES = 2             # 投资环境界面每个环境列几篇攻略
+CONFIRM_TEXTS = ("确认", "确认选择", "确认更换")   # 选项界面的确认按钮:没选够时是灰的
+LIT_TRIES = 8              # 点确认前等它亮起来最多看几眼(一眼约 0.2 秒)
 CAMERA_WAIT = 3.0          # 进备战后最多等几秒镜头和商店开合对上
 READY_SECONDS = 8          # 关键操作前等界面静下来最多等几秒
 ENV_EFFECT = 3.0           # 刚进投资环境选择时的特效时长(秒)
@@ -639,6 +641,16 @@ class Runner:
         """备战界面上点击落在「出战」按钮上:不点,让模型用 ready(出战前要核对晶矿、上场人数和停止预约)。"""
         return self._last_screen == "prepare" and (label or "").strip() == "出战"
 
+    def _wait_lit(self, button: TextBox) -> None:
+        """选项界面上选完紧接着点「确认」:选中有动画,按钮还灰着时点了没用(2026-12-18 那局 2-3 补给多花一轮)。
+        按钮亮了再点,最多等一会儿,等不到也照点(结果看新截图)。只管选项界面。"""
+        if self._last_screen not in CHOICE_SCREENS:
+            return
+        for _ in range(LIT_TRIES):
+            if lit(self._grab().image, button):
+                return
+            time.sleep(0.2)
+
     def _raw(self, a: Action, boxes: list[TextBox]) -> str:
         """执行一个坐标类操作,返回结果说明。"""
         if a.mark is not None:
@@ -647,6 +659,8 @@ class Runner:
                 return f"{action_text(a)}:当前截图没有这个标号,没有执行"
             if a.type in ("click", "inspect") and self._deploy_click(mark.label):
                 return f"{action_text(a)}:{DEPLOY_BY_READY}"
+            if a.type == "click" and (mark.label or "").strip() in CONFIRM_TEXTS:
+                self._wait_lit(TextBox(mark.label, mark.x, mark.y, 0.0, 0.0, 1.0))
             if a.type == "inspect":
                 if a.mode == "click":
                     self.device.click(mark.x, mark.y)
@@ -679,6 +693,8 @@ class Runner:
             b = matches[a.nth]
             if self._deploy_click(b.text):
                 return f"{action_text(a)}:{DEPLOY_BY_READY}"
+            if b.text in CONFIRM_TEXTS:
+                self._wait_lit(b)
             self._remember_choice(float(b.x), float(b.y), boxes)
             self.device.click(b.x, b.y)
             self._marks.append({"type": "click", "x": float(b.x), "y": float(b.y)})
@@ -2124,7 +2140,7 @@ class Runner:
                 last += f"\n{after}"
             hints = (hints + last).strip()
         if screen in CHOICE_SCREENS:
-            grey = [b.text for b in boxes if b.text in ("确认", "确认选择", "确认更换") and not lit(frame.image, b)]
+            grey = [b.text for b in boxes if b.text in CONFIRM_TEXTS and not lit(frame.image, b)]
             if grey:
                 hints += "\n" + GREY_CONFIRM.format(text=grey[0])
         if self._same >= 3:
