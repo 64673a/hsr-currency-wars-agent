@@ -92,3 +92,50 @@ def test_times_and_level_are_exclusive():
 
 def executor_run(shop, action):
     return ex_for(shop).run([action], shop.boxes(), [])
+
+
+class LaggingExpShop(ExpShop):
+    """经验条跟着变,等级数字升级后要再过几眼才变(实机:按完立刻读等级会读到旧的)。"""
+
+    def __init__(self, *a, lag=3, **k):
+        super().__init__(*a, **k)
+        self.lag, self.shown, self.stale = lag, self.level, 0
+
+    def key(self, k):
+        level = self.level
+        super().key(k)
+        if self.level != level:
+            self.stale = self.lag
+
+    def read_level(self):
+        if self.stale:
+            self.stale -= 1
+            return self.shown
+        self.shown = self.level
+        return self.level
+
+    def boxes(self, image=None):
+        from cwagent.vision.ocr import TextBox
+
+        exp = f"{self.exp}/{LIMITS[self.level]}" if self.level in LIMITS else "满级"
+        return super().boxes(image) + [TextBox(exp, 0.155, 0.879, 0.03, 0.02, 0.9)]
+
+
+def test_buy_exp_level_does_not_overbuy_when_level_digit_lags():
+    """2026-12-18 那局 1-7:5 级 4/20 买到 6 级只要 4 次,等级数字没跟上,买了 5 次。按经验条判断升没升级。"""
+    shop = LaggingExpShop([[None] * 5], gold=36, level=5, exp=4)
+    ex = ex_for(shop)
+    ex._level = shop.read_level
+    out = ex.run([Action(type="buy_exp", level=6)], shop.boxes(), [])
+    assert shop.presses == 4 and shop.level == 6 and shop.gold == 20
+    assert out.results[0].startswith("买经验到 6 级:买了 4 次,花 16 金,现在 6 级")
+
+
+def test_buy_exp_ignores_a_misread_gold_drop():
+    """金币读错一次(扣 4 读成扣 19):花费按原价记,也不把 19 当成经验价。"""
+    shop = ExpShop([[None] * 5], gold=40, level=5)
+    ex = ex_for(shop)
+    reads = iter([40, 21])
+    ex._gold = lambda: next(reads, shop.gold)
+    out = ex.run([Action(type="buy_exp", times=2, keep_gold=0)], shop.boxes(), [])
+    assert ex.exp_price == 4 and "买了 2 次,花 8 金" in out.results[0]

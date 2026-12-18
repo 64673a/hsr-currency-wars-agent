@@ -32,7 +32,7 @@ from ..vision.equipment import (
     format_items,
     privilege_panel,
 )
-from ..vision.hud import read_gold, read_level
+from ..vision.hud import read_exp, read_gold, read_level
 from ..vision.motion import frame_diff
 from ..vision.ocr import Ocr, TextBox, find
 from ..vision.shop import (aha_card, check_prices, format_shop, read_prices, read_shop, reread_names, shop_state,
@@ -74,6 +74,8 @@ BUY_TRIES = 8
 EXP_TRIES = 8          # 买经验后最多看几眼金币有没有扣
 EXP_PRICE = 4          # 买一次经验的常态价格(规则卡),还没扣过钱时按它估
 EXP_MAX_PRESSES = 20   # buy_exp 按 level 买时最多按几次
+EXP_PRICE_MAX = 10     # 一次经验扣的钱超过这个就是金币读错了
+LEVEL_WAIT = 0.8       # 经验条读不出时,按完等多久再读等级(升级时等级数字要过一会儿才变)
 MOVE_TRIES = 12
 SELL_TRIES = 8
 EQUIP_TRIES = 12
@@ -564,6 +566,7 @@ class PrepareExecutor:
         if a.level is not None and before is not None and before >= a.level:
             return f"{text}:已经 {before} 级,没有买", True
         level, bought, spent, why = before, 0, 0, ""
+        exp = self._exp(before) if a.level is not None else None
         for _ in range(a.times or EXP_MAX_PRESSES):
             gold = self._gold()
             cost = self.exp_price or EXP_PRICE
@@ -583,20 +586,48 @@ class PrepareExecutor:
                 why = "按了以后金币没变,没买上(可能金币不够或已满级)"
                 break
             bought += 1
-            spent += gold - now
-            self.exp_price = gold - now
+            if gold - now <= EXP_PRICE_MAX:
+                spent += gold - now
+                self.exp_price = gold - now
+            else:      # 金币读错了一次(2026-12-18 那局 1-7 买 5 次报「花 35 金」):不学这个价,按原价记
+                spent += cost
             if a.level is not None:
-                self.sleep(0.3)   # 升级时等级数字跟着变,稍等再读
-                level = self._level() or level
+                level, exp = self._level_after_press(level, exp)
                 if level is not None and level >= a.level:
                     break
         self.sleep(0.8)   # 升级有动画,紧接着点商店会点不上(2026-11-14 实机)
         after = self._level()
+        if a.level is not None and level is not None and (after is None or after < level):
+            for _ in range(EXP_TRIES):      # 经验条显示升了级,等级数字可能还没跟上
+                self.sleep(POLL)
+                after = self._level() or after
+                if after is not None and after >= level:
+                    break
         done = not why and (a.level is None or (after is not None and after >= a.level))
         if a.level is not None and not why and not done:
             why = f"买了 {bought} 次还没到 {a.level} 级" if after is not None else "等级没读出来,不知道到没到"
         head = f"{text}:买了 {bought} 次,花 {spent} 金" + (f",现在 {after} 级" if after is not None else "")
         return head + (f";{why}" if why else "") + self._after_level_up(before, after), done
+
+    def _exp(self, level: int | None) -> tuple[int, int] | None:
+        """左下的经验条(当前, 升级要的),读不出返回 None。"""
+        m = re.fullmatch(r"(\d+)/(\d+)", read_exp(self._glance(), level) or "")
+        return (int(m[1]), int(m[2])) if m else None
+
+    def _level_after_press(self, level: int | None, exp: tuple[int, int] | None) -> tuple[int | None, tuple[int, int] | None]:
+        """买了一次经验以后现在几级:按经验条判断(数变了;分母变了或数变小了就是升了级),经验条读不出时读等级。
+        升级时等级数字要过一会儿才变,按完立刻读等级会读到旧的,又多买一次(2026-12-18 那局 1-7:
+        5 级 4/20 买到 6 级要 4 次,买了 5 次)。"""
+        if exp is not None and level is not None:
+            for _ in range(EXP_TRIES):
+                self.sleep(POLL)
+                now = self._exp(level)
+                if now is not None and now != exp:
+                    if now[1] != exp[1] or now[0] < exp[0]:
+                        level += 1
+                    return level, now
+        self.sleep(LEVEL_WAIT)
+        return self._level() or level, None
 
     def _shop_cards(self, boxes: list[TextBox], *, names: bool = True) -> list[tuple[int, str | None, int | None]]:
         """商店五张卡(名字、价格):名字认不出时重读(names=False 时不重读),价格漏检时按金币图标补读、按费用纠正,
