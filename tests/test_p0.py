@@ -740,7 +740,7 @@ def test_final_node_fact():
 
     led = RunLedger()
     assert not led.final_node("3-7")                        # 第三位面的节点还没收集到时不判断
-    led.node_kinds.update({f"3-{i}": {"battle"} for i in range(1, 8)})
+    led.node_kinds.update({f"3-{i}": {"battle"} for i in range(1, 7)} | {"3-7": {"boss"}})
     assert led.final_node("3-7") and not led.final_node("3-6") and not led.final_node("2-7")
     hud = Hud(node="3-7", gold=54)
     text = situation.render(board=None, hud=hud, shop=[], two_star=set(), facts=None, final=True)

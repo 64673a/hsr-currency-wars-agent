@@ -27,6 +27,7 @@ LESSONS_TITLE = "## 相关经验(程序按经验的触发条件和当前局面�
 
 # 位面详情里节点说明开头的名字 → 节点类型(记忆的 triggers.nodes 用这些英文名)。
 # 只看节点号后面紧跟的名字:「1-8 幕后茶歇 特殊的奖励节点……」后文里也有「奖励节点」,不能按全文匹配
+NODE_LINE = re.compile(r".{0,4}?([1-3]-\d{1,2})\s+(\S+)(.*)")   # 节点号前最多几个读出来的图标字
 NODE_LABELS = (("首领节点", "boss"), ("遭遇节点", "encounter"), ("战斗节点", "battle"), ("奖励节点", "reward"),
                ("补给", "supply"), ("投资策略", "strategy"), ("幕后茶歇", "tea_break"))
 
@@ -36,11 +37,11 @@ def node_types(lines: list[str]) -> dict[str, set[str]]:
 
     实机的说明行如「1-1 奖励节点 难度较低的节点……」「1-3 投资策略 ……选择完毕后将继续备战【战斗节点】。」;
     投资策略选完还要打一场战斗,所以同时算 battle。认不出名字的节点不收。
-    行首可能多读出图标符号(2026-11-19 实机位面 3:「■ 3-7 首领节点 ……」),跳过行首的符号。
+    行首可能多读出图标的字(实机位面 3「■ 3-7 首领节点 ……」、位面 1「电 1-6 战斗节点 ……」),跳过行首几个字。
     """
     out: dict[str, set[str]] = {}
     for line in lines:
-        m = re.match(r"\W*([1-3]-\d{1,2})\s+(\S+)(.*)", line)
+        m = NODE_LINE.match(line)
         if not m:
             continue
         node, label, rest = m.groups()
@@ -201,10 +202,14 @@ class RunLedger:
         return self.node_kinds.get(node, set()) | self.node_kinds.get(next_node(node) or "", set())
 
     def final_node(self, node: str | None) -> bool:
-        """本局最后一个节点:第三位面的节点已经收集到,而且这个节点后面没有了。"""
-        nxt = next_node(node or "")
-        return (nxt is not None and node.startswith("3-") and nxt not in self.node_kinds
-                and any(k.startswith("3-") for k in self.node_kinds))
+        """本局最后一个节点:第三位面的首领节点,而且收集到的第三位面节点里没有比它靠后的。
+        不能只看「下一个节点号没收集到」:收集偶尔漏掉中间的节点(2026-12-18 那局漏了 3-2,3-1 一连 6 轮
+        被说成最后一个节点,告诉模型金币道具之后都用不上);首领节点没收集到时宁可不说。"""
+        m = re.fullmatch(r"3-(\d{1,2})", node or "")
+        if m is None or "boss" not in self.node_kinds.get(node, ()):
+            return False
+        later = (re.fullmatch(r"3-(\d{1,2})", k) for k in self.node_kinds)
+        return not any(k is not None and int(k.group(1)) > int(m.group(1)) for k in later)
 
     def node_brief(self, node: str | None) -> str:
         """节点号对应的简明类型与标记(优先位面详情读到的,没读到时按 node_kinds 兜底)。"""
@@ -385,7 +390,7 @@ class RunLedger:
 
 def _parse_node_line(line: str) -> tuple[str, str, list[str], str] | None:
     """解析位面详情里的节点说明行 → (节点号, 节点类型名, 画面标记列表, 本局效果)。"""
-    m = re.match(r"\W*([1-3]-\d{1,2})\s+(\S+)(.*)", line)
+    m = NODE_LINE.match(line)
     if not m:
         return None
     node, label, rest = m.groups()

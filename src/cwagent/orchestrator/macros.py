@@ -138,26 +138,101 @@ def open_plane_detail(device, ocr: Ocr, log: Callable[[str], None], *, wait: flo
 
 
 CLOSE_TRIES = 6
+NODE_POLL = 0.25        # 点节点后每隔多久看一眼说明换了没有
+NODE_WAIT = 1.8         # 说明最多等多久换成新节点(原来固定等 0.6 秒,没换就当重复丢掉)
+NODE_ID = re.compile(r"([1-3])-(\d{1,2})(?=\s)")
+NODE_NEAR = 0.02        # 两次找到的节点图标横坐标差这么多以内算同一个
+
+
+def node_line(text: str) -> tuple[int, str] | None:
+    """位面详情的说明 → (节点在本位面的序号, 从节点号开始的说明)。节点号前面常多读出图标的字
+    (实机读到过「■ 3-7」「电 1-6」),从节点号截起;前面多出来的字超过几个就不算节点说明。"""
+    m = NODE_ID.search(text)
+    if m is None or m.start() > 4:
+        return None
+    return int(m.group(2)), text[m.start():].strip()
+
+
+def _read_node(device, ocr: Ocr, x: float, y: float, seen: Collection[int],
+               before: str) -> tuple[tuple[int, str] | None, list[TextBox]]:
+    """点一个节点图标,等说明换成还没读过的节点再读(说明有时过一会儿才刷新,早读会读到上一个节点)。
+    before 是点之前的说明:刚打开位面详情时可能已经写着某个节点,没变就不算这次点出来的。
+    等不到就返回最后一眼读到的(可能是读过的,也可能正是点之前就显示着的那个节点)。"""
+    device.click(x, y)
+    deadline = time.monotonic() + NODE_WAIT
+    while True:
+        time.sleep(NODE_POLL)
+        boxes = ocr(device.grab().image)
+        text = _panel_text(boxes)
+        got = node_line(text)
+        if (got is not None and got[0] not in seen and text != before) or time.monotonic() >= deadline:
+            return got, boxes
+
+
+def _gap_xs(found: dict[int, float], xs: list[float]) -> dict[int, float]:
+    """读到的节点里序号有缺口时,缺的那几个该点哪里:{序号: 横坐标}。
+    两边的节点都读到了才补;中间有这一轮新找到、还没对上序号的图标就用它,没有就按两边等距插值。"""
+    out: dict[int, float] = {}
+    if not found:
+        return out
+    known = sorted(found)
+    for k in range(1, known[-1]):
+        if k in found:
+            continue
+        left = max((i for i in known if i < k), default=None)
+        right = min(i for i in known if i > k)
+        if left is None:
+            continue
+        lo, hi = found[left], found[right]
+        between = [x for x in xs if lo + NODE_NEAR < x < hi - NODE_NEAR
+                   and all(abs(x - v) > NODE_NEAR for v in found.values())]
+        guess = lo + (hi - lo) * (k - left) / (right - left)
+        out[k] = min(between, key=lambda x: abs(x - guess)) if between else guess
+    return out
 
 
 def survey_plane(device, ocr: Ocr, log: Callable[[str], None], *, affixes: list | None = None, book=None,
                  debug: Path | None = None) -> list[str] | None:
     """打开位面详情,逐个点节点读说明(传了 affixes 时再读底部的敌人词条,放进这个列表),关闭后回到备战界面。
-    失败返回 None。"""
+    说明按节点号排好返回;失败返回 None。
+
+    节点会漏:霍夫圆偶尔少找一个图标,说明也偶尔过一会儿才刷新(实机三次:漏 1-7、漏 1-9、漏 3-2,
+    漏了 3-2 时 3-1 被当成最后一个节点)。所以点完一轮按节点号查缺口,换一帧重新找图标,
+    缺口两边都读到了就点中间补读;还缺就存一张位面详情的图到 debug。"""
     opened = open_plane_detail(device, ocr, log)
     if opened is None:
         return None
     frame, boxes = opened
-    xs = detail_nodes(frame.image)
     y = (DETAIL_ROW[0] + DETAIL_ROW[1]) / 2 - 0.003
-    lines: list[str] = []
-    for x in xs:
-        device.click(x, y)
-        time.sleep(0.6)
-        boxes = ocr(device.grab().image)
-        text = _panel_text(boxes)
-        if text and text not in lines:
-            lines.append(text)
+    texts: dict[int, str] = {}
+    found: dict[int, float] = {}
+
+    def read(x: float) -> None:
+        nonlocal boxes
+        got, boxes = _read_node(device, ocr, x, y, texts, _panel_text(boxes))
+        if got is not None and got[0] not in texts:
+            texts[got[0]] = got[1]
+            found[got[0]] = x
+
+    for x in detail_nodes(frame.image):
+        read(x)
+    shot = device.grab()
+    xs = detail_nodes(shot.image)
+    for x in xs:       # 第一眼时图标可能还在播动画:换一帧再找,有没点过的图标就补点
+        if all(abs(x - v) > NODE_NEAR for v in found.values()):
+            read(x)
+    for x in _gap_xs(found, xs).values():
+        read(x)
+    missing = [k for k in range(1, max(texts, default=0)) if k not in texts]
+    if missing:
+        log(f"收集节点:还缺第 {'、'.join(map(str, missing))} 个节点的说明")
+        if debug is not None:
+            try:
+                debug.mkdir(parents=True, exist_ok=True)
+                shot.image.convert("RGB").save(debug / f"{time.strftime('%H%M%S')}-位面详情-缺节点.jpg", quality=80)
+            except Exception:  # noqa: BLE001 - 存图失败不影响收集
+                pass
+    lines = [texts[k] for k in sorted(texts)]
     if affixes is not None:
         try:
             # 底部的词条一直在,用最后一个节点那一眼的文字就行(原来再截一张、整屏再识别一次)

@@ -1,0 +1,129 @@
+"""2026-12-18 Gemini 4 Neon A8-20 那局(`runs/20261218-120423_外部-agent`)核对出来的问题。"""
+
+from PIL import Image
+
+from cwagent.brain.ledger import RunLedger, compact_node, node_types
+from cwagent.capture import Frame
+from cwagent.orchestrator import macros
+from cwagent.vision.ocr import TextBox
+
+NODE_DESC = {1: "战斗节点 具有挑战的战斗节点。 狂化状态", 2: "投资策略 可提供随机【投资策略】三选一。", 3: "补给阶段 提供若干组角色和装备的补给包。",
+             4: "战斗节点 具有挑战的战斗节点。 狂化状态", 5: "遭遇节点 可选难度的挑战节点。", 6: "奖励节点 难度较低的节点。",
+             7: "首领节点 当前位面的首领挑战,请小心应对。"}
+NODE_X = {k: round(0.20 + 0.09 * (k - 1), 3) for k in NODE_DESC}
+
+
+class Clock:
+    def __init__(self):
+        self.now = 0.0
+
+    def sleep(self, s):
+        self.now += s
+
+    def monotonic(self):
+        return self.now
+
+
+class PlaneDevice:
+    """位面 3 的位面详情:点节点后说明要过 lag 眼才换(lag 按节点给),swallow 里的节点点了没反应。"""
+
+    def __init__(self, lag=None, swallow=(), prefix=None):
+        self.open, self.closed = False, False
+        self.shown, self.pending, self.polls = "", None, 0
+        self.lag, self.swallow, self.prefix = lag or {}, set(swallow), prefix or {}
+        self.clicks = []
+
+    def grab(self):
+        return Frame(image=Image.new("RGB", (8, 8)), timestamp=0)
+
+    def click(self, x, y, *, button="left"):
+        self.clicks.append(round(x, 3))
+        if (round(x, 3), round(y, 3)) == macros.TOP_FIRST_NODE:
+            self.open = True
+            return
+        if (x, y) == macros.CLOSE_X:
+            self.open, self.closed = False, True
+            return
+        k = next((k for k, v in NODE_X.items() if abs(v - x) < 0.01), None)
+        if k is None or k in self.swallow:
+            return
+        self.pending, self.polls = k, 0
+
+    def ocr(self, image, region=None):
+        if self.closed:
+            return [TextBox("备战阶段", 0.15, 0.06, 0.05, 0.02, 0.9)]
+        if not self.open:
+            return []
+        if self.pending is not None:
+            self.polls += 1
+            if self.polls > self.lag.get(self.pending, 0):
+                k = self.pending
+                self.shown, self.pending = f"{self.prefix.get(k, '')}3-{k} {NODE_DESC[k]}", None
+        out = [TextBox("位面详情", 0.08, 0.07, 0.05, 0.02, 0.9)]
+        if self.shown:
+            out.append(TextBox(self.shown, 0.4, 0.7, 0.5, 0.02, 0.9))
+        return out
+
+
+def _survey(monkeypatch, dev, found):
+    """found:每次找节点图标(霍夫圆)找到的节点序号。"""
+    clock = Clock()
+    monkeypatch.setattr(macros.time, "sleep", clock.sleep)
+    monkeypatch.setattr(macros.time, "monotonic", clock.monotonic)
+    calls = iter(found)
+    monkeypatch.setattr(macros, "detail_nodes", lambda image: [NODE_X[k] for k in next(calls)])
+    logs = []
+    lines = macros.survey_plane(dev, dev.ocr, logs.append)
+    return lines, logs
+
+
+def test_survey_reads_all_nodes_when_panel_lags(monkeypatch):
+    """点 3-2 后说明过了 0.6 秒还是 3-1 的:原来当重复丢掉,3-2 就漏了。"""
+    dev = PlaneDevice(lag={2: 3})
+    lines, logs = _survey(monkeypatch, dev, [range(1, 8), range(1, 8)])
+    assert [line.split()[0] for line in lines] == [f"3-{k}" for k in range(1, 8)]
+    assert not logs
+
+
+def test_survey_fills_a_node_the_circle_finder_missed(monkeypatch):
+    """两次找图标都漏了 3-2:3-1 和 3-3 都读到了,就点它们中间补读。"""
+    dev = PlaneDevice()
+    found = [k for k in range(1, 8) if k != 2]
+    lines, logs = _survey(monkeypatch, dev, [found, found])
+    assert [line.split()[0] for line in lines] == [f"3-{k}" for k in range(1, 8)]
+    assert round((NODE_X[1] + NODE_X[3]) / 2, 3) in dev.clicks
+    assert not logs
+
+
+def test_survey_clicks_icons_found_on_a_later_frame(monkeypatch):
+    """第一眼图标还在动画里只找到 6 个(最后的首领节点没找到),换一帧找到了就补点。"""
+    dev = PlaneDevice()
+    lines, _ = _survey(monkeypatch, dev, [range(1, 7), range(1, 8)])
+    assert [line.split()[0] for line in lines] == [f"3-{k}" for k in range(1, 8)]
+
+
+def test_survey_reports_what_is_still_missing(monkeypatch):
+    dev = PlaneDevice(swallow={2})
+    lines, logs = _survey(monkeypatch, dev, [range(1, 8), range(1, 8)])
+    assert [line.split()[0] for line in lines] == ["3-1", "3-3", "3-4", "3-5", "3-6", "3-7"]
+    assert logs == ["收集节点:还缺第 2 个节点的说明"]
+
+
+def test_survey_strips_icon_text_before_node_number(monkeypatch):
+    """实机读到过「电 1-6 战斗节点」:节点号前面多出的字去掉,不然这个节点的类型不认。"""
+    dev = PlaneDevice(prefix={6: "电 ", 7: "■ "})
+    lines, _ = _survey(monkeypatch, dev, [range(1, 8), range(1, 8)])
+    assert lines[5].startswith("3-6 奖励节点") and lines[6].startswith("3-7 首领节点")
+    assert node_types(["电 1-6 战斗节点 具有挑战的战斗节点。"]) == {"1-6": {"battle"}}
+    assert compact_node("■ 3-7 首领节点 当前位面的首领挑战") == "3-7 首领节点"
+
+
+def test_final_node_needs_the_boss_and_nothing_after_it():
+    """漏收了 3-2 时,3-1 原来被当成最后一个节点(D56~D61 六轮都这么说)。"""
+    led = RunLedger()
+    led.node_kinds.update(node_types([f"3-{k} {NODE_DESC[k]}" for k in NODE_DESC if k != 2]))
+    assert not led.final_node("3-1")
+    assert led.final_node("3-7")
+    led2 = RunLedger()
+    led2.node_kinds.update(node_types([f"3-{k} {NODE_DESC[k]}" for k in range(1, 7)]))   # 首领节点没收集到
+    assert not led2.final_node("3-6")
