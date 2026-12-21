@@ -26,6 +26,32 @@ def test_entries_delta_sends_current_ones_not_received_yet():
     assert "白露" not in book.render_delta()
 
 
+def test_mcp_role_upgrade_only_sends_new_text():
+    book = RunLedger(relevant=["雪衣", "真珠"])
+    book.set_entry("雪衣", "雪衣简述", level="brief")
+    book.set_entry("真珠", "真珠前台", level="front")
+    first = book.render_delta()
+    assert "雪衣简述" in first and "真珠前台" in first
+    book.set_entry("雪衣", "雪衣前台技能", level="front")
+    assert "雪衣前台技能" in book.render_delta()
+    book.set_entry("雪衣", "雪衣前台技能", level="full")
+    book.set_entry("真珠", "真珠前台及后台技能", level="full")
+    delta = book.render_delta()
+    assert "雪衣" not in delta and "真珠前台及后台技能" in delta
+    assert "雪衣前台技能" in book.render()
+    assert "full" in book.delivered_levels["雪衣"]
+    assert "## 新条目说明" not in book.render_delta()
+
+
+def test_mcp_role_upgrade_checks_all_previously_sent_levels():
+    book = RunLedger(relevant=["角色"])
+    for level, body in [("front", "前台技能"), ("back", "后台技能")]:
+        book.set_entry("角色", body, level=level)
+        assert body in book.render_delta()
+    book.set_entry("角色", "前台技能", level="full")
+    assert "## 新条目说明" not in book.render_delta()
+
+
 def test_equip_cap_and_unequip():
     book = RunLedger()
     for item in ("引擎", "手册", "引擎", "电锯"):

@@ -98,7 +98,7 @@ class RunLedger:
     delivered: dict[str, int] = field(default_factory=dict)  # 外部 agent 已接收的经历、事实和装备统计条数
     updated_facts: list[str] = field(default_factory=list)   # 已发给外部 agent 后被原位更正的事实
     delivered_entries: set[str] = field(default_factory=set)        # 外部 agent 收到过说明的条目
-    delivered_levels: dict[str, set[str]] = field(default_factory=dict)  # 外部 agent 已收到过的条目级别(支持由浅入深补发)
+    delivered_levels: dict[str, dict[str, str]] = field(default_factory=dict)  # 条目 → 已覆盖级别 → 实际交付的正文
     delivered_lessons: tuple[str, ...] = ()                  # 外部 agent 上次收到的当前适用经验
     lessons_sent: set[str] = field(default_factory=set)      # 外部 agent 收到过原文的经验
     delivered_state: dict[str, str] = field(default_factory=dict)   # 外部 agent 上次收到的当前状态各小节
@@ -149,16 +149,6 @@ class RunLedger:
             return
         self.entries[name] = text.strip()
         self.entry_levels[name] = level
-
-    @staticmethod
-    def _level_covered(sent: set[str], want: str) -> bool:
-        if not sent:
-            return False
-        if "full" in sent:
-            return True
-        if want == "brief":
-            return True
-        return want in sent
 
     def add_lesson(self, code: str, text: str) -> bool:
         if not code or code in self.lessons:
@@ -364,15 +354,19 @@ class RunLedger:
                 continue
             want = self.entry_levels.get(n, "full")
             sent = self.delivered_levels.get(n)
+            # 回合中途首次随观察给出的条目已是完整版,只登记在 delivered_entries。
             if sent is None and n in self.delivered_entries:
-                sent = {"full"}
-            if not self._level_covered(sent or set(), want):
-                new.append(n)
+                continue
+            if sent and ("full" in sent or want == "brief" or want in sent):
+                continue
+            body = self.entries[n]
+            if not sent or body not in sent.values():
+                new.append(body)
+            # 单面角色的完整说明可能与场上说明相同,仍记下已覆盖的级别。
+            self.delivered_entries.add(n)
+            self.delivered_levels.setdefault(n, {})[want] = body
         if new:
-            parts.append("## 新条目说明\n" + "\n".join(self.entries[n] for n in new))
-            for n in new:
-                self.delivered_entries.add(n)
-                self.delivered_levels.setdefault(n, set()).add(self.entry_levels.get(n, "full"))
+            parts.append("## 新条目说明\n" + "\n".join(new))
         if stats := self.render_equipment_stats(delta=True):
             parts.append(stats)
         active = tuple(c for c in self.active if c in self.lessons)
