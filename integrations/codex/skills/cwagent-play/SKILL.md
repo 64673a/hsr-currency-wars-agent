@@ -17,14 +17,26 @@ description: 通过 cwagent MCP 游玩或接手崩坏星穹铁道货币战争。
 
 ## Code Mode(用 exec 写脚本调用工具)
 
-cwagent 的工具在 `tools.mcp__cwagent__<工具名>`。脚本输出的内容就是你能看到的全部:
+每段调用 start_run、act、wait 或 snapshot 的脚本都用下例的首行。战斗期间等 600 秒再让出控制权。所有返回的文字和图片都要原样完整输出,局面只给增量,不要过滤、缩写或丢图。
 
-- rules、start_run、wait、act、snapshot 的返回要原样完整输出,不要截取、过滤或只输出其中一部分。返回里只有上次之后新增或变化的内容,之前给过的不再重复,漏掉的部分之后不会再给。图片也要输出。
-- 读 rules 和 snapshot 的脚本第一行写 `// @exec: {"max_output_tokens": 20000}`:规则约 1.3 万 token,超过 exec 默认的 1 万,超出的部分会从中间删掉。读完确认最后一行是「(规则全文到此结束)」。
-
-先存一个输出函数,之后每次调用都用它:
+开局前或接手时用下面的脚本读一次规则并保存输出函数。压缩后再执行一次,另取 snapshot 恢复档案。
 
 ```js
+// @exec: {"yield_time_ms": 600000, "max_output_tokens": 30000}
 store("show", `r=>{for(const b of r.content??[]) b.type==="image" ? image(b) : text(b.text)}`)
-eval(load("show"))(await tools.mcp__cwagent__act({turn: 3, analysis: "……", actions: [/* …… */]}))
+const rules = await tools.mcp__cwagent__rules({})
+store("rules", rules)
+eval(load("show"))(rules)
 ```
+
+看到「(规则全文到此结束)」且没有截断提示就已读全。同一局同一上下文内不要再次调用或分块重印规则。确有截断时提高输出上限,从 load("rules") 补读缺失内容。规则变更或读取失败时重新获取。
+
+每次操作的脚本示例(参数按实际局面填写):
+
+```js
+// @exec: {"yield_time_ms": 600000, "max_output_tokens": 30000}
+eval(load("show"))(await tools.mcp__cwagent__act({run_id: "本局编号", turn: 3, analysis: "……", actions: [/* …… */]}))
+```
+
+- 返回 Script running 和 cell ID 时,原脚本仍在执行。用 functions.wait 续等同一个 cell_id,设置 yield_time_ms 为 600000、max_tokens 为 30000。不要另调 cwagent 的 wait、重发 act 或重复开局。
+- 脚本已结束且服务返回「还在等待」或 MCP 工具超时,才用 tools.mcp__cwagent__wait 继续取局面。用户要求停止时仍优先按前述约定处理。
