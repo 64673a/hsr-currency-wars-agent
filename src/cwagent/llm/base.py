@@ -126,6 +126,10 @@ class LLMStopped(LLMError):
     """对局已停止,正在进行的模型调用被立即取消。"""
 
 
+class StreamError(ValueError):
+    """流里的错误事件(过载、服务端出错等),按可重试处理。"""
+
+
 def deep_merge(base: dict[str, Any], extra: dict[str, Any]) -> dict[str, Any]:
     """把 extra 递归合并进 base 的副本;同名的非字典值以 extra 为准。"""
     out = dict(base)

@@ -29,6 +29,7 @@ import {
   type VersionCheck,
 } from '@/lib/api';
 import page from '@/lib/page.module.css';
+import { formatLabel } from '@/lib/providers';
 
 import { ModelDialog, ModelPicker, ProviderDialog } from './dialogs';
 
@@ -102,7 +103,7 @@ export default function SettingsPage() {
                 <div className={page.rowText}>
                   <span className={page.rowTitle}>
                     {p.name}
-                    <Badge size="sm" tone="info">{p.format === 'openai' ? 'OpenAI 格式' : 'Anthropic 格式'}</Badge>
+                    <Badge size="sm" tone="info">{formatLabel(p.format)}</Badge>
                   </span>
                   <p className={page.rowHint}>
                     {p.base_url} · {p.has_key ? `key ${p.api_key}` : '未填 key'}

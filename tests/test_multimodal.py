@@ -60,16 +60,21 @@ def test_external_opening_is_delta_and_snapshot_is_complete():
     assert "节点1完成" in second and "投资环境甲" in e2.snapshot
 
 
-@pytest.mark.parametrize("fmt,mode", [("openai", "native"), ("anthropic", "native"), ("openai", "json")])
+@pytest.mark.parametrize("fmt,mode", [("openai", "native"), ("anthropic", "native"), ("openai", "json"),
+                                      ("responses", "native"), ("responses", "json")])
 def test_http_adapters_keep_images_and_tool_results(fmt, mode):
     image = picture()
     seen = []
+    replies = {"anthropic": {"content": [{"type": "text", "text": "ok"}]},
+               "openai": {"choices": [{"message": {"content": "ok"}}]},
+               "responses": {"status": "completed", "output": [
+                   {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "ok"}]}]}}
+    raws = {"openai": {"role": "assistant", "tool_calls": []}, "anthropic": [], "responses": {"output": []}}
     def handle(req):
         seen.append(json.loads(req.content))
-        return httpx.Response(200, json={"content": [{"type": "text", "text": "ok"}]} if fmt == "anthropic" else
-                              {"choices": [{"message": {"content": "ok"}}]})
+        return httpx.Response(200, json=replies[fmt])
     messages = [Message(role="user", content="开场", images=[image]),
-                Message(role="assistant", raw=({"role": "assistant", "tool_calls": []} if fmt == "openai" else [])),
+                Message(role="assistant", raw=raws[fmt]),
                 Message(role="tool", content="执行结果", tool_call_id="t", images=[image])]
     endpoint = ModelEndpoint(name="m", format=fmt, model="m", base_url="https://test/v1", tool_mode=mode)
     complete(endpoint, "s", messages, http=httpx.Client(transport=httpx.MockTransport(handle)))
@@ -78,6 +83,9 @@ def test_http_adapters_keep_images_and_tool_results(fmt, mode):
     if fmt == "openai":
         assert payload["messages"][-2]["role"] == "tool"
         assert payload["messages"][-1]["role"] == "user"
+    elif fmt == "responses":   # 截图直接放在函数调用结果里
+        assert payload["input"][-1]["type"] == "function_call_output"
+        assert payload["input"][-1]["output"][1]["type"] == "input_image"
     else:
         assert payload["messages"][-1]["content"][0]["content"][1]["type"] == "image"
 

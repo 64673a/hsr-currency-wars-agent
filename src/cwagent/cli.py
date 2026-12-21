@@ -99,7 +99,7 @@ def providers_list() -> None:
 @providers_app.command("add")
 def providers_add(
     name: str = typer.Argument(..., help="厂商名,自己起"),
-    format: str = typer.Option(..., "--format", "-f", help="接口格式:openai 或 anthropic"),
+    format: str = typer.Option(..., "--format", "-f", help="接口格式:openai(Chat Completions)、responses(OpenAI Responses)或 anthropic"),
     base_url: str = typer.Option(..., "--base-url", "-u", help="接口地址"),
     api_key: str = typer.Option("", "--api-key", "-k", help="API key;不填则稍后在 config.yaml 或网页里填"),
 ) -> None:

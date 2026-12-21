@@ -13,14 +13,9 @@ import { Skeleton } from '@/components/arc/skeleton/skeleton';
 import { Textarea } from '@/components/arc/textarea/textarea';
 import { api, EFFORTS, enc, errorText, parseJsonObject, pretty, type Effort, type ModelInfo, type ModelProfile, type Provider } from '@/lib/api';
 import page from '@/lib/page.module.css';
-import { isOpenCodeGo } from '@/lib/providers';
+import { FORMATS, isOpenCodeGo } from '@/lib/providers';
 
 import styles from './dialogs.module.css';
-
-const FORMATS = [
-  { value: 'openai', label: 'OpenAI 格式' },
-  { value: 'anthropic', label: 'Anthropic 格式' },
-];
 
 function Footer({ onClose, saving, disabled, label, onSave }: { onClose: () => void; saving: boolean; disabled?: boolean; label: string; onSave: () => void }) {
   return (
@@ -78,7 +73,7 @@ export function ProviderDialog({ provider, onClose, onSaved }: { provider: Provi
           <Input label="名称" value={name} onChange={(e) => setName(e.target.value)} />
           <Input
             label="接口地址"
-            placeholder={format === 'openai' ? 'https://api.example.com/v1' : 'https://api.example.com'}
+            placeholder={format === 'anthropic' ? 'https://api.example.com' : 'https://api.example.com/v1'}
             value={baseUrl}
             onChange={(e) => setBaseUrl(e.target.value)}
           />

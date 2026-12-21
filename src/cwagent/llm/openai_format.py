@@ -19,7 +19,8 @@ def _message(m: Message) -> dict[str, Any]:
         return {"role": "user", "content": content if m.images else m.content}
     if m.role == "tool":
         return {"role": "tool", "tool_call_id": m.tool_call_id, "content": m.content}
-    if isinstance(m.raw, dict):  # 原样传回,含 reasoning_content(DeepSeek 思考模式带工具时必须传回)
+    # 原样传回,含 reasoning_content(DeepSeek 思考模式带工具时必须传回);带 output 的是 Responses 格式的输出项,不能传
+    if isinstance(m.raw, dict) and "output" not in m.raw:
         return m.raw
     out: dict[str, Any] = {"role": "assistant", "content": m.content}
     if m.tool_calls:

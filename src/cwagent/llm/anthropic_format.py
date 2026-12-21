@@ -17,7 +17,7 @@ import json
 from typing import Any
 
 from ..config import ModelEndpoint
-from .base import LLMResponse, Message, ToolCall, ToolSpec, Usage, deep_merge
+from .base import LLMResponse, Message, StreamError, ToolCall, ToolSpec, Usage, deep_merge
 
 DEFAULT_MAX_TOKENS = 16000
 
@@ -139,10 +139,6 @@ def parse_response(data: dict[str, Any]) -> LLMResponse:
 
 def stream_body(body: dict[str, Any]) -> dict[str, Any]:
     return {**body, "stream": True}
-
-
-class StreamError(ValueError):
-    """流里的 error 事件(过载等),按可重试处理。"""
 
 
 class Accumulator:

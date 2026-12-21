@@ -1,6 +1,6 @@
 """从厂商接口拉取可用模型列表。
 
-- openai 格式:GET {base_url}/models
+- openai、responses 格式:GET {base_url}/models
 - anthropic 格式:GET {base_url}/v1/models(分页)
 部分兼容网关没有实现模型列表接口,此时返回错误,用户仍可手动填写模型 id。
 """
@@ -29,14 +29,14 @@ class ModelInfo(BaseModel):
 
 def _models_url(provider: ProviderConfig) -> str:
     base = provider.base_url.rstrip("/")
-    if provider.format == "openai":
+    if provider.format in ("openai", "responses"):
         return base + "/models"
     return base + ("/models" if base.endswith("/v1") else "/v1/models")
 
 
 def _headers(provider: ProviderConfig) -> dict[str, str]:
     headers: dict[str, str] = {}
-    if provider.format == "openai":
+    if provider.format in ("openai", "responses"):
         if provider.api_key:
             headers["Authorization"] = f"Bearer {provider.api_key}"
     else:

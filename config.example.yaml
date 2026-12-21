@@ -1,16 +1,17 @@
 # 配置示例:复制为 config.yaml 后修改(config.yaml 含 API key,不入库)。
 # 也可以用命令行或网页「设置」页管理,不必手写:
-#   uv run cwagent providers add <厂商名> -f openai -u <接口地址> -k <key>
+#   uv run cwagent providers add <厂商名> -f openai -u <接口地址> -k <key>   # -f: openai / responses / anthropic
 #   uv run cwagent providers models <厂商名>        # 拉取该厂商的可用模型列表
 #   uv run cwagent models add <厂商名>              # 从列表中选模型,建模型档案
 #   uv run cwagent models test                       # 连通性测试
 # 字段说明见 docs/TECH_DESIGN.md 8.1。
 
 # 厂商:接口格式 + 地址 + key,只填一次。
-#   format: openai     → POST {base_url}/chat/completions,模型列表 GET {base_url}/models
+#   format: openai     → POST {base_url}/chat/completions(OpenAI Chat Completions),模型列表 GET {base_url}/models
+#   format: responses  → POST {base_url}/responses(OpenAI Responses,OpenAI 官方推理模型用这个),模型列表同上
 #   format: anthropic  → POST {base_url}/v1/messages,模型列表 GET {base_url}/v1/models
 #                        (base_url 以 /v1 结尾时不再重复 /v1)
-# 任何兼容这两种格式之一的接口都可以接入,例如官方接口、各类中转网关、本地 Ollama / vLLM 等。
+# 任何兼容其中一种格式的接口都可以接入,例如官方接口、各类中转网关、本地 Ollama / vLLM 等。
 providers:
   - name: my-openai-compatible
     format: openai
@@ -25,13 +26,18 @@ providers:
     api_key: ""
     anthropic_version: "2026-10-21"   # 部分网关只认 2023-06-01
 
+  - name: openai
+    format: responses
+    base_url: https://api.openai.com/v1
+    api_key: ""
+
 # 模型档案:选一个厂商 + 一个模型 id,再加上该模型自己的参数。
 # 同一厂商可以建多个档案,用来对比不同模型或同一模型的不同参数。
 models:
   - name: example-model
     provider: my-openai-compatible
     model: your-model-id
-    # max_tokens: 16000                # anthropic 格式默认 16000;openai 格式不填则不发送
+    # max_tokens: 16000                # anthropic 格式默认 16000;openai / responses 格式不填则不发送
     # reasoning_effort: high           # 思考强度:none(关闭)/ low / medium / high / xhigh / max;不填用厂商默认,开局时可另选
     # extra_body:                      # 原样合并进请求体,用于思考开关等厂商参数,例如 DeepSeek:
     #   thinking: {type: enabled}

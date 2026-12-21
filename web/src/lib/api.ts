@@ -56,7 +56,7 @@ export function splitList(text: string): string[] {
 
 export interface Provider {
   name: string;
-  format: 'openai' | 'anthropic';
+  format: 'openai' | 'responses' | 'anthropic';
   base_url: string;
   api_key: string;
   opencode_go: boolean | null;

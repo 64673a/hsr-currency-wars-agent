@@ -20,9 +20,9 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from . import paths
 
 DEFAULT_ANTHROPIC_VERSION = "2026-10-21"
-ApiFormat = Literal["openai", "anthropic"]
+ApiFormat = Literal["openai", "responses", "anthropic"]   # openai 是 Chat Completions,responses 是 OpenAI Responses
 # 思考强度:none 关闭思考,其余由厂商决定实际档位(DeepSeek 把 medium / xhigh 当 high;OpenAI 没有 max,Claude 不能关思考)。
-# 不设置(None)时不发送,用厂商默认。请求里怎么写由 llm/ 下两种格式各自处理
+# 不设置(None)时不发送,用厂商默认。请求里怎么写由 llm/ 下各格式自己处理
 Effort = Literal["none", "low", "medium", "high", "xhigh", "max"]
 EFFORTS: tuple[str, ...] = Effort.__args__
 

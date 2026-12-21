@@ -17,12 +17,12 @@ from uuid import uuid4
 import httpx
 
 from ..config import ModelEndpoint
-from . import anthropic_format, json_mode, openai_format
-from .base import ImageInput, LLMError, LLMResponse, LLMStopped, Message, ToolSpec
+from . import anthropic_format, json_mode, openai_format, responses_format
+from .base import ImageInput, LLMError, LLMResponse, LLMStopped, Message, StreamError, ToolSpec
 from .external import BRIDGE
 from .opencode import request_headers
 
-_ADAPTERS = {"openai": openai_format, "anthropic": anthropic_format}
+_ADAPTERS = {"openai": openai_format, "responses": responses_format, "anthropic": anthropic_format}
 MAX_ERROR_BODY = 2000
 _REAL_SLEEP = time.sleep
 # 流式请求被拒(网关不认 stream / stream_options)的接口,本进程里之后都用非流式
@@ -122,7 +122,7 @@ def _stream(client: httpx.Client, url: str, headers: dict[str, str], body: dict[
                 for kind, text in acc.feed(event):
                     _check_stop(stop)
                     on_delta(kind, text)
-        except anthropic_format.StreamError as e:
+        except StreamError as e:
             raise LLMError(f"流式响应出错:{e}", status=200, retryable=True) from None
         except ValueError as e:
             raise LLMError(f"无法解析流式响应:{e}", status=200) from None
@@ -154,7 +154,7 @@ async def _stream_async(client: httpx.AsyncClient, url: str, headers: dict[str, 
                 for kind, text in acc.feed(tail):
                     _check_stop(stop)
                     on_delta(kind, text)
-        except anthropic_format.StreamError as e:
+        except StreamError as e:
             raise LLMError(f"流式响应出错:{e}", status=200, retryable=True) from None
         except ValueError as e:
             raise LLMError(f"无法解析流式响应:{e}", status=200) from None

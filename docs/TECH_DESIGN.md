@@ -44,7 +44,7 @@
 1. **程序只给事实,不给打法建议。** 打法经验集中在记忆(`knowledge/memories.yaml`)和系统提示词一处,由维护者审定。规则卡和界面提示只写客观机制和操作事实,不带出处标记、不指挥打法。
 2. **流程由画面驱动,不写死节点结构。** 投资环境、投资策略、奇遇伙伴、怪物词条都会改变节点结构和出现的界面,程序每一步看当前画面决定做什么,不假设位面数、节点数、节点顺序。没见过的界面走通用处理,实在不会就暂停保留现场,不在看不懂的界面上乱点。
 3. **模型看截图为主,OCR 和模板为辅;只接入能看图的模型。** 小数字(金币、血量、等级)由程序读,视觉模型容易读错;名字链接知识库、局面要点由程序算;截图和程序读数冲突时以截图为准,模型可以用 `perception_issues` 指出程序认错的地方。
-4. **不集成厂商 SDK,代码里不出现厂商名或按模型名分支的逻辑。** 用 `httpx` 直连 OpenAI 和 Anthropic 两种格式,换模型只改配置。唯一例外是 OpenCode Go 的会话头适配(可选,按 URL 自动识别,可显式开关)。
+4. **不集成厂商 SDK,代码里不出现厂商名或按模型名分支的逻辑。** 用 `httpx` 直连 OpenAI Chat Completions、OpenAI Responses 和 Anthropic Messages 三种格式,换模型只改配置。唯一例外是 OpenCode Go 的会话头适配(可选,按 URL 自动识别,可显式开关)。
 
 默认值(可调整):
 
@@ -64,7 +64,7 @@
 | 经验 | 程序每回合按触发条件主动推,模型也能 `lookup` | 只靠模型自己查会漏(见附录 A) |
 | 分工 | 程序给事实和限制,不给建议(铁律 1) | 建议分散重复、互相拉扯 |
 | 决策粒度 | 回合内多轮、语义原子动作为主加少量宏(`roll`) | 既有思考过程可看,又控制调用次数 |
-| 模型接入 | URL + key 直连两种格式(铁律 4) | 用户要自由换模型和网关 |
+| 模型接入 | URL + key 直连三种格式(铁律 4) | 用户要自由换模型和网关 |
 | 外部 agent | MCP(Streamable HTTP),不由本服务去调 `claude -p` 之类的命令行 | 订阅条款不允许第三方产品代用户使用订阅凭据;MCP 是通用协议 |
 | 人工接管 | 只用停止快捷键和鼠标甩到屏幕角急停,不根据鼠标键盘活动判断有人在用电脑 | 游戏会自己挪光标,太容易误判 |
 | 前端 | React + Vite + TypeScript + Arc 组件库,独立网页应用,后端托管构建产物 | 用户指定 |
@@ -268,7 +268,7 @@ src/cwagent/
 │                           奇兽花园、战斗横幅、标号标注、模板比对的结果缓存与并行等
 ├── knowledge/              官方接口、清洗、入库、指引卡、攻略池与攻略统计、名字索引、伙伴与词条档案
 ├── memory/                 记忆的存储(公共 YAML + 本机 sqlite)、检索、同步
-├── llm/                    两种格式的适配器、流式、重试、外部 agent 信箱、OpenCode 适配
+├── llm/                    三种格式的适配器、流式、重试、外部 agent 信箱、OpenCode 适配
 ├── brain/                  决策:ScreenAgent(提示词、act / lookup 工具定义)、本局档案 ledger
 ├── orchestrator/           主循环(Runner)、备战执行与宏、界面规则、局面要点、战斗监视、
 │                           难度与入口导航、安全闸、操作权互斥(play_lock)、分阶段计时(phase_timing)、
@@ -375,7 +375,7 @@ RapidOCR + onnxruntime。Windows 上用 `onnxruntime-directml` 走显卡,不可�
 - **回合结束**:备战点了出战、进入战斗或结算、出现另一个需要决策的界面。对话丢弃,本局经历里留一行(程序记的做了什么加模型在结束回合时写的小结 `summary`)。备战被开拓商店、奇兽花园等盖层面板打断时,上一批操作的执行结果作为短交接带进新界面第一条消息,旧操作和旧标号不自动继续,且不把执行前预测的 `summary` 当作结果写进本局经历。
 - **轮数上限**:`agent.max_tactical_calls_per_stage`(默认 8,不含单独那一轮出战)只是安全阀,最后一轮提示模型以 `ready` 结束,用完直接出战。其他回合默认也是 8 轮,超过开新回合。
 - **本局档案**(`brain/ledger.py`)由两部分组成:**本局经历**(整局所有回合的记录,只追加不改,保留全部以便模型像同一个人在持续操作)和**当前状态**(挂的攻略、角色身上的装备、没开的道具、模型自己写的方向与计划 `run_notes`,随时会变)。
-- **缓存**:系统提示词整局不变;每回合第一条消息以本局经历开头,只增不改,有利于前缀稳定。Anthropic 格式在本局经历末尾和最后一条消息末尾各打一个 1 小时有效期的缓存标记(一场战斗常超过 5 分钟,默认 5 分钟的缓存会过期);OpenAI 格式靠厂商的自动前缀缓存。
+- **缓存**:系统提示词整局不变;每回合第一条消息以本局经历开头,只增不改,有利于前缀稳定。Anthropic 格式在本局经历末尾和最后一条消息末尾各打一个 1 小时有效期的缓存标记(一场战斗常超过 5 分钟,默认 5 分钟的缓存会过期);OpenAI 的两种格式靠厂商的自动前缀缓存。
 - **思考内容回传**:助手消息原样传回(`Message.raw`)。DeepSeek 思考模式带工具时必须回传 `reasoning_content`,Anthropic 要原样传回 thinking 块。
 
 ### 6.2 输入分块
@@ -522,9 +522,10 @@ RapidOCR + onnxruntime。Windows 上用 `onnxruntime-directml` 走显卡,不可�
 ### 8.1 LLM 接入层
 
 - **厂商(provider)**:接口格式 + 地址 + key,同一个 key 只填一次;**模型档案(model)**:选一个厂商和一个模型 id,加该模型自己的思考强度、`max_tokens`、`extra_body`、`extra_headers`、`tool_mode`、超时、`extra_prompt`。同一厂商可建多个档案,用来对比不同模型或同一模型的不同参数。`config.yaml` 含 key,必须在 `.gitignore`,仓库里放 `config.example.yaml`;接口返回厂商时 key 只显示掩码。
-- 统一接口 `complete(profile, system, messages, tools, on_delta=…)`(`llm/client.py`):`messages` 是 user 文字或多轮消息(可带图片),返回文本、思考、工具调用、用量、停止原因、耗时和原始响应。两个适配器各自只做请求构造和响应解析:`llm/openai_format.py`(`/chat/completions`)、`llm/anthropic_format.py`(`/v1/messages`)。
-- **思考强度** `reasoning_effort`(none / low / medium / high / xhigh / max):OpenAI 格式发 `reasoning_effort`,Anthropic 格式发 `output_config.effort`,`none` 在 Anthropic 格式下发 `thinking: disabled`;档位由厂商解释,不支持的用「测试连接」能看出来。Anthropic 格式拿思考摘要要在 `extra_body` 里写 `thinking: {type: adaptive, display: summarized}`。
-- **图片**:OpenAI 格式的 tool 消息只能放文字,所以工具调用之后的截图放在紧跟的 user 消息里;Anthropic 放 `image` 块。
+- 统一接口 `complete(profile, system, messages, tools, on_delta=…)`(`llm/client.py`):`messages` 是 user 文字或多轮消息(可带图片),返回文本、思考、工具调用、用量、停止原因、耗时和原始响应。三个适配器各自只做请求构造和响应解析:`llm/openai_format.py`(格式名 `openai`,`/chat/completions`)、`llm/responses_format.py`(格式名 `responses`,`/responses`)、`llm/anthropic_format.py`(`/v1/messages`)。Chat Completions 留给 DeepSeek 等只兼容它的厂商和网关;OpenAI 官方的推理模型用 Responses。
+- **思考强度** `reasoning_effort`(none / low / medium / high / xhigh / max):Chat Completions 格式发 `reasoning_effort`,Responses 格式发 `reasoning.effort`,Anthropic 格式发 `output_config.effort`,`none` 在 Anthropic 格式下发 `thinking: disabled`;档位由厂商解释,不支持的用「测试连接」能看出来。Anthropic 格式拿思考摘要要在 `extra_body` 里写 `thinking: {type: adaptive, display: summarized}`。
+- **图片**:Chat Completions 格式的 tool 消息只能放文字,所以工具调用之后的截图放在紧跟的 user 消息里;Responses 格式放在 `function_call_output` 的 `input_image` 里;Anthropic 放 `image` 块。
+- **Responses 格式**:不在服务端存对话(`store: false`),每轮把上一轮的输出项(思考、正文、函数调用)去掉 `id` 和 `status` 原样传回,思考项靠加密内容接上上一轮的思考,没有加密内容的思考项丢掉;系统提示词放 `instructions`;工具明确发 `strict: false`(严格模式要求字段全必填,我们的工具参数不满足);`max_tokens` 发成 `max_output_tokens`。选了思考强度(none 除外)时同时发 `reasoning.summary: auto` 和 `include: [reasoning.encrypted_content]`,不选时不发 `reasoning`(非推理模型收到会报错)。流式按事件类型取增量,完整响应取 `response.completed`,输出项以 `response.output_item.done` 为准。**待核实**:只对着官方接口文档写了测试,还没用真实接口跑过对局。
 - **流式**:`on_delta` 时发流式请求,边收边回调思考、文本和工具参数,拼回和非流式完全一样的响应;网关不认流式时改用非流式重发。网页借此实时显示模型在想什么。
 - **工具调用兜底**:`native` 走原生工具调用,没有工具调用时带一句提示重问一次;`json` 不传 tools,在末尾附 JSON Schema,从回复里提取。结果都经过同一个 pydantic 校验。
 - **重试**:429、5xx、网络错误指数退避(默认最多 4 次,遵循 `retry-after`);其他 4xx 不重试、记入记录并在前端显示;连续 3 个决策点失败就暂停。

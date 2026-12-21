@@ -12,7 +12,8 @@ TOOL = ToolSpec(name="submit_actions", description="提交动作",
 
 
 def profile(fmt: str, **kw) -> ModelEndpoint:
-    base = {"openai": "https://api.example.com/v1", "anthropic": "https://api.example.com"}[fmt]
+    base = {"openai": "https://api.example.com/v1", "responses": "https://api.example.com/v1",
+            "anthropic": "https://api.example.com"}[fmt]
     return ModelEndpoint(name="p", format=fmt, base_url=base, api_key="sk-test-123456", model="m", **kw)
 
 
