@@ -30,10 +30,12 @@ def test_compact_window_centres_on_the_running_action():
 
 
 def test_wrap_keeps_words_and_punctuation():
-    lines = wrap("前台 4 人里只有知更鸟是 2 星，星核猎手 2 档已经开了。G16 6击破流萤" * 4, 15, 200)
-    assert len(lines) > 3
-    assert not any(line[:1] in "，。、；：？！）" for line in lines)
-    assert not any(line.endswith("G1") or line.startswith("6 ") for line in lines)   # G16 不拆开
+    sample = "前台 4 人里只有知更鸟是 2 星，星核猎手 2 档已经开了。G16 6击破流萤" * 4
+    for width in (160, 180, 200, 220):
+        lines = wrap(sample, 15, width)
+        assert len(lines) > 3
+        assert not any(line[:1] in "，。、；：？！）" for line in lines)
+        assert not any(line.endswith("G1") or line.startswith("6 ") for line in lines)   # G16 不拆开
 
 
 def view(**kw):
