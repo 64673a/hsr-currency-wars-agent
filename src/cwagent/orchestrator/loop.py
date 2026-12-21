@@ -83,6 +83,7 @@ from ..vision.equipment import (
 )
 from ..vision import garden as chimeras
 from . import situation
+from .current import Current, Progress
 from .pending import PendingDecision
 from .prepare import (
     BENCH_FULL,
@@ -334,6 +335,7 @@ class Trace:
         self._f = (root / "steps.jsonl").open("a", encoding="utf-8")
         self._image_paths: dict[str, str] = {}
         self.stamp: Callable[[dict], None] | None = None   # 写记录前补上耗时(Runner 设置)
+        self.current = Current(root / "current.json")      # 此刻在做什么(游戏内悬浮窗读)
 
     def shot(self, step: int, image: Image.Image) -> str:
         name = f"shots/{step:04d}.jpg"
@@ -420,6 +422,7 @@ class Runner:
         self.settle_frames = settle
         self.ledger = RunLedger(difficulty=difficulty,
                                 simple_items=equipment.simple_names() if equipment is not None else set())
+        self.current: Current = getattr(trace, "current", None) or Current(None)   # 测试里的假 trace 没有对局目录
         self.episode: Episode | None = None
         self._ids = itertools.count(1)
         self._results: list[str] = []     # 上一组操作的执行结果,下一轮交给模型
@@ -927,17 +930,23 @@ class Runner:
         return None
 
     @measured("execute")
-    def execute(self, actions: list[Action], boxes: list[TextBox]) -> list[str]:
+    def execute(self, actions: list[Action], boxes: list[TextBox], progress: Progress | None = None) -> list[str]:
         results = []
-        for a in actions:
+        for i, a in enumerate(actions):
             started = time.monotonic()
             at = self._since_step()
+            if progress is not None:
+                progress.start(i)
             try:
                 results.append(self._raw(a, boxes))
+                if progress is not None:
+                    progress.end(i, results[-1])
             except UserInterrupt:
                 raise
             except Exception as e:  # noqa: BLE001 - 单个操作失败记录下来,交给下一步重新判断
                 results.append(f"{action_text(a)}:失败({e})")
+                if progress is not None:
+                    progress.end(i, results[-1], failed=True)
             finally:
                 self._action_times.append([a.type, round(time.monotonic() - started, 2), at])
         return results
@@ -2359,6 +2368,7 @@ class Runner:
                                      external=bool(profile and profile.format == "external"))
         if self._model_at is None:
             self._model_at = self._since_step()
+        self.current.phase("decide", step=n, screen=screen, node=self._node)
         try:
             decision = self.brain.decide(ep, text, recalled, on_delta=pending.feed, stop=self._stop)
         except LLMStopped as e:
@@ -2400,6 +2410,7 @@ class Runner:
             return screen
         if decision.run_notes:
             self.ledger.set_direction(decision.run_notes)
+            self.current.notes(self.ledger.direction, n)
         if decision.guide:
             self.choose_guide(decision.guide, n)
         self.log(f"[{n}] {screen} | {decision.analysis[:120]}")
@@ -2442,7 +2453,8 @@ class Runner:
             return self.finish(record, screen, actions, boxes, sig)
         self._marks = []
         ep = self.episode
-        result = self.prepare.run(actions, boxes, self._board, final=ep is not None and ep.turns >= ep.max_turns)
+        result = self.prepare.run(actions, boxes, self._board, final=ep is not None and ep.turns >= ep.max_turns,
+                                  progress=self._progress(record, actions))
         if any(a.type in ("refresh", "roll") for a in actions) and not self.prepare.shop:
             self._free_refresh = (None, None)
         self._action_times += result.timings
@@ -2491,9 +2503,18 @@ class Runner:
 
     # ---------------------------------------------------------------- 一步
 
+    def _progress(self, record: dict, actions: list[Action]) -> Progress | None:
+        """模型决策出来的一轮操作:开始执行时把决策和每个操作写进 current.json,执行中逐个更新状态。"""
+        if "decision" not in record or not actions:
+            return None
+        return self.current.act(record["step"], record["decision"], [(action_text(a), a.reason) for a in actions])
+
     def finish(self, record: dict, screen: str, actions: list[Action], boxes: list[TextBox], sig: set[str]) -> str:
         if any(a.type == "pause" for a in actions):
             record["actions"] = [action_text(a) for a in actions]
+            reason = next((a.reason for a in actions if a.type == "pause"), "") or record.get("safety") or ""
+            self.current.phase("pause", step=record.get("step"), screen=screen, node=record.get("node"),
+                               reason=reason)
             self.trace.write(record)
             return "pause"
         waiting = bool(actions) and all(a.type == "wait" for a in actions)
@@ -2501,7 +2522,14 @@ class Runner:
         if not waiting:
             self._waits = 0
         self._marks = []
-        results = self._privilege_actions(actions) if screen == "privilege_choice" else self.execute(actions, boxes)
+        progress = self._progress(record, actions)
+        if screen == "privilege_choice":
+            results = self._privilege_actions(actions)
+            if progress is not None:   # 特权面板一次点完,回执和操作对不上号:都算做完,回执合在最后一条
+                for i in range(len(actions)):
+                    progress.end(i, ";".join(results) if i == len(actions) - 1 else "")
+        else:
+            results = self.execute(actions, boxes, progress)
         record["actions"] = results
         if self._marks:
             record["marks"] = self._marks
@@ -2524,6 +2552,7 @@ class Runner:
         只记行动值、进度、阵亡和敌方机制提示;结束后在本局经历里记一行。记录里只留进入战斗时的那一张截图。"""
         self.close_episode()
         node = record["node"] or self._node
+        self.current.phase("battle", step=n, screen="battle", node=node)
         watcher = BattleWatcher(self.device, self.ocr, classify=lambda im: self.screen_of(im, self.ocr(im)),
                                 log=self.log, stop=lambda: self._stop is not None and self._stop.is_set(),
                                 debug=self.trace.root / "debug")
@@ -2762,6 +2791,7 @@ class Runner:
             self.equipment_reader.top = grid_top(boxes)   # 「装备追踪中」时装备栏下移;这一步之后的读装备都按它
         if screen == "battle":
             return self.watch_battle(n, record, sig)
+        self.current.phase("rule", step=n, screen=screen, node=self._node)
         # 抽卡、商城、充值界面,或开局后离开了对局:不交给模型、不再操作,强制停止保留现场(设计文档 7.1)。
         # 战斗界面不查:左侧行动值条的沙漏图标会被读成「¥」
         reason = safety.check(screen, frame.image, boxes, in_run=self.in_run)

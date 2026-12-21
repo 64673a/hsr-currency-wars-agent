@@ -20,6 +20,8 @@ import {
   type OcrInfo,
   type OcrSettings,
   type OcrTest,
+  type OverlayInfo,
+  type OverlaySettings,
   type Provider,
   type RoleKey,
   type Settings,
@@ -32,6 +34,7 @@ import page from '@/lib/page.module.css';
 import { formatLabel } from '@/lib/providers';
 
 import { ModelDialog, ModelPicker, ProviderDialog } from './dialogs';
+import styles from './settings.module.css';
 
 const ROLES: { key: RoleKey; label: string }[] = [
   { key: 'strategic', label: '战略' },
@@ -380,6 +383,8 @@ function ConfigForm({ settings, models, onSaved }: { settings: Settings; models:
 
       <OcrFields value={s.ocr} onChange={(ocr) => update({ ...s, ocr })} />
 
+      <OverlayFields value={s.overlay} onChange={(overlay) => update({ ...s, overlay })} />
+
       <section className={page.section} aria-labelledby={`${id}-server`}>
         <h2 id={`${id}-server`} className={page.heading}>网页服务</h2>
         <div className={page.fields2}>
@@ -413,6 +418,91 @@ function ConfigForm({ settings, models, onSaved }: { settings: Settings; models:
         </DialogContent>
       </Dialog>
     </>
+  );
+}
+
+const POSITIONS = [
+  { value: 'auto', label: '自动' },
+  { value: 'beside', label: '游戏旁边' },
+  { value: 'inside', label: '游戏里' },
+];
+
+// 游戏内悬浮窗:只在 serve 跑在 Windows 上时出现;预览按表单里还没保存的不透明度和大小画
+function OverlayFields({ value, onChange }: { value: OverlaySettings; onChange: (v: OverlaySettings) => void }) {
+  const id = useId();
+  const [info, setInfo] = useState<OverlayInfo | null>(null);
+
+  useEffect(() => {
+    api<OverlayInfo>('/api/overlay')
+      .then(setInfo)
+      .catch(() => setInfo(null));
+  }, []);
+
+  if (!info?.available) return null;
+  const change = (patch: Partial<OverlaySettings>) => onChange({ ...value, ...patch });
+  const percent = (v: number) => Math.round(v * 100);
+  return (
+    <section className={page.section} aria-labelledby={`${id}-overlay`}>
+      <h2 id={`${id}-overlay`} className={page.heading}>游戏内悬浮窗</h2>
+      <div className={page.fields2}>
+        <div className={page.field}>
+          <span id={`${id}-enabled`} className={page.fieldLabel}>显示悬浮窗</span>
+          <div className={page.switchControl}>
+            <Switch aria-labelledby={`${id}-enabled`} checked={value.enabled} onCheckedChange={(on) => change({ enabled: on })} />
+          </div>
+        </div>
+        <div className={page.field}>
+          <span id={`${id}-position`} className={page.fieldLabel}>位置</span>
+          <SegmentedControl
+            label="位置"
+            options={POSITIONS}
+            value={value.position}
+            onValueChange={(v) => change({ position: v as OverlaySettings['position'] })}
+            fullWidth
+          />
+        </div>
+        <NumberField
+          label="叠在游戏里时的不透明度"
+          suffix="%"
+          min={50}
+          max={100}
+          step={5}
+          value={percent(value.opacity)}
+          onValueChange={(v) => change({ opacity: v / 100 })}
+        />
+        <NumberField
+          label="大小"
+          suffix="%"
+          min={80}
+          max={150}
+          step={10}
+          value={percent(value.size)}
+          onValueChange={(v) => change({ size: v / 100 })}
+        />
+        <div className={page.field}>
+          <span id={`${id}-battle`} className={page.fieldLabel}>战斗中只留状态行</span>
+          <div className={page.switchControl}>
+            <Switch aria-labelledby={`${id}-battle`} checked={value.battle_compact} onCheckedChange={(on) => change({ battle_compact: on })} />
+          </div>
+        </div>
+      </div>
+      {info.hotkey && (
+        <span className={page.rowHint}>
+          {info.hotkey} 在完整、只留状态行、隐藏之间切换
+        </span>
+      )}
+      {info.excluded === false && (
+        <Alert tone="warning" title="只能贴在游戏旁边">
+          这台电脑不支持让悬浮窗不进截图(需要 Windows 10 2004 及以上),旁边放不下时不显示。
+        </Alert>
+      )}
+      {info.error && <Alert tone="danger" title="悬浮窗出错">{info.error}</Alert>}
+      <img
+        className={styles.overlayPreview}
+        src={`/api/overlay/preview.png?opacity=${value.opacity}&size=${value.size}`}
+        alt="悬浮窗预览"
+      />
+    </section>
   );
 }
 

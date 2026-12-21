@@ -860,8 +860,8 @@ class PrepareExecutor:
         return f"拖完以后{slot_text(dst[0], dst[1] + 1)}还是空的", boxes
 
     def run(self, actions: list[Action], boxes: list[TextBox], board: list[Slot] | None, *,
-            final: bool = False) -> PrepareResult:
-        """final:本备战阶段最后一次决策。
+            final: bool = False, progress=None) -> PrepareResult:
+        """final:本备战阶段最后一次决策。progress:执行进度(orchestrator.current.Progress),每个操作开始、做完时更新。
 
         ready 和别的操作一起发时:前面全是程序能核对的操作(CHECKED)而且都成功了,就接着出战;有操作没成功,
         或者有点击、拖拽这类程序核对不了的操作,就先不出战,把实际局面交给模型(最后一次决策例外,前面都成功就出战)。
@@ -892,7 +892,12 @@ class PrepareExecutor:
         popped: str | None = None  # 已经报告过的弹窗
         last: str | None = None    # 最后执行(或停下)的是哪类操作
         star_up_until = 0.0        # 买卡触发升星合成后动画结束的时刻(供后续棋盘操作或回合收尾补等)
+        running = -1               # 正在执行第几个操作(progress 用;队列不会中途插入,按弹出的个数算)
+        mark = 0                   # 它的回执从 out.results 的哪一条开始
         while pending:
+            if progress is not None and running >= 0:
+                progress.end(running, out.results[mark:])
+                running = -1
             a = pending.pop(0)
             last = a.type
             text = action_text(a)
@@ -909,6 +914,9 @@ class PrepareExecutor:
                     out.observe = True
                     break
             started = time.monotonic()
+            if progress is not None:
+                running, mark = len(actions) - len(pending) - 1, len(out.results)
+                progress.start(running)
             if self.phases is not None:
                 self.phases.begin("act:" + a.type)
             try:
@@ -1218,11 +1226,18 @@ class PrepareExecutor:
             except Exception as e:
                 out.results.append(f"{text}:失败({type(e).__name__}: {e})")
                 out.observe = True
+                if progress is not None and running >= 0:
+                    progress.end(running, out.results[mark:], failed=True)
+                    running = -1
                 break
             finally:
                 out.timings.append([a.type, round(time.monotonic() - started, 2)])
                 if self.phases is not None:
                     self.phases.end()
+        if progress is not None:
+            if running >= 0:
+                progress.end(running, out.results[mark:])
+            progress.skip_rest()        # 中途停下(弹窗、没成功、商店没开)时,后面的标成没执行
         if watch and late and popped is None and not out.ready:
             # 最后一步让奇兽花园、梦境交织、巡海游侠第一次凑到某档:弹窗要过一两秒才出来,这里不等的话,
             # 主循环紧接着截的图里还没有弹窗,模型拿到的是旧界面、只能 recheck(2026-12-18 那局 2-7 共舞、3-1 任命)。

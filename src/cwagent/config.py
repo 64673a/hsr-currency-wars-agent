@@ -190,6 +190,16 @@ class StreamSettings(BaseModel):
     hosts: list[str] = Field(default_factory=list)   # 对外通告的地址;留空时用本机各网卡的地址
 
 
+class OverlaySettings(BaseModel):
+    """游戏内悬浮窗(overlay/):在游戏窗口上或旁边显示模型的局势、操作和理由、笔记。"""
+
+    enabled: bool = False
+    position: Literal["auto", "beside", "inside"] = "auto"   # 自动:旁边放得下就贴旁边,否则叠进游戏
+    opacity: float = Field(default=0.9, ge=0.5, le=1.0)      # 叠进游戏时底色的不透明度;贴在旁边时不透明
+    size: float = Field(default=1.0, ge=0.8, le=1.5)         # 面板大小(1080p 下宽 560、正文 15px 的倍数)
+    battle_compact: bool = True                              # 战斗中只留状态行
+
+
 class AppConfig(BaseModel):
     providers: list[ProviderConfig] = Field(default_factory=list)
     models: list[ModelProfile] = Field(default_factory=list)
@@ -199,6 +209,7 @@ class AppConfig(BaseModel):
     server: ServerSettings = Field(default_factory=ServerSettings)
     knowledge: KnowledgeSettings = Field(default_factory=KnowledgeSettings)
     stream: StreamSettings = Field(default_factory=StreamSettings)
+    overlay: OverlaySettings = Field(default_factory=OverlaySettings)
 
     def provider(self, name: str) -> ProviderConfig | None:
         return next((p for p in self.providers if p.name == name), None)
@@ -361,7 +372,8 @@ class ConfigStore:
 
     def update_settings(self, *, roles: Roles | None = None, agent: AgentSettings | None = None,
                         server: ServerSettings | None = None,
-                        knowledge: KnowledgeSettings | None = None, ocr: OcrSettings | None = None) -> AppConfig:
+                        knowledge: KnowledgeSettings | None = None, ocr: OcrSettings | None = None,
+                        overlay: OverlaySettings | None = None) -> AppConfig:
         with self._lock:
             cfg = self.load()
             if roles is not None:
@@ -374,5 +386,7 @@ class ConfigStore:
                 cfg.server = server
             if knowledge is not None:
                 cfg.knowledge = knowledge
+            if overlay is not None:
+                cfg.overlay = overlay
             self.save(cfg)
             return cfg

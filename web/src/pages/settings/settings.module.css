@@ -1,0 +1,2 @@
+/* 悬浮窗预览:图是 1080p 下的实际像素,缩一半显示 */
+.overlayPreview { width: 280px; height: auto; justify-self: start; }

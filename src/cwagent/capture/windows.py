@@ -168,6 +168,11 @@ def find_game_window(exe: str = GAME_EXE):
     return found[0][2]
 
 
+def is_visible(hwnd) -> bool:
+    """窗口还在而且可见(游戏关掉或隐藏后为 False)。"""
+    return bool(_IsWindowVisible(hwnd))
+
+
 def window_info(hwnd) -> WindowInfo:
     rect = _RECT()
     _GetClientRect(hwnd, ctypes.byref(rect))

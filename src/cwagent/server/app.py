@@ -28,6 +28,7 @@ from ..config import (
     KnowledgeSettings,
     ModelProfile,
     OcrSettings,
+    OverlaySettings,
     ProviderConfig,
     Roles,
     ServerSettings,
@@ -70,6 +71,7 @@ class SettingsIn(BaseModel):
     server: ServerSettings | None = None
     knowledge: KnowledgeSettings | None = None
     ocr: OcrSettings | None = None
+    overlay: OverlaySettings | None = None
 
 
 class StopBody(BaseModel):
@@ -142,8 +144,9 @@ def create_app(*, config_store: ConfigStore | None = None, knowledge_path: Path 
                live: LiveStream | None = None, agents_file: Path | None = None,
                prefs_file: Path | None = None, github_transport: httpx.BaseTransport | None = None,
                updater: Callable[..., dict] | None = None, auto_check: bool = False,
-               guide_pool: GuidePool | None = None) -> FastAPI:
-    """updater:源码版一键更新(默认 update.apply_git);auto_check:启动后在后台检查一次更新(cwagent serve 打开)。
+               guide_pool: GuidePool | None = None, overlay: bool = False) -> FastAPI:
+    """updater:源码版一键更新(默认 update.apply_git);auto_check:启动后在后台检查一次更新(cwagent serve 打开);
+    overlay:跑游戏内悬浮窗(cwagent serve 打开,只在 Windows 上起作用)。
     服务退出的方法由 cwagent serve 放在 app.state.shutdown。"""
     store = config_store or ConfigStore()
     kdb = KnowledgeDB(knowledge_path or paths.knowledge_db())
@@ -168,11 +171,26 @@ def create_app(*, config_store: ConfigStore | None = None, knowledge_path: Path 
         from ..knowledge.sync import sync as sync_fn  # noqa: PLW0127
 
     mcp_app, mcp_running = create_mcp(player, agents, prefs)
+    overlay_service = None
+    if overlay:
+        from ..overlay.service import OverlayService
+
+        try:
+            overlay_settings = store.load().overlay
+        except (ConfigError, ValueError):
+            overlay_settings = OverlaySettings()
+        overlay_service = OverlayService(runs.root, overlay_settings, status=player.status)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-        async with mcp_running():
-            yield
+        if overlay_service is not None:
+            overlay_service.start()
+        try:
+            async with mcp_running():
+                yield
+        finally:
+            if overlay_service is not None:
+                overlay_service.stop()
 
     app = FastAPI(title="货币战争 agent", version=__version__, docs_url="/api/docs", openapi_url="/api/openapi.json",
                   lifespan=lifespan)
@@ -559,7 +577,7 @@ def create_app(*, config_store: ConfigStore | None = None, knowledge_path: Path 
 
     def settings_out(cfg) -> dict[str, Any]:
         return {"roles": cfg.roles, "agent": cfg.agent, "server": cfg.server, "knowledge": cfg.knowledge,
-                "ocr": cfg.ocr}
+                "ocr": cfg.ocr, "overlay": cfg.overlay}
 
     @app.get("/api/config")
     def config_get() -> dict[str, Any]:
@@ -569,11 +587,47 @@ def create_app(*, config_store: ConfigStore | None = None, knowledge_path: Path 
     def config_put(body: SettingsIn) -> dict[str, Any]:
         try:
             cfg = store.update_settings(roles=body.roles, agent=body.agent, server=body.server,
-                                        knowledge=body.knowledge, ocr=body.ocr)
+                                        knowledge=body.knowledge, ocr=body.ocr, overlay=body.overlay)
         except ConfigError as e:
             raise _bad(e) from None
         ocr_configure(cfg.ocr.device, cfg.ocr.adapter)
+        if overlay_service is not None:
+            overlay_service.apply(cfg.overlay)
         return settings_out(cfg)
+
+    # ------------------------------------------------------------ 游戏内悬浮窗
+
+    @app.get("/api/overlay")
+    def overlay_status() -> dict[str, Any]:
+        if overlay_service is None:
+            return {"available": False, "running": False}
+        return overlay_service.info()
+
+    @app.get("/api/overlay/preview.png")
+    def overlay_preview(opacity: float = Query(0.9, ge=0.5, le=1.0),
+                        size: float = Query(1.0, ge=0.8, le=1.5)) -> Response:
+        """按设置画一张悬浮窗(1080p 下的大小):最近一局有记录就画它此刻的样子,没有就画示例。"""
+        from io import BytesIO
+
+        from ..jsonfile import read_dict
+        from ..overlay.render import Style, render
+        from ..overlay.service import sample_view
+        from ..overlay.state import build
+
+        view = None
+        for summary in runs.list()[:5]:
+            d = runs.root / summary["id"]
+            if (d / "current.json").is_file():
+                view = build(d, read_dict(d / "meta.json"), bool(summary["live"]))
+                if view.analysis or view.notes:
+                    break
+                view = None
+        out = render(view or sample_view(), Style(scale=size, opacity=opacity,
+                                                  footer="Ctrl+Alt+F10 停止 · Ctrl+Alt+H 切换"),
+                     max_height=round(950 * size))
+        buf = BytesIO()
+        out.image.save(buf, "PNG")
+        return Response(buf.getvalue(), media_type="image/png", headers={"Cache-Control": "no-store"})
 
     # ------------------------------------------------------------ 文字识别
 

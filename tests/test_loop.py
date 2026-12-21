@@ -161,6 +161,12 @@ def test_runner_reflexes_and_episode(tmp_path):
     assert "菇菇兔" in brain.ledger                                    # 开场时模型看到了本局档案
     lines = (tmp_path / "run" / "steps.jsonl").read_text(encoding="utf-8").splitlines()
     assert len(lines) == 4 and (tmp_path / "run" / "shots" / "0001.jpg").exists()
+    import json
+    cur = json.loads((tmp_path / "run" / "current.json").read_text(encoding="utf-8"))
+    assert cur["notes"] == "主 C 走那刻夏" and cur["notes_step"] == 3          # 模型写的笔记和是第几步写的
+    assert [(x["text"], x["state"]) for x in cur["decision"]["actions"]] == [
+        ("点击「追击概念股」", "done"), ("点击「确认」", "done")]
+    assert cur["phase"] == "rule" and cur["screen"] == "settlement"            # 最后一步是程序处理结算界面
 
 
 def test_blank_and_popup_screens_skip_model(tmp_path):
@@ -236,6 +242,13 @@ def test_prepare_semantic_actions(tmp_path):
     assert runner.episode is None
     assert any(h.startswith("[1-3 备战]") and "操作:买商店第 2 格(黄泉);备战席1号 → 前台1号;出战" in h
                for h in runner.ledger.history)
+    # 游戏内悬浮窗读的 current.json:这一轮的操作逐个做完,回执是程序的执行结果
+    import json
+    cur = json.loads((tmp_path / "run" / "current.json").read_text(encoding="utf-8"))
+    acts = cur["decision"]["actions"]
+    assert [x["state"] for x in acts] == ["done", "done", "done"]
+    assert [x["text"] for x in acts] == ["买商店第 2 格", "备战席1号 → 前台1号", "出战"]
+    assert acts[0]["receipt"] == "买商店第 2 格(黄泉)" and cur["decision"]["analysis"] == "想好了"
 
 
 def test_ready_waits_when_the_batch_cannot_be_checked():

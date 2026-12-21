@@ -116,6 +116,26 @@ export interface Settings {
   server: { host: string; port: number };
   knowledge: { max_lineups: number; request_interval: number };
   ocr: OcrSettings;
+  overlay: OverlaySettings;
+}
+
+/** 游戏内悬浮窗(后端 overlay/) */
+export interface OverlaySettings {
+  enabled: boolean;
+  position: 'auto' | 'beside' | 'inside';
+  opacity: number;
+  size: number;
+  battle_compact: boolean;
+}
+
+export interface OverlayInfo {
+  available: boolean;
+  running: boolean;
+  mode?: 'full' | 'compact' | 'hidden';
+  hotkey?: string;
+  /** 不进截图设置成功;false 时只贴在游戏旁边 */
+  excluded?: boolean | null;
+  error?: string | null;
 }
 
 export interface OcrSettings {
