@@ -68,7 +68,7 @@ from .macros import (
     read_hp_detail,
     survey_plane,
 )
-from ..vision.boxes import CLOSE_POINT, item_slots
+from ..vision.boxes import CLOSE_POINT, item_slots, read_panel
 from ..vision.equipment import (
     HACK_MOD,
     ROW_Y,
@@ -305,6 +305,19 @@ def prep_banner(boxes: list[TextBox]) -> bool:
     return any(x <= b.x <= x + w and y <= b.y <= y + h and re.search(r"备战阶|战阶段", b.text) for b in boxes)
 
 
+def forced_panel_text(boxes: list[TextBox], forced: tuple[int, str, list[str]] | None) -> str:
+    """备战界面上开着的道具选择面板(聘用书打开后必须选完才能关,程序点开看时关不掉):告诉模型要当场选、怎么选。
+    没有面板返回空串。"""
+    panel = read_panel(boxes)
+    if panel is None:
+        return ""
+    title, options = panel
+    names = "、".join(o.text for o in options) or "选项没读出来,看截图"
+    index = forced[0] if forced is not None else 1
+    return (f"道具的选择面板开着:「{title}」,可选 {names}。这个道具打开后必须选一个才能关闭,选完之前商店、上下场等操作都用不了;"
+            f"先用 take 选(index 填 {index},text 填选项名)。")
+
+
 def _is_item(s: Slot, boxes: list[TextBox]) -> bool:
     """备战席里带「开启」的是武装箱一类的道具(维护者告知),头像比对会把它认成某个角色。"""
     return s.zone == "bench" and any(b.text == "开启" and abs(b.x - s.x) < 0.035 and abs(b.y - s.y) < 0.065
@@ -466,6 +479,7 @@ class Runner:
         self._crystal_full: tuple[str, int] | None = None      # (节点, 剩几个):备战席满了,晶矿里的角色放不下
         self._ready_checked: str | None = None                 # 出战前已经检查过晶矿的节点
         self._prep_settled: str | None = None                  # 回合开头的横幅和商店自动展开已经过去的节点
+        self._forced: tuple[int, str, list[str]] | None = None  # 点开后关不掉的道具面板:(备战席几号, 道具名, 选项)
         self._ready_at = 0.0                                   # 上一次点出战的时间(之后的过场不问模型)
         self._opens: dict[str, int] = {}                       # 每个节点开过几次备战回合
         self._hud_seen: tuple[str | None, int | None] = (None, None)   # (节点, 生命值):商店收起时读到的
@@ -984,6 +998,11 @@ class Runner:
             lines[0] += f",小队生命 认不出(上一场 {self._after[0]} 结算后是 {self._after[2]})"
         if self.insurance_text():
             lines[0] += f",{self.insurance_text()}"
+        forced = forced_panel_text(boxes, self._forced)
+        if forced:
+            lines.append(forced)
+        else:
+            self._forced = None
         names: list[str] = []
         shop = self.prepare.shop_now(boxes)
         free_refresh: int | None = None
@@ -1350,6 +1369,8 @@ class Runner:
     def _peek_items(self, n: int, boxes: list[TextBox]) -> tuple | None:
         """备战席里没看过的道具(武装箱等)先点开看选项、不选:模型据此决定现在开还是留着凑配方。
         动过画面(收商店、点开道具)就返回最新的(画面, 文字),没动返回 None。"""
+        if read_panel(boxes) is not None:
+            return None                                # 有道具面板开着(聘用书要当场选):别再点别的道具
         here = item_slots(boxes)
         touched = False
         if any(i not in self.ledger.items for i in here):
@@ -1374,6 +1395,10 @@ class Runner:
             touched = True
             if seen:
                 self.log(f"[{n}] 备战席{index}号 {seen[0]}:{'、'.join(seen[1])}")
+            if result.forced is not None:
+                self._forced = result.forced
+                self.log(f"[{n}] 备战席{index}号 {seen[0]} 打开后关不掉,交给模型当场选")
+                break
         self.ledger.items.update(result.seen)
         if not touched:
             return None
@@ -1531,6 +1556,9 @@ class Runner:
             boxes = self.ocr(frame.image)
             if classify(boxes) != "prepare":
                 return None
+            if read_panel(boxes) is not None:
+                self.log("备战席道具的选择面板开着(要选完才能关),固定流程先跳过")
+                return None
             if self.prepare.shop_now(boxes):
                 self.prepare.set_shop(PrepareResult(), boxes, False)
                 self._prep_settled = node       # 自动展开已经发生(或本来就开着):收起以后不会再自己弹
@@ -1574,7 +1602,7 @@ class Runner:
     def macros(self, image, boxes: list[TextBox], node: str | None) -> str | None:
         """备战回合开始先做的固定流程(先确保商店收起):新位面先收集节点序列,再开晶矿(M7A 的时机:
         每个备战回合一开始、买东西之前先开)。做了什么就返回说明(这一步不再问模型),什么都没做返回 None。"""
-        if not node:
+        if not node or read_panel(boxes) is not None:   # 道具面板开着(聘用书要当场选):先交给模型
             return None
         plane = node.split("-")[0]
         full = self._crystal_full is not None and self._crystal_full[0] == node   # 等模型腾出备战席,出战前再开
@@ -2233,7 +2261,7 @@ class Runner:
             # 固定流程做完了(或这轮没有固定流程),再把角色商店打开给模型看。
             # 原来是在每轮开头就打开、紧接着固定流程又要求收起来,一开一收来回点,画面一直在闪
             # (维护者 2026-11-16 看到的「一直点商店」);现在只有真的要做固定流程时才收一次。
-            if not self.prepare.shop_now(boxes):
+            if not self.prepare.shop_now(boxes) and read_panel(boxes) is None:
                 frame = self._grab()
                 boxes = self.ocr(frame.image)
                 now = self.screen_of(frame.image, boxes)
@@ -2431,6 +2459,8 @@ class Runner:
         for role, item in result.equipped:
             self.ledger.equip(role, item, self.equipment.merge if self.equipment else None)
         self.ledger.items.update(result.seen)
+        if result.forced is not None:
+            self._forced = result.forced
         for index in result.taken:
             self.ledger.items.pop(index, None)
         if result.ready:

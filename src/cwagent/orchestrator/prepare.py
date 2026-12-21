@@ -51,6 +51,7 @@ READY_DEFERRED = "出战:这一轮没有出战。"
 # 程序执行后能核对结果的操作:同一批里只有这些、而且都成功了,ready 就接着出战(报告 P1-6,维护者 2026-11-19 同意)
 CHECKED = {"buy", "sell", "move", "buy_exp", "compose", "equip", "take"}
 ITEM_PREFIX = "道具"      # 备战席里带「开启」的武装箱等道具(loop.perceive 标出来的),不是角色
+MUST_PICK = "聘用书"      # 打开后必须选一个才能关闭的道具(维护者 2026-12-21),不能点开看完再留着
 REFUSED = "不可调整|无法上阵|无法移动"   # 拖动被游戏拒绝时界面中间的提示(2026-11-15 实机:「当前情况下不可调整」)
 BEHIND_SHOP = {"选择主角", "出战"}   # 右下的按钮,商店展开时被挡住(2026-11-16 外部 agent 实测:点了没反应)
 UNDERSTAFFED = "人数未达上限"    # 出战时的「可出战角色人数未达上限,是否确认出战?」(实机文字在 0.498, 0.473)
@@ -134,6 +135,7 @@ class PrepareResult:
     equipped: list[tuple[str, str]] = field(default_factory=list)   # (角色, 装备):这次给谁装了什么
     seen: dict[int, tuple[str, list[str]]] = field(default_factory=dict)   # 备战席几号:(道具名, 选项)
     taken: list[int] = field(default_factory=list)                         # 已经开掉的道具格子
+    forced: tuple[int, str, list[str]] | None = None   # 点开后关不掉、必须当场选的道具面板:(备战席几号, 道具名, 选项)
     sold: list[str] = field(default_factory=list)                          # 卖掉的角色名(清掉他的装备记录)
     ready_image: object = None   # 点出战前(商店已收起)截的画面:出战时的站位、金币按它读
     timings: list[list] = field(default_factory=list)   # 每个操作的用时 [类型, 秒]
@@ -958,6 +960,19 @@ class PrepareExecutor:
                             occupied[("bench", free[0])] = name or "新买的角色"
                             slot_copies[("bench", free[0])] = added
                     out.results.append(f"{text}" + (f"({name})" if name else ""))
+                elif a.type in ("open", "take") and (opened := read_panel(self._glance())) is not None:
+                    # 道具的选择面板已经开着(聘用书打开后必须选完才能关):道具已经不在备战席上,直接在面板上选
+                    title, options = opened
+                    if a.type == "open":
+                        out.results.append(f"{text}:{title}的选择面板开着,可选 {'、'.join(o.text for o in options)};"
+                                           "必须选一个才能关闭,用 take 选")
+                        continue
+                    got = self.take(out, 0.0, 0.0, a.text or "", panel=opened)
+                    out.results.append(f"{text}:{got}")
+                    if got.startswith("拿到"):
+                        out.taken.append(a.index)
+                    out.observe = True        # 选出来的角色进了哪一格程序没跟踪:先把新局面交回去
+                    break
                 elif a.type in ("move", "sell", "open", "take"):
                     src = (a.zone, a.index - 1)
                     if occupied is not None and src not in occupied:
@@ -984,6 +999,10 @@ class PrepareExecutor:
                         continue
                     if a.type == "open":
                         seen = self.peek(out, layout[src].x, layout[src].y, a.index)
+                        if out.forced is not None:
+                            out.results.append(f"{text}:{seen[0]},可选 {'、'.join(seen[1])}"
+                                               "(打开后必须选一个才能关闭,面板现在开着,用 take 选)")
+                            break
                         out.results.append(f"{text}:" + (f"{seen[0]},可选 {'、'.join(seen[1])}(没选,道具留着)"
                                                          if seen else "没有打开选择面板"))
                         continue
@@ -994,7 +1013,8 @@ class PrepareExecutor:
                             out.taken.append(a.index)
                             if occupied is not None:
                                 occupied.pop(src, None)
-                        out.observe = not got.startswith("拿到")
+                        # 没拿成,或者从聘用书里选了角色(进了哪一格程序没跟踪):先把新局面交回去
+                        out.observe = not got.startswith("拿到") or MUST_PICK in got
                         if out.observe:
                             break
                         continue
@@ -1245,34 +1265,49 @@ class PrepareExecutor:
         return panel
 
     def peek(self, out: PrepareResult, x: float, y: float, index: int) -> tuple[str, list[str]] | None:
-        """点开道具看选项,不选,点空白处收起(道具留着)。返回(道具名, 选项)。"""
+        """点开道具看选项,不选,点空白处收起(道具留着)。返回(道具名, 选项)。
+
+        聘用书打开后必须选一个才能关闭,点空白关不掉(维护者 2026-12-21;那局 3-5 程序点开看完关不上,
+        接着开商店一直提示「该状态下不可使用」,卡住)。这类面板,以及点了空白还开着的面板,不再去关,
+        记进 out.forced、停下来交给模型当场选。"""
         panel = self._open(out, x, y)
         if panel is None:
             return None
         title, options = panel
-        self._click(out, *CLOSE_POINT)
-        self.sleep(0.6)
         seen = (title, [o.text for o in options])
-        out.seen[index] = seen
+        if MUST_PICK not in title:
+            self._click(out, *CLOSE_POINT)
+            _, closed = self._until(lambda b: read_panel(b) is None, tries=6)
+            if closed:
+                out.seen[index] = seen
+                return seen
+        out.forced = (index, *seen)
+        out.observe = True
         return seen
 
-    def take(self, out: PrepareResult, x: float, y: float, name: str) -> str:
+    def take(self, out: PrepareResult, x: float, y: float, name: str,
+             panel: tuple[str, list[TextBox]] | None = None) -> str:
         """点开道具,选名字为 name 的选项。返回结果说明(成功时以「拿到」开头)。
         拿的是装备时等它飞进装备栏再返回:面板一关就紧接着合成,装备栏里还没有它,报「凑不齐材料」、
-        合成前后件数也对不上(2026-12-18 那局 1-9、2-4)。"""
+        合成前后件数也对不上(2026-12-18 那局 1-9、2-4)。
+        panel:已经开着的选择面板(关不掉的聘用书等),直接在上面选,不点备战席。"""
         bag = None
         if self.equipment is not None and name in self._gear():
             try:
                 bag = len(self.equipment.read(self._grab().image))
             except Exception:  # noqa: BLE001 - 读不了装备栏就不等
                 bag = None
-        panel = self._open(out, x, y)
+        locked = panel is not None
         if panel is None:
-            return "没有打开选择面板"
+            panel = self._open(out, x, y)
+            if panel is None:
+                return "没有打开选择面板"
         title, options = panel
         pick = next((o for o in options if o.text == name), None) or next((o for o in options if name and name in o.text),
                                                                           None)
         if pick is None:
+            if locked or MUST_PICK in title:
+                return f"{title}里没有「{name}」,可选 {'、'.join(o.text for o in options)}(面板还开着,必须选一个才能关闭)"
             self._click(out, *CLOSE_POINT)
             self.sleep(0.6)
             return f"{title}里没有「{name}」,可选 {'、'.join(o.text for o in options)}(没选,道具留着)"

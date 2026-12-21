@@ -408,6 +408,127 @@ def test_open_and_take_default_zone_to_bench():
     assert out.results[1].endswith("拿到 幸运星(来自简易武装箱)") and out.taken == [1] and game.taken == "幸运星"
 
 
+HIRE = [("5费聘用书", 0.533, 0.055), ("请选择1个", 0.533, 0.090), ("黑市主理人", 0.316, 0.259), ("该状态下不可使用", 0.5, 0.276),
+        ("千星商会", 0.311, 0.321), ("翡翠", 0.280, 0.354), ("克拉拉", 0.426, 0.353), ("雪衣", 0.560, 0.353),
+        ("不死途", 0.706, 0.353)]   # 2026-12-21 那局 3-5 第 140 步实机读到的
+
+
+class HireGame:
+    """假游戏:点开聘用书后道具离开备战席,点空白关不掉,只有选一个角色才关。title 换成别的道具名也一样关不掉。"""
+
+    def __init__(self, title="5费聘用书"):
+        self.panel, self.taken, self.actions = False, None, []
+        self.page = [(title, *HIRE[0][1:])] + HIRE[1:]
+
+    def grab(self):
+        return Frame(image=Image.new("RGB", (8, 8)), timestamp=0)
+
+    def click(self, x, y, *, button="left"):
+        self.actions.append((round(x, 3), round(y, 3)))
+        if not self.panel and not self.taken and abs(x - 0.2285) < 0.01 and y > 0.8:
+            self.panel = True
+        elif self.panel and 0.2 < y < 0.37:
+            self.taken = min(HIRE[5:], key=lambda p: abs(p[1] - x))[0]
+            self.panel = False
+
+    def ocr(self, image):
+        return tb(self.page if self.panel else [] if self.taken else [("开启", 0.228, 0.870)])
+
+
+def test_hiring_book_must_be_picked_once_opened():
+    """聘用书打开后必须选一个才能关闭(维护者 2026-12-21;那局程序点开看完关不上,接着一直卡住):
+    看的时候不去关,交给模型当场选;面板开着时 take 直接在面板上选,不再管备战席那一格(道具已经离开备战席)。"""
+    from cwagent.vision.board import Slot
+
+    game = HireGame()
+    ex = PrepareExecutor(game, game.ocr, raw=lambda a, b: "", sleep=lambda s: None)
+    board = [Slot("bench", 0, 0.2285, 0.845, "道具(可开启)", None, 0.66)]
+    out = ex.run([Action(type="open", index=1), Action(type="buy", slot=1)], [], board)
+    assert game.panel and out.forced == (1, "5费聘用书", ["翡翠", "克拉拉", "雪衣", "不死途"])
+    assert "必须选一个才能关闭" in out.results[0] and len(out.results) == 1 and out.observe   # 后面的操作先不做
+    assert out.seen == {}                                                   # 不算「还没开的道具」
+
+    clicks = len(game.actions)
+    out = ex.run([Action(type="take", index=1, text="五星角色")], [], [])
+    assert "必须选一个才能关闭" in out.results[0] and game.panel and len(game.actions) == clicks   # 没有就不乱点
+    out = ex.run([Action(type="take", index=1, text="雪衣")], [], [])      # 那一格已经空了也能选
+    assert out.results[0].endswith("拿到 雪衣(来自5费聘用书)") and game.taken == "雪衣" and out.observe
+
+
+def test_item_panel_that_will_not_close_is_handed_over():
+    """不认识的道具点了空白还开着,同样当成必须当场选的面板,不接着点别的。"""
+    from cwagent.vision.board import Slot
+
+    game = HireGame(title="专家邀请函")
+    ex = PrepareExecutor(game, game.ocr, raw=lambda a, b: "", sleep=lambda s: None)
+    out = ex.run([Action(type="open", index=1)], [], [Slot("bench", 0, 0.2285, 0.845, "道具(可开启)", None, 0.66)])
+    assert out.forced is not None and out.forced[1] == "专家邀请函" and game.panel and out.seen == {}
+
+
+def test_peek_items_stops_at_a_hiring_book(tmp_path, monkeypatch):
+    """备战席上有两本聘用书(2026-12-21 那局 3-5 晶矿开出两本):点开第一本关不掉时不能接着点第二本。
+    原来接着点,第一本的面板还开着,就把它的选项记成了第二本的,之后程序以为第二本看过了、不再点,
+    模型拿着错的选项,3-6 自己打开才发现不一样。"""
+    from cwagent.vision.boxes import BENCH_X
+
+    class Two:
+        def __init__(self):
+            self.panel, self.actions = False, []
+
+        def grab(self):
+            return Frame(image=Image.new("RGB", (8, 8)), timestamp=0)
+
+        def click(self, x, y, *, button="left"):
+            self.actions.append((round(x, 3), round(y, 3)))
+            if not self.panel and abs(x - BENCH_X[2]) < 0.01 and y > 0.8:
+                self.panel = True               # 第一本(3 号)打开后离开备战席,点空白关不掉
+
+        def drag(self, *a, **k):
+            pass
+
+        def move(self, *a, **k):
+            pass
+
+    game = Two()
+
+    def ocr(image, region=None):
+        bench = [("开启", BENCH_X[3], 0.881)] + ([] if game.panel else [("开启", BENCH_X[2], 0.881)])
+        return tb([("备战阶段", 0.149, 0.065), ("3-5", 0.149, 0.1), ("商店", 0.845, 0.909)] + bench
+                  + (HIRE if game.panel else []))
+
+    r = Runner(game, object(), Trace(tmp_path / "run"), ocr=ocr, settle=False, log=lambda m: None)
+    monkeypatch.setattr(r, "ready_prepare", lambda **_: (game.grab(), ocr(None)))
+    r._peek_items(140, ocr(None))
+    assert r._forced == (3, "5费聘用书", ["翡翠", "克拉拉", "雪衣", "不死途"]) and r.ledger.items == {}
+    assert not any(abs(x - BENCH_X[3]) < 0.01 for x, _ in game.actions)          # 第二本没点
+    assert r._peek_items(141, ocr(None)) is None                                 # 面板开着时不再点道具
+
+
+def test_open_item_panel_stops_routines_and_tells_the_model(tmp_path):
+    """备战界面上开着道具面板时:固定流程、开商店都不做(原来开商店一直提示「该状态下不可使用」、当成开场动画在等),
+    局面里告诉模型要当场选、怎么选。"""
+    from cwagent.orchestrator.loop import forced_panel_text
+
+    panel = tb([("备战阶段", 0.149, 0.065), ("3-5", 0.149, 0.1), ("出战", 0.947, 0.694)] + HIRE)
+    text = forced_panel_text(panel, (3, "5费聘用书", []))
+    assert "「5费聘用书」,可选 翡翠、克拉拉、雪衣、不死途" in text and "index 填 3" in text and "必须选一个" in text
+    assert forced_panel_text(tb([("备战阶段", 0.149, 0.065)]), None) == ""
+
+    class Dev:
+        actions = []
+
+        def grab(self):
+            return Frame(image=Image.new("RGB", (8, 8)), timestamp=0)
+
+        def click(self, *a, **k):
+            self.actions.append(a)
+
+    dev = Dev()
+    r = Runner(dev, object(), Trace(tmp_path / "run"), ocr=lambda image, region=None: panel, settle=False, log=lambda m: None)
+    r._node = "3-5"
+    assert r.ready_prepare() is None and r.macros(None, panel, "3-5") is None and dev.actions == []
+
+
 def test_with_boxes_example(db):
     """维护者的例子:手里有折叠小刀,箱子里有幸运星 → 能凑成高周波电锯。"""
     con = sqlite3.connect(db)
