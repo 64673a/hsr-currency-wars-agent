@@ -112,6 +112,46 @@ def test_book_combos_and_advice(db):
     assert "攻略" not in text and "阿格莱雅" not in text
 
 
+@pytest.mark.parametrize("mode,guides", [("external", True), ("openai", True), ("external", False)])
+def test_equipment_stats_delivery(db, tmp_path, mode, guides):
+    from types import SimpleNamespace
+
+    from cwagent.brain.screen_agent import ScreenAgent
+    from cwagent.config import ModelEndpoint
+    from cwagent.vision.board import Slot
+
+    from .test_ledger_current import Index, episode
+
+    brain = ScreenAgent(ModelEndpoint(name="m", format=mode), Index(), [], "")
+    board = [Slot("front", 0, 0.41, 0.45, name="阿格莱雅", score=0.9, stars=1)]
+    portraits = SimpleNamespace(counts={}, read=lambda *a, **kw: board)
+    runner = Runner(None, brain, Trace(tmp_path / "run"), ocr=lambda img: [], equipment=EquipmentBook(db),
+                    portraits=portraits, guides=object() if guides else None)
+    runner.equipment_reader = SimpleNamespace(read=lambda image: [])
+    img = screen()
+    hints, _, names = runner.perceive(img, [], "1-1")
+    ep = episode(1, "prepare")
+    ep.annotation = "## 截图标号\n1=出战"
+    first, _ = brain.opening(ep, [], ledger=runner.ledger, hints=hints, names=names)
+    row = "阿格莱雅(终阵 2 篇,其中 2 篇配了装备)"
+    assert first.count(row) == int(guides)
+    ep.annotation = "## 截图标号\n1=确认"
+    hints, _, names = runner.perceive(img, [], "1-1")
+    second, _ = brain.observation(ep, [], [], screen="prepare", hints=hints, names=names)
+    assert "1=确认" in second and "装备栏(右上角" in second
+    assert second.count(row) == int(guides and mode == "openai")
+    assert ep.snapshot.count(row) == int(guides)
+    if mode == "external" and guides:
+        runner.ledger.add_equipment_stats(["- 新角色(终阵 1 篇,其中 1 篇配了装备):红钻 1"])
+        third, _ = brain.observation(ep, [], [], screen="prepare", hints=hints, names=names)
+        assert third.count("红钻 1") == 1 and row not in third and "已移除" not in third
+        assert ep.snapshot.count("红钻 1") == ep.snapshot.count(row) == 1
+        next_ep = episode(2, "prepare")
+        opening, _ = brain.opening(next_ep, [], ledger=runner.ledger, hints=hints, names=names)
+        assert row not in opening and "红钻 1" not in opening
+        assert next_ep.snapshot.count(row) == next_ep.snapshot.count("红钻 1") == 1
+
+
 class Bag:
     """假装备栏:executor 每次 read 都返回当前的物品;device 的拖动和点击改变它。"""
 

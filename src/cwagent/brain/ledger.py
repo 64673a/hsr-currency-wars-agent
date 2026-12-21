@@ -94,7 +94,8 @@ class RunLedger:
     strategies: list[str] = field(default_factory=list)      # 拿到的投资策略
     spotlights: list[str] = field(default_factory=list)      # 选过的主角光环
     held: list[str] = field(default_factory=list)            # 道具栏里的道具(最近一次读到的)
-    delivered: dict[str, int] = field(default_factory=dict)  # 外部 agent 已接收的经历、事实条数
+    equipment_stats: list[str] = field(default_factory=list)  # 外部 agent 的常配装备统计,攻略池在局内固定
+    delivered: dict[str, int] = field(default_factory=dict)  # 外部 agent 已接收的经历、事实和装备统计条数
     updated_facts: list[str] = field(default_factory=list)   # 已发给外部 agent 后被原位更正的事实
     delivered_entries: set[str] = field(default_factory=set)        # 外部 agent 收到过说明的条目
     delivered_levels: dict[str, set[str]] = field(default_factory=dict)  # 外部 agent 已收到过的条目级别(支持由浅入深补发)
@@ -321,10 +322,25 @@ class RunLedger:
         current = [self.lessons[c] for c in self.active if c in self.lessons]
         return (LESSONS_TITLE + "\n" + "\n".join(current)) if current else ""
 
+    def add_equipment_stats(self, rows: list[str]) -> None:
+        for row in rows:
+            if row not in self.equipment_stats:
+                self.equipment_stats.append(row)
+
+    def render_equipment_stats(self, *, delta: bool = False) -> str:
+        """常配装备独立于当前装备栏,快照保留本局已见的统计。"""
+        rows = self.equipment_stats
+        if delta and rows:
+            rows = rows[self.delivered.get("equipment_stats", 0):]
+            self.delivered["equipment_stats"] = len(self.equipment_stats)
+        if not rows:
+            return ""
+        return "## 攻略常配装备(本局见过的角色,数字是配这件的篇数)\n" + "\n".join(rows)
+
     def render(self, *, with_stats: bool = True) -> str:
         """从稳定到易变:本局经历(只追加)、整局已知事实(偶尔追加)、当前相关的条目说明和经验、当前状态。"""
         parts = [self.render_history(), self.render_facts(), self.render_entries(with_stats=with_stats),
-                 self.render_lessons(), self.render_state()]
+                 self.render_equipment_stats(), self.render_lessons(), self.render_state()]
         return "\n\n".join(p for p in parts if p)
 
     def render_delta(self) -> str:
@@ -357,6 +373,8 @@ class RunLedger:
             for n in new:
                 self.delivered_entries.add(n)
                 self.delivered_levels.setdefault(n, set()).add(self.entry_levels.get(n, "full"))
+        if stats := self.render_equipment_stats(delta=True):
+            parts.append(stats)
         active = tuple(c for c in self.active if c in self.lessons)
         if active != self.delivered_lessons:
             prev_set = set(self.delivered_lessons)

@@ -715,8 +715,7 @@ class ScreenAgent:
             episode.cache_at = book.stable_len()
             # 选策略、遭遇、主角光环界面不买新角色,角色条目保留技能说明但省掉攻略统计
             with_stats = episode.screen in ("prepare", "supply", "environment_choice", "rail_shop", "black_market")
-            full = book.render(with_stats=with_stats)
-            head = [book.render_delta() if external else full]
+            head = [book.render_delta() if external else book.render(with_stats=with_stats)]
             episode.snapshot = book.render()
         else:
             episode.lessons = {code for code, _ in hits}
@@ -780,9 +779,11 @@ class ScreenAgent:
                     if code not in episode.book.active:
                         episode.book.active.append(code)
         parts.append(self._ask(episode))
-        text = "\n\n".join(parts)
         if episode.book is not None:   # 压缩上下文后靠 snapshot 恢复,要完整的局面
             episode.snapshot = episode.book.render() + "\n\n" + "\n\n".join(whole + parts[2:])
+            if stats := episode.book.render_equipment_stats(delta=True):
+                parts.insert(2, stats)
+        text = "\n\n".join(parts)
         episode.recalled_ids = [m.id for _, m in hits]
         return text, [f"[{m.kind}] {m.title}" for _, m in hits]
 

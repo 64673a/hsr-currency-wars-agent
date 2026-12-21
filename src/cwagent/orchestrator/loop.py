@@ -1103,9 +1103,13 @@ class Runner:
             self.prepare.bag_seen = [i.name for i in items]   # 模型按这一栏给编号;执行时装备栏变了就先停下
             bag_simple = any(i.name and self.equipment.category(i.name) == "简易装备" for i in items)
             state["equipment"] = [{"index": i.index, "name": i.name, "score": round(i.score, 2)} for i in items]
-            # 场上、备战席角色的攻略常配装备随装备栏附上;关掉攻略时不附(对比实验不漏攻略信息)
-            text, equip_names = self.equipment.describe(items, names if self.guides is not None else [],
-                                                        self.ledger.items)
+            # MCP 的常配装备随档案增量交付,不参与装备栏和截图标号的差分。
+            roles = names if self.guides is not None else []
+            endpoint = getattr(self.brain, "endpoint", None)
+            if roles and endpoint and endpoint(role_of("prepare")).format == "external":
+                self.ledger.add_equipment_stats(self.equipment.advice(roles))
+                roles = []
+            text, equip_names = self.equipment.describe(items, roles, self.ledger.items)
             lines.append(text)
             names = names + equip_names
             aha_lines = self._aha_lines(image, shop, items, cards)
