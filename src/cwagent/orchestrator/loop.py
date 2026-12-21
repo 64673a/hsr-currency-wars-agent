@@ -143,6 +143,9 @@ CONFIRM_TEXTS = ("确认", "确认选择", "确认更换")   # 选项界面的�
 LIT_TRIES = 8              # 点确认前等它亮起来最多看几眼(一眼约 0.2 秒)
 CAMERA_WAIT = 3.0          # 进备战后最多等几秒镜头和商店开合对上
 READY_SECONDS = 8          # 关键操作前等界面静下来最多等几秒
+# 备战回合开头(1-1 除外)棋盘中间先播约 1.5 秒「备战阶段」横幅,横幅消失约 0.5 秒后商店自动展开(2026-12-21 录像)
+SHOP_AFTER_BANNER = 1.5    # 横幅消失后再等几秒(等商店自动展开)才算就绪
+SHOP_AUTO_WAIT = 5.0       # 这个节点还没见过横幅和商店展开时至少等几秒(横幅一般在进备战界面后 2~4 秒才播)
 ENV_EFFECT = 3.0           # 刚进投资环境选择时的特效时长(秒)
 INVEST_WAITS = 8           # 投资界面最多等几次(每次 0.5 秒)三张卡都翻出来
 DETAIL_PER_NODE = 3        # 每个节点最多点开几张认不出的卡看详情
@@ -293,6 +296,13 @@ def overlay_texts(boxes: list[TextBox]) -> list[str]:
     return [b.text for b in boxes if x <= b.x <= x + w and y <= b.y <= y + h
             and not (b.x < PANELS[0] and b.y < PANELS[1])
             and re.search(r"[\u4e00-\u9fff]{2,}", b.text) and not BOARD_TEXT.match(b.text) and not _row_title(b.text)]
+
+
+def prep_banner(boxes: list[TextBox]) -> bool:
+    """备战回合开头棋盘中间的「备战阶段」横幅(实机读在 0.50, 0.47)。左上角常驻的「备战阶段」标签在 CENTER 上方,
+    不算;横幅不当弹窗(BOARD_TEXT),由 ready_prepare 单独等它播完、商店自动展开。"""
+    x, y, w, h = CENTER
+    return any(x <= b.x <= x + w and y <= b.y <= y + h and re.search(r"备战阶|战阶段", b.text) for b in boxes)
 
 
 def _is_item(s: Slot, boxes: list[TextBox]) -> bool:
@@ -455,6 +465,7 @@ class Runner:
         self._crystal_fails: dict[str, int] = {}               # 每个节点开晶矿连续没开成的次数(到 CRYSTAL_TRIES 就放过这个节点)
         self._crystal_full: tuple[str, int] | None = None      # (节点, 剩几个):备战席满了,晶矿里的角色放不下
         self._ready_checked: str | None = None                 # 出战前已经检查过晶矿的节点
+        self._prep_settled: str | None = None                  # 回合开头的横幅和商店自动展开已经过去的节点
         self._ready_at = 0.0                                   # 上一次点出战的时间(之后的过场不问模型)
         self._opens: dict[str, int] = {}                       # 每个节点开过几次备战回合
         self._hud_seen: tuple[str | None, int | None] = (None, None)   # (节点, 生命值):商店收起时读到的
@@ -1503,10 +1514,18 @@ class Runner:
     @measured("ready_prepare")
     def ready_prepare(self, *, boss: bool = False) -> tuple | None:
         """关键操作(收集节点、开晶矿、看道具)前确认界面状态(维护者建议):是备战界面、商店收起、棋盘中间没有弹窗、
-        画面静止。打完一关回到备战界面时游戏会自动打开商店,奇遇伙伴也常在开局等时候弹出动画(如「团队规模提升」),
-        这时的点击、手柄操作都会被吞掉。首领备战还要等右侧按钮出现。等不到就返回 None。"""
-        deadline = time.monotonic() + READY_SECONDS
+        画面静止。奇遇伙伴常在开局等时候弹出动画(如「团队规模提升」),这时的点击、手柄操作都会被吞掉。
+        首领备战还要等右侧按钮出现。等不到就返回 None。
+
+        备战回合开头游戏会自动展开商店,而且是在棋盘中间的「备战阶段」横幅播完以后:横幅还在、或者横幅刚消失
+        商店还没弹出来时都不算就绪,不然点下去时商店正好盖上来,点在商店的角色卡上就买下了(2026-12-21 那局 2-1,
+        收集节点点顶部第一个节点,买下了商店第 1 格)。这个节点还没见过横幅和商店展开时,至少等 SHOP_AUTO_WAIT 秒
+        (1-1 开局没有横幅,商店也不自动展开)。"""
+        start = time.monotonic()
+        deadline = start + READY_SECONDS
+        node = self._node
         prev, popup = None, []
+        banner_at: float | None = None      # 最近一次看到「备战阶段」横幅的时刻
         while time.monotonic() < deadline:
             frame = self._grab()
             boxes = self.ocr(frame.image)
@@ -1514,7 +1533,15 @@ class Runner:
                 return None
             if self.prepare.shop_now(boxes):
                 self.prepare.set_shop(PrepareResult(), boxes, False)
+                self._prep_settled = node       # 自动展开已经发生(或本来就开着):收起以后不会再自己弹
                 prev = None
+                continue
+            if prep_banner(boxes):
+                self._prep_settled = None       # 同一节点又播了横幅(从选择界面回来)也要重新等商店弹出
+                banner_at = time.monotonic()
+                deadline = max(deadline, banner_at + SHOP_AFTER_BANNER + 2.0)
+                prev = None
+                time.sleep(0.3)
                 continue
             confirm = find_compose_confirm(frame.image)
             if confirm is not None:
@@ -1530,7 +1557,14 @@ class Runner:
                 continue
             popup = overlay_texts(boxes)
             controls_ready = not boss or find(boxes, BOSS_PREP_BUTTON, region=BOSS_PREP_BUTTON_AREA) is not None
-            if controls_ready and not popup and prev is not None and frame_diff(prev, frame.image) < STABLE_DIFF:
+            now = time.monotonic()
+            if banner_at is not None:
+                shop_pending = now - banner_at < SHOP_AFTER_BANNER
+            else:
+                shop_pending = node is not None and self._prep_settled != node and now - start < SHOP_AUTO_WAIT
+            if (controls_ready and not popup and not shop_pending and prev is not None
+                    and frame_diff(prev, frame.image) < STABLE_DIFF):
+                self._prep_settled = node
                 return frame, boxes
             prev = frame.image
             time.sleep(0.3)      # 两眼之间还隔着一次整屏识别,静止的判断不会太短(原来 0.6 秒)
@@ -2161,6 +2195,8 @@ class Runner:
             self.close_episode()
             ep = None
 
+        if screen == "prepare" and shop_state(boxes) and not prep_banner(boxes):
+            self._prep_settled = self._node      # 商店已经展开过,这个节点不用再等它自动展开
         if ep is None and screen == "prepare":
             try:
                 did = self.macros(frame.image, boxes, self._node)

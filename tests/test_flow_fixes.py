@@ -240,6 +240,28 @@ def test_open_plane_detail_waits_for_animation_then_retries():
     assert got is not None and len(clicks) == 2      # 第一次被吞,第二次成功,最多点两次
 
 
+def test_open_plane_detail_never_clicks_into_open_shop():
+    """商店展开时顶部第一个节点的位置是商店第 1 张卡(2026-12-21 实机误买了角色):开着就不点;
+    点完等的时候商店自己弹出来了也不再点第二次。"""
+    from cwagent.orchestrator import macros
+
+    clicks = []
+    shop = [_b("收起", 0.845, 0.909), _b("免费刷新", 0.842, 0.451)]
+
+    class Dev:
+        def click(self, x, y):
+            clicks.append((x, y))
+
+        def grab(self):
+            return Frame(image=Image.new("RGB", (8, 8)), timestamp=0)
+
+    assert macros.open_plane_detail(Dev(), lambda im, region=None: shop, lambda s: None, wait=0.3) is None
+    assert clicks == []
+
+    got = macros.open_plane_detail(Dev(), lambda im, region=None: shop if clicks else [], lambda s: None, wait=0.3)
+    assert got is None and len(clicks) == 1
+
+
 def test_companion_name_from_bubble():
     """气泡两种写法都要能抽出伙伴名(实机:不死狼在句首、三月兔在「遇到」后面)。"""
     from cwagent.orchestrator.macros import companion_of_bubble

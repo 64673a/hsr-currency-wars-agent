@@ -458,6 +458,63 @@ def test_ready_prepare_waits_for_popup(tmp_path):
     assert overlay_texts([TB("团队规模提升", 0.5, 0.18, 0.1, 0.03, 0.9), TB("后台区域", 0.5, 0.57, 0.1, 0.03, 0.9)]) == ["团队规模提升"]
 
 
+def test_ready_prepare_waits_for_auto_shop_after_banner(tmp_path, monkeypatch):
+    """回合开头棋盘中间先播「备战阶段」横幅,播完商店才自动展开(2026-12-21 录像):横幅在时画面再静也不算就绪,
+    横幅消失后等商店弹出来、收起后才返回。原来横幅期间就判定就绪,收集节点的点击正好落在刚弹出的商店第 1 格上。"""
+    import cwagent.orchestrator.loop as loop
+    from cwagent.orchestrator.loop import prep_banner
+    from cwagent.vision.ocr import TextBox as TB
+
+    monkeypatch.setattr(loop, "SHOP_AFTER_BANNER", 0.8)
+    base = [("备战阶段", 0.245, 0.042), ("2-1", 0.245, 0.07), ("出战", 0.947, 0.694)]
+    pages = {"banner": base + [("商店", 0.845, 0.909), ("备战阶段", 0.5, 0.469)],
+             "closed": base + [("商店", 0.845, 0.909)],
+             "shop": base + [("收起", 0.845, 0.909), ("免费刷新", 0.842, 0.451)]}
+    sim = Sim(pages, "banner", lambda s, a: "closed" if a == ("click", 0.845, 0.909) else None)
+    grabs = {"n": 0}
+    real = sim.grab
+
+    def grab():
+        grabs["n"] += 1
+        if grabs["n"] == 4:
+            sim.state = "closed"         # 横幅播完
+        elif grabs["n"] == 6:
+            sim.state = "shop"           # 过一会儿商店自己展开
+        return real()
+
+    sim.grab = grab
+    runner = Runner(sim, FakeBrain({}), Trace(tmp_path / "run"), ocr=FakeOcr(sim), log=lambda m: None, settle=False)
+    runner._node = "2-1"
+    frame, boxes = runner.ready_prepare()
+    assert ("click", 0.845, 0.909) in sim.actions                # 等到了自动展开,并且收起了
+    assert sim.state == "closed" and runner._prep_settled == "2-1"
+    n = grabs["n"]
+    runner.ready_prepare()
+    assert grabs["n"] - n == 2                                   # 这个节点等过了:再调用只看两眼确认静止
+
+    assert prep_banner([TB("备战阶段", 0.5, 0.469, 0.1, 0.03, 0.9)])
+    assert not prep_banner([TB("备战阶段", 0.245, 0.042, 0.1, 0.03, 0.9), TB("备战阶段", 0.149, 0.065, 0.1, 0.03, 0.9)])
+
+
+def test_ready_prepare_waits_once_per_node_without_banner(tmp_path, monkeypatch):
+    """没见过横幅也没见过商店展开的节点(1-1 开局就是这样)至少等 SHOP_AUTO_WAIT,之后同一节点不再等。"""
+    import time
+
+    import cwagent.orchestrator.loop as loop
+
+    monkeypatch.setattr(loop, "SHOP_AUTO_WAIT", 1.0)
+    sim = Sim({"closed": [("备战阶段", 0.245, 0.042), ("1-1", 0.245, 0.07), ("商店", 0.845, 0.909)]}, "closed",
+              lambda s, a: None)
+    runner = Runner(sim, FakeBrain({}), Trace(tmp_path / "run"), ocr=FakeOcr(sim), log=lambda m: None, settle=False)
+    runner._node = "1-1"
+    t0 = time.monotonic()
+    assert runner.ready_prepare() is not None
+    assert time.monotonic() - t0 >= 1.0
+    t0 = time.monotonic()
+    assert runner.ready_prepare() is not None
+    assert time.monotonic() - t0 < 0.9
+
+
 def test_crystal_timing(tmp_path, monkeypatch):
     """开晶矿的时机(参考 M7A):没开成只放过当前节点;备战席满了交给模型腾位置,出战前再开一次;出战前每个节点只拦一次。"""
     import cwagent.orchestrator.loop as loop

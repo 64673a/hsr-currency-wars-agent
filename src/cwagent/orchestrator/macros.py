@@ -22,6 +22,7 @@ from PIL import Image
 
 from ..knowledge.affixes import clean_desc, valid_name
 from ..vision.ocr import Ocr, TextBox, find, has
+from ..vision.shop import shop_state
 
 TOP_FIRST_NODE = (0.307, 0.058)     # 备战界面顶部节点轨道的第一个图标
 PLANE_WAIT = 4.0                    # 点开后最多等多久「位面详情」出来(节点图标可能还在播「获得经验」动画)
@@ -119,12 +120,18 @@ def open_plane_detail(device, ocr: Ocr, log: Callable[[str], None], *, wait: flo
     刚打完后节点图标还在播「获得经验」之类的动画,这时候点会被吞(2026-11-16 实机,1-2 那一次就是这样
     白丢了一个位面的词条)。所以点完不是等一下再看一眼,而是轮询等它出来;等不到再点一次,两次都不行才放弃。
     维护者建议:与其失败了下个回合重试,不如一开始就把等待放长。
+
+    商店展开时顶部第一个节点的位置正好是商店第 1 张角色卡,点了就买下(2026-12-21 实机):点之前、等的时候
+    看到商店开着就不点了,返回 None,由调用方收起商店后下个回合再试。
     """
     for _ in range(2):
         frame = device.grab()                     # 点击之前先看一眼:已经开着就别再点,免得把它关掉
         boxes = ocr(frame.image)
         if has(boxes, "位面详情"):
             return frame, boxes
+        if shop_state(boxes):
+            log("收集节点:商店展开着,先不点顶部节点(会点到商店第 1 格)")
+            return None
         device.click(*TOP_FIRST_NODE)
         deadline = time.monotonic() + wait
         while time.monotonic() < deadline:
@@ -133,6 +140,9 @@ def open_plane_detail(device, ocr: Ocr, log: Callable[[str], None], *, wait: flo
             boxes = ocr(frame.image)
             if has(boxes, "位面详情"):
                 return frame, boxes
+            if shop_state(boxes):
+                log("收集节点:点顶部节点时商店自己展开了,可能点到了商店第 1 格,不再点")
+                return None
     log("收集节点:等了两个来回也没打开位面详情,放弃")
     return None
 
