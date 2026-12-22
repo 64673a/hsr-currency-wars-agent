@@ -52,7 +52,7 @@ def test_plan_holds_until_resume_or_stop():
         release()
         t.join(2)
         assert not t.is_alive() and not plan.paused and not plan.held
-    assert plan.held_s >= 0.1
+    assert plan.held_s >= 0.05       # 停了两次各 0.05 秒,留出 Windows 时钟的误差
     with pytest.raises(ValueError):
         plan.pause()                 # 已经在停止了
 
@@ -84,6 +84,7 @@ class PausingSim(Sim):
                 _until(lambda: self.plan.held)
                 if self.meddle:
                     self.state = self.meddle
+                time.sleep(0.05)      # Windows 的时钟约 15.6 毫秒才跳一次,停得太短量出来是 0
                 self.plan.resume()
             threading.Thread(target=person).start()
         if self.hold is not None:
@@ -118,7 +119,7 @@ def test_pause_in_the_middle_of_the_actions_goes_on_from_there(tmp_path, at):
     assert r.run(RunOptions(max_steps=1, stop=sim.plan)) == "max_steps"
     assert [a for a in sim.actions if a[0] == "click"] == [("click", 0.5, 0.4), ("click", 0.5, 0.6)]
     step = json.loads((tmp_path / "run" / "steps.jsonl").read_text(encoding="utf-8").splitlines()[-1])
-    assert step["timing"]["paused"] >= 0 and "paused" not in step["timing"].get("phases", {})
+    assert step["timing"]["paused"] > 0 and "paused" not in step["timing"].get("phases", {})
 
 
 def test_actions_are_dropped_when_someone_touched_the_game(tmp_path):
