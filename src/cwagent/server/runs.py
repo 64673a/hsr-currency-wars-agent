@@ -275,6 +275,7 @@ class PlayController:
                 # 预约的停止时机(prepare / battle / plane,没有为 None)和给人看的一句
                 "stop_mode": self._stop.mode if self.running and not self._stop.is_set() else None,
                 "stop_note": self._stop.describe() if self.running else None,
+                "paused": self.running and self._stop.paused,
                 "agent": BRIDGE.status(), **state}
 
     def start(self, *, model: str | None = None, effort: str | None = None, difficulty: str | None = None,
@@ -393,4 +394,22 @@ class PlayController:
         self._stop.schedule(mode)
         if mode == "now":
             BRIDGE.wake()
+        return self.status()
+
+    def pause(self) -> dict[str, Any]:
+        """暂停:和停止一样在下一个键鼠操作前就生效;模型正在想的那一轮让它答完、先不执行。
+        没有对局、已经在停止时抛 ValueError。"""
+        if not self.running:
+            raise ValueError("现在没有对局")
+        if not self._stop.paused:
+            self._stop.pause()
+            BRIDGE.on_pause()
+        return self.status()
+
+    def resume(self) -> dict[str, Any]:
+        if not self.running:
+            raise ValueError("现在没有对局")
+        if self._stop.paused:
+            self._stop.resume()
+            BRIDGE.on_resume()
         return self.status()

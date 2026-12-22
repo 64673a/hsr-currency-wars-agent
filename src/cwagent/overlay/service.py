@@ -88,6 +88,9 @@ class OverlayService:
         mode = self.status().get("stop_mode")
         return f"已预约{LABELS[mode]}停止" if mode in LABELS else ""
 
+    def _paused(self) -> str:
+        return "已暂停" if self.status().get("paused") else ""
+
     def _run(self) -> None:
         from ..capture import windows as win
         from .window import LayeredWindow, work_area
@@ -158,7 +161,7 @@ class OverlayService:
                         hide()
                         continue
                     run_dir, meta, is_live = found
-                    view = build(run_dir, meta, is_live, stop_note=self._stop_note())
+                    view = build(run_dir, meta, is_live, stop_note=self._stop_note(), paused=self._paused())
                     compact = self.mode == "compact" or (view.battle and s.battle_compact)
                     style = Style(scale=spot.scale, opacity=1.0 if spot.beside else s.opacity, footer=self._footer())
                     elapsed = int(now - view.since) if view.since else None

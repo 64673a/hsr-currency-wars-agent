@@ -281,15 +281,15 @@ const STOP_LATER: { value: StopMode; label: string }[] = [
   { value: 'plane', label: '本面首领结算后停止' },
 ];
 
-/** 进行中:标题行右边的状态、预约停止和停止按钮 */
+/** 进行中:标题行右边的状态、暂停和继续、预约停止和停止按钮 */
 function RunningControls({ status, onChange }: { status: PlayStatus; onChange: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const send = async (mode: StopMode | 'now' | 'cancel') => {
+  const post = async (path: string, body?: unknown) => {
     setBusy(true);
     setError(null);
     try {
-      await api('/api/play/stop', { method: 'POST', body: { mode } });
+      await api(path, { method: 'POST', body });
       onChange();
     } catch (e) {
       setError(errorText(e));
@@ -297,14 +297,18 @@ function RunningControls({ status, onChange }: { status: PlayStatus; onChange: (
       setBusy(false);
     }
   };
+  const send = (mode: StopMode | 'now' | 'cancel') => post('/api/play/stop', { mode });
+  const external = status.profile === EXTERNAL_AGENT;
   const later = status.stop_mode
     ? [...STOP_LATER, { value: 'cancel', label: '取消预约' }]
     : STOP_LATER;
   return (
     <div className={styles.controls}>
-      {status.profile === EXTERNAL_AGENT && status.agent.waiting && <span className={styles.round}>等 agent 回答</span>}
+      {status.paused
+        ? <span className={styles.round}>{external && !status.agent.listening ? '已暂停,继续后到 agent 对话里说一声' : '已暂停'}</span>
+        : external && status.agent.waiting && <span className={styles.round}>等 agent 回答</span>}
       {status.rounds > 1 && <span className={styles.round}>第 {status.round} / {status.rounds} 局</span>}
-      {status.hotkey && <span className={styles.round}>{status.hotkey.replace(/\b\w/g, (c) => c.toUpperCase())} 停止</span>}
+      {status.hotkey && !status.paused && <span className={styles.round}>{status.hotkey.replace(/\b\w/g, (c) => c.toUpperCase())} 停止</span>}
       {error && <span className={styles.stopError}>{error}</span>}
       {!status.stopping && (
         <div className={styles.stopLater}>
@@ -312,6 +316,9 @@ function RunningControls({ status, onChange }: { status: PlayStatus; onChange: (
                   disabled={busy} onValueChange={(v) => send(v as StopMode | 'cancel')} />
         </div>
       )}
+      {!status.stopping && (status.paused
+        ? <Button onClick={() => post('/api/play/resume')} disabled={busy}>继续对局</Button>
+        : <Button variant="secondary" onClick={() => post('/api/play/pause')} disabled={busy}>暂停对局</Button>)}
       <Button variant="danger" onClick={() => send('now')} loading={busy || status.stopping}>
         {status.stopping ? (status.stop_note ?? '正在停止') : '停止对局'}
       </Button>

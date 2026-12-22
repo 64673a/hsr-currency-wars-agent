@@ -345,6 +345,16 @@ def similar(a: set[str], b: set[str]) -> float:
     return len(a & b) / max(1, len(a | b))
 
 
+def same_view(before: list[TextBox], after: list[TextBox]) -> bool:
+    """暂停前后是不是同一个局面:界面一样、带数字的文字(金币、价格、上场人数)一个不差、其余文字基本一样。
+    宁可多判成变了:那样只是重新问一次模型。同一排里换位这类不改文字的变化看不出来。"""
+    def numbers(boxes: list[TextBox]) -> set[str]:
+        return {b.text for b in boxes if re.search(r"\d", b.text)}
+
+    return (classify(before) == classify(after) and numbers(before) == numbers(after)
+            and similar(text_signature(before), text_signature(after)) >= 0.9)
+
+
 # 备战界面的操作说明 2026-11-16 起放进系统提示词(brain/prompts/system.md),整局不变、可缓存
 
 

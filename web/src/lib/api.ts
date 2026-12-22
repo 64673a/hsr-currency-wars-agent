@@ -262,6 +262,7 @@ export interface PlayStatus {
   running: boolean;
   hotkey: string | null;
   stopping: boolean;
+  paused: boolean;
   /** 预约的停止时机,没有预约为 null */
   stop_mode: StopMode | null;
   /** 「已预约本场结算后停止」或「按预约在本场结算后停止」 */
@@ -274,7 +275,9 @@ export interface PlayStatus {
   result: string | null;
   error: string | null;
   log: string[];
-  agent: { active: boolean; waiting: boolean; turn: number; ended: string | null; idle_s: number | null };
+  agent: { active: boolean; waiting: boolean; turn: number; ended: string | null; idle_s: number | null;
+    /** agent 有调用正在等局面:继续后它会马上收到 */
+    listening: boolean };
 }
 
 /** 外部 agent(通过 MCP 连上来的 DSH、Claude Code 等)在网页上的模型名,和后端 llm/external.py 一致 */

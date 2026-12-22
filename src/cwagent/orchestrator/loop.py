@@ -31,7 +31,7 @@ from ..knowledge.equipment import EquipmentBook
 from ..knowledge.guides import Guide, GuideAdvisor, brief, card
 from ..brain.screen_agent import LOOKUP_NAMES, Action, Decision, Episode, ScreenAgent, action_text, slot_text, to_jsonable
 from .. import paths
-from ..device import UserInterrupt
+from ..device import UserInterrupt, ViewChanged
 from ..llm import LLMStopped
 from ..vision.battle import has_marker, read_action_value
 from ..vision.board import (Portraits, Slot, back_hint, camera_matches, confirm_stars, detail_name, format_board,
@@ -124,6 +124,7 @@ from .screens import (
     meaningful,
     node_of,
     role_of,
+    same_view,
     similar,
     text_signature,
 )
@@ -137,6 +138,7 @@ DEPLOY_BY_READY = "没有点击:出战用 ready(程序出战前会核对晶矿�
 RECHECK_WAIT = 1.0    # 模型要求复查时先等这么久(动画放完)再重新截图识别
 OTHER_TURNS = 8       # 备战以外的回合最多问几轮,超过就重新开一个回合(清掉对话;投资策略/光环多次刷新与开拓商店常到 4~5 轮)
 STUCK_WARN = 3        # 同一节点第几次开备战回合时提醒模型前面没推进
+HELD_CHANGED = "对局暂停过,继续后画面和暂停前不一样,剩下的操作没有执行:先看现在的局面"
 STUCK_PAUSE = 5       # 同一节点开到第几次备战回合就暂停,请人处理
 DIFFICULTY_LLM_STEPS = 8   # 难度交给模型后最多调几步
 ENV_GUIDES = 2             # 投资环境界面每个环境列几篇攻略
@@ -438,6 +440,9 @@ class Runner:
                                        open_crystals=self._open_crystals_on_request,
                                        on_shop_closed=self._on_shop_closed)
         self.prepare.before_deploy = self._stop_before_deploy
+        self.prepare.hold = self._hold_action
+        if hasattr(device, "hold"):
+            device.hold = self._hold_input
         self.prepare.phases = self.phases
         self.prepare.roster = self._role_costs
         self.prepare.book = equipment
@@ -530,6 +535,7 @@ class Runner:
         self._from_start = False              # 这一局是不是从开局一直看下来的(接着打的旧局不知道保险用过没有)
         # 每一步的耗时统计(记进 steps.jsonl 的 timing,报表按节点汇总程序自己花的时间)
         self._step_started = 0.0
+        self._pause_mark = 0                                  # 这一步开始时暂停过几次
         self._ocr_mark = (0, 0.0)                              # 这一步开始时 OCR 的累计次数和用时
         self._settle_stats = [0, 0.0]                          # 这一步等画面静止的次数和用时
         self._step_wall = 0.0                                  # 这一步开始的墙上时间(time.time())
@@ -588,12 +594,58 @@ class Runner:
     def _begin_timing(self) -> None:
         self._step_started = time.monotonic()
         self._step_wall = time.time()
+        self._held_mark = self._held_s()
+        self._pause_mark = getattr(self._stop, "pauses", 0)
         self._model_at = None
         self._ocr_mark = (self.ocr.calls, self.ocr.seconds)
         self._ocr_hits = getattr(self.ocr, "hits", 0)
         self._settle_stats = [0, 0.0]
         self._action_times = []
         self.phases.clear()
+
+    # ---------------------------------------------------------------- 暂停(设计文档 7.1)
+
+    def _paused(self) -> bool:
+        return bool(getattr(self._stop, "paused", False))     # 命令行开的局用普通 Event,不能暂停
+
+    def _held_s(self) -> float:
+        return getattr(self._stop, "held_s", 0.0)
+
+    def _hold(self) -> None:
+        """暂停了就停在这里,直到继续;暂停中点了停止时抛 UserInterrupt。"""
+        if not self._paused():
+            return
+        self.log("对局已暂停")
+        with self.phases.during("paused"):
+            self._stop.hold()
+        if self._stop.is_set():
+            raise UserInterrupt("已停止")
+        self.log("对局继续")
+
+    def _hold_action(self, given: list[TextBox] | None) -> str | None:
+        """模型给的操作,每做一个之前问一声:暂停了就停住。继续后画面和暂停前一样时返回 None 接着做;
+        不一样(暂停期间有人动过游戏)时返回说明,剩下的操作不做,重新看局面。
+        given 是模型决策时的画面文字,做第一个操作之前给;之后的操作和刚停住时的画面比。
+        模型还在想的时候暂停又继续过的,做第一个操作之前也比一次。"""
+        missed = given is not None and getattr(self._stop, "pauses", 0) != self._pause_mark
+        if not self._paused() and not missed:
+            return None
+        before = given if given is not None else self.ocr(self.settle().image)
+        self._hold()
+        if same_view(before, self.ocr(self.settle().image)):
+            return None
+        self.log("暂停期间画面变了,剩下的操作不做,重新看局面")
+        return HELD_CHANGED
+
+    def _hold_input(self) -> None:
+        """每次键鼠操作之前(device.hold):一个操作做到一半也能停住。继续后画面没变就从原处接着做,变了抛 ViewChanged。"""
+        if not self._paused():
+            return
+        before = self.ocr(self._grab().image)
+        self._hold()
+        if not same_view(before, self.ocr(self.settle().image)):
+            self.log("暂停期间画面变了,手上的操作不接着做,重新看局面")
+            raise ViewChanged(HELD_CHANGED)
 
     def _stop_at(self, boundary: str, *, boss: bool = False) -> bool:
         """预约停止(设计文档 7.1):到了预约的边界就 set 停止信号,返回 True;没预约、普通 Event 返回 False。"""
@@ -629,7 +681,8 @@ class Runner:
         录像是手动开的,按 OBS 日志里「Recording Start」的时刻换算到录像里的位置(2026-11-24)。"""
         if not self._step_started or "timing" in record or "step" not in record:
             return
-        total = time.monotonic() - self._step_started
+        paused = self._held_s() - self._held_mark      # 停住的时间不算进这一步的用时
+        total = time.monotonic() - self._step_started - paused
         # 模型这一轮的全部请求(查资料、输出无效重问的几次也算);只记 latency_s 时这几次被算成了程序的
         # (2026-11-20 那局「程序」34.7 分里有 23.6 分其实是这些请求)
         decision = record.get("decision") or {}
@@ -643,12 +696,15 @@ class Runner:
             "actions": self._action_times,
             "start": datetime.fromtimestamp(self._step_wall).astimezone().isoformat(timespec="milliseconds"),
         }
+        if paused > 0:
+            record["timing"]["paused"] = round(paused, 2)
         if self._model_at is not None:
             record["timing"]["model_at"] = self._model_at
         hits = getattr(self.ocr, "hits", 0) - getattr(self, "_ocr_hits", 0)
         if hits:
             record["timing"]["ocr_hits"] = hits   # 同样的像素直接用了上次的识别结果(不算进 ocr 的次数和用时)
         phases = self.phases.snapshot()
+        phases.pop("paused", None)
         if phases:
             record["timing"]["phases"] = phases
 
@@ -933,6 +989,12 @@ class Runner:
     def execute(self, actions: list[Action], boxes: list[TextBox], progress: Progress | None = None) -> list[str]:
         results = []
         for i, a in enumerate(actions):
+            why = self._hold_action(boxes if i == 0 else None) if progress is not None else None   # 只管模型给的操作
+            if why:
+                results.append(why)
+                progress.skip_rest()
+                self._held_turn()
+                break
             started = time.monotonic()
             at = self._since_step()
             if progress is not None:
@@ -941,6 +1003,13 @@ class Runner:
                 results.append(self._raw(a, boxes))
                 if progress is not None:
                     progress.end(i, results[-1])
+            except ViewChanged as e:
+                results.append(f"{action_text(a)}:没做完;{e}")
+                if progress is not None:
+                    progress.end(i, results[-1], failed=True)
+                    progress.skip_rest()
+                    self._held_turn()
+                break
             except UserInterrupt:
                 raise
             except Exception as e:  # noqa: BLE001 - 单个操作失败记录下来,交给下一步重新判断
@@ -2224,6 +2293,11 @@ class Runner:
         return hints.strip(), names
 
     def decide(self, n: int, frame, boxes: list[TextBox], screen: str, record: dict, sig: set[str]) -> str:
+        if self._paused():       # 识别画面时点了暂停:先不问模型,继续后重新看画面
+            self._hold()
+            record["actions"] = ["对局暂停过,重新看画面"]
+            self.trace.write(record)
+            return screen
         self._flush_battle()     # 结算页没认出来时,问模型之前也要把上一场写进经历
         key = self._key(screen, sig)
         if self.episode is not None and self.episode.key != key:
@@ -2369,12 +2443,15 @@ class Runner:
         if self._model_at is None:
             self._model_at = self._since_step()
         self.current.phase("decide", step=n, screen=screen, node=self._node)
+        held = self._held_s()
         try:
             decision = self.brain.decide(ep, text, recalled, on_delta=pending.feed, stop=self._stop)
         except LLMStopped as e:
             raise UserInterrupt(str(e)) from None
         finally:
             pending.close()
+        if decision.model_s:     # 等外部 agent 回答时暂停过:暂停的时间不算它想的
+            decision.model_s = round(max(0.0, decision.model_s - (self._held_s() - held)), 3)
         record["decision"] = to_jsonable(decision)
         if self._lookups:   # 这一轮(接口模型)或上一轮以来(外部 agent 通过 MCP)查过的资料
             record["decision"]["lookups"], self._lookups = self._lookups, []
@@ -2458,6 +2535,8 @@ class Runner:
         if any(a.type in ("refresh", "roll") for a in actions) and not self.prepare.shop:
             self._free_refresh = (None, None)
         self._action_times += result.timings
+        if result.held:
+            self._held_turn()
         if (ep is not None and result.observe and not result.ready and ep.turns >= ep.max_turns
                 and ep.grace < GRACE_TURNS):
             # 最后一轮被程序打断(合成后装备栏重排、上场没成功):给模型看一眼结果再出战,不直接强制出战
@@ -2509,6 +2588,12 @@ class Runner:
             return None
         return self.current.act(record["step"], record["decision"], [(action_text(a), a.reason) for a in actions])
 
+    def _held_turn(self) -> None:
+        """暂停期间画面变了、操作没做完的这一轮不占决策次数,也不算原地没动。"""
+        self._same = 0
+        if self.episode is not None:
+            self.episode.max_turns += 1
+
     def finish(self, record: dict, screen: str, actions: list[Action], boxes: list[TextBox], sig: set[str]) -> str:
         if any(a.type == "pause" for a in actions):
             record["actions"] = [action_text(a) for a in actions]
@@ -2523,8 +2608,17 @@ class Runner:
             self._waits = 0
         self._marks = []
         progress = self._progress(record, actions)
-        if screen == "privilege_choice":
-            results = self._privilege_actions(actions)
+        why = self._hold_action(boxes) if screen == "privilege_choice" and progress is not None else None
+        if why:
+            results = [why]
+            progress.skip_rest()
+            self._held_turn()
+        elif screen == "privilege_choice":
+            try:
+                results = self._privilege_actions(actions)
+            except ViewChanged as e:
+                results = [f"没做完;{e}"]
+                self._held_turn()
             if progress is not None:   # 特权面板一次点完,回执和操作对不上号:都算做完,回执合在最后一条
                 for i in range(len(actions)):
                     progress.end(i, ";".join(results) if i == len(actions) - 1 else "")
@@ -2555,6 +2649,7 @@ class Runner:
         self.current.phase("battle", step=n, screen="battle", node=node)
         watcher = BattleWatcher(self.device, self.ocr, classify=lambda im: self.screen_of(im, self.ocr(im)),
                                 log=self.log, stop=lambda: self._stop is not None and self._stop.is_set(),
+                                paused=self._paused,
                                 debug=self.trace.root / "debug")
         report = watcher.run()
         text = report.text()
@@ -2818,13 +2913,18 @@ class Runner:
     def run(self, opts: RunOptions) -> str:
         started = time.monotonic()
         self._stop = opts.stop
+        held = self._held_s()
         for n in range(1, opts.max_steps + 1):
             if opts.stop.is_set():
                 return "stopped"
-            if time.monotonic() - started > opts.max_minutes * 60:
+            if time.monotonic() - started - (self._held_s() - held) > opts.max_minutes * 60:   # 暂停的时间不算
                 return "timeout"
             try:
+                self._hold()
                 screen = self.step(n)
+            except ViewChanged as e:      # 程序自己的操作做到一半时暂停过、画面变了:下一步重新看
+                self.trace.write({"step": n, "note": str(e)})
+                continue
             except UserInterrupt as e:
                 self.log(f"[{n}] {e}")
                 self.trace.write({"step": n, "error": str(e)})

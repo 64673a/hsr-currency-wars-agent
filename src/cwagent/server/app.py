@@ -346,6 +346,20 @@ def create_app(*, config_store: ConfigStore | None = None, knowledge_path: Path 
         except ValueError as e:
             raise HTTPException(409, str(e)) from None
 
+    @app.post("/api/play/pause")
+    def play_pause() -> dict[str, Any]:
+        try:
+            return player.pause()
+        except ValueError as e:
+            raise HTTPException(409, str(e)) from None
+
+    @app.post("/api/play/resume")
+    def play_resume() -> dict[str, Any]:
+        try:
+            return player.resume()
+        except ValueError as e:
+            raise HTTPException(409, str(e)) from None
+
     # ------------------------------------------------------------ 外部 agent 用的模型和思考强度(用户填)
 
     @app.get("/api/external-agents")

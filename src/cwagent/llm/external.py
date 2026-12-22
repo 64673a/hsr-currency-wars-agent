@@ -122,6 +122,11 @@ class ExternalBridge:
         self._snapshot = ""
         self._images: list[ImageInput] = []
         self._mcp_calls: list[dict[str, Any]] = []
+        self.pause_id = 0           # 第几次暂停;MCP 那边据此知道这一次暂停告诉过 agent 没有
+        self.told_id = 0            # 已经把第几次暂停告诉 agent 了
+        self.listening = 0          # 正在等局面的 MCP 调用数(网页据此知道继续后 agent 收不收得到)
+        self._held_turn: int | None = None   # 暂停时正等着回答的那一轮:继续后重新交出去时说明是暂停前的画面
+        self._resumed = False       # 刚继续,还没告诉 agent
 
     # ------------------------------------------------------------ 对局一侧
 
@@ -133,6 +138,7 @@ class ExternalBridge:
             self._turn = self._reply = None
             self._snapshot, self._images = "", []
             self._mcp_calls = []
+            self._held_turn, self._resumed, self.told_id = None, False, self.pause_id
             self.last_seen = time.time()
             self._cond.notify_all()
 
@@ -157,6 +163,33 @@ class ExternalBridge:
             out, self._mcp_calls = self._mcp_calls, []
             return out
 
+    @property
+    def paused(self) -> bool:
+        """对局暂停着(标志在 orchestrator/stop_plan.py 的 StopPlan 上;命令行开的局不能暂停)。"""
+        return self._active and bool(getattr(self._stop, "paused", False))
+
+    def on_pause(self) -> None:
+        """刚暂停:叫醒正在等局面的调用,让它们马上带着暂停说明返回。"""
+        with self._cond:
+            self.pause_id += 1
+            self._resumed = False
+            self._cond.notify_all()
+
+    def on_resume(self) -> None:
+        with self._cond:
+            self._resumed = True
+            self.last_seen = time.time()
+            self._cond.notify_all()
+
+    def resume_note(self, turn: Turn) -> str:
+        """继续后交出局面时加在前面的话;没暂停过返回空。"""
+        with self._cond:
+            resumed, self._resumed = self._resumed, False
+            if turn.seq == self._held_turn:
+                return ("【对局已继续】下面这个局面是暂停前截的图,暂停期间没有重新看;"
+                        "有人动过游戏时,先单独用 recheck 看现在的画面。")
+            return "【对局已继续】" if resumed else ""
+
     def wake(self) -> None:
         """停止对局时立刻唤醒正在等待外部 agent 回答的线程。"""
         with self._cond:
@@ -166,6 +199,7 @@ class ExternalBridge:
                  stop: threading.Event | None = None) -> LLMResponse:
         text, opening = new_content(messages)
         started = time.monotonic()
+        held = getattr(self._stop, "held_s", 0.0)
         with self._cond:
             self.system = system
             self._seq += 1
@@ -188,6 +222,12 @@ class ExternalBridge:
                 while self._reply is None:
                     if (self._stop is not None and self._stop.is_set()) or (stop is not None and stop.is_set()):
                         raise LLMStopped("对局已停止")
+                    if self.paused:           # 暂停中不算 agent 没动静;这时程序就停在这里等
+                        self._stop.hold_begin()
+                        self._held_turn = turn.seq
+                        self.last_seen = time.time()
+                    elif getattr(self._stop, "held", False):
+                        self._stop.hold_end()
                     if time.time() - self.last_seen > self.idle_seconds:
                         minutes = round(self.idle_seconds / 60)
                         reply: dict[str, Any] = {
@@ -198,21 +238,27 @@ class ExternalBridge:
                 else:
                     reply = self._reply
             finally:
+                if getattr(self._stop, "held", False):
+                    self._stop.hold_end()
                 if self._turn is turn:
                     self._turn = self._reply = None
         call = ToolCall(id=f"ext-{turn.seq}", name=tools[0].name if tools else "act", arguments=reply)
         return LLMResponse(tool_calls=[call], stop_reason="tool_use", model=model or self.agent_model or EXTERNAL,
-                           latency_s=round(time.monotonic() - started, 3))
+                           latency_s=round(time.monotonic() - started - (getattr(self._stop, "held_s", 0.0) - held), 3))
 
     # ------------------------------------------------------------ MCP 一侧
 
-    def take(self, timeout: float) -> Turn | None:
-        """等一个待回答的局面。超时或没有进行中的对局时返回 None;同一个局面没回答前可以重复取。"""
+    def take(self, timeout: float, *, told: int | None = None) -> Turn | None:
+        """等一个待回答的局面。超时或没有进行中的对局时返回 None;同一个局面没回答前可以重复取。
+        暂停中不交局面:told 不是这一次暂停(调用方还没告诉过 agent)时马上返回 None,是的话一直等到继续。"""
         deadline = time.monotonic() + timeout
         with self._cond:
             while True:
                 self.last_seen = time.time()
-                if self._turn is not None and self._reply is None:
+                if self.paused:
+                    if told != self.pause_id:
+                        return None
+                elif self._turn is not None and self._reply is None:
                     return self._turn
                 left = deadline - time.monotonic()
                 if not self._active or left <= 0:
@@ -223,7 +269,7 @@ class ExternalBridge:
         """交回当前局面的回答;没有等待回答的局面时返回 False。"""
         with self._cond:
             self.last_seen = time.time()
-            if self._turn is None or self._reply is not None:
+            if self._turn is None or self._reply is not None or self.paused:
                 return False
             if turn is not None and turn != self._turn.seq:
                 return False
@@ -244,7 +290,7 @@ class ExternalBridge:
     def status(self) -> dict[str, Any]:
         with self._cond:
             return {"active": self._active, "waiting": self._turn is not None and self._reply is None,
-                    "turn": self._seq, "ended": self._ended,
+                    "turn": self._seq, "ended": self._ended, "listening": self.listening > 0,
                     "idle_s": round(time.time() - self.last_seen) if self.last_seen else None}
 
 

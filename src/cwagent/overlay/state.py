@@ -104,8 +104,15 @@ def _actions(decision: dict) -> list[ActionView]:
     return out
 
 
-def build(run_dir: Path, meta: dict, is_live: bool, *, stop_note: str = "") -> View:
-    """把一局此刻的状态整理成悬浮窗的内容。"""
+def build(run_dir: Path, meta: dict, is_live: bool, *, stop_note: str = "", paused: str = "") -> View:
+    """把一局此刻的状态整理成悬浮窗的内容。paused 是暂停时状态行上的字,没暂停为空。"""
+    view = _build(run_dir, meta, is_live, stop_note)
+    if is_live and paused:
+        view.status, view.tone, view.since = paused, "pause", None
+    return view
+
+
+def _build(run_dir: Path, meta: dict, is_live: bool, stop_note: str) -> View:
     cur = current_file.read(run_dir / "current.json")
     decision = cur.get("decision") or {}
     view = View(status="", tone="busy", stop_note=stop_note if is_live else "",

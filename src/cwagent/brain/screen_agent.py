@@ -838,6 +838,8 @@ class ScreenAgent:
             return d
 
         while tries < 2:  # 输出不合法时带着错误重问一次;查资料的几轮不算
+            if getattr(stop, "paused", False):    # 对局暂停:已经发出去的让它答完,不再发新的
+                stop.hold()
             if stop is not None and stop.is_set():
                 episode.messages, episode.pending, episode.turns = snapshot
                 raise LLMStopped("对局已停止")

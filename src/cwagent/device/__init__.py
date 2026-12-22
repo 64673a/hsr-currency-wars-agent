@@ -11,6 +11,11 @@ class UserInterrupt(RuntimeError):
     """有人在用鼠标(或把鼠标甩到屏幕角落急停):agent 立即让出控制。"""
 
 
+class ViewChanged(UserInterrupt):
+    """对局暂停过,继续后画面和暂停前不一样(有人动过游戏):手上的操作不接着做,主循环重新看局面。
+    继承 UserInterrupt:各处「读不出来就算了」的兜底不会把它吞掉。"""
+
+
 class Device(Protocol):
     def grab(self) -> Frame: ...
     def click(self, x: float, y: float, *, button: str = "left") -> None: ...

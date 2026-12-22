@@ -32,7 +32,8 @@ enabled = true
 
 - `act` 的 `turn` 对应返回的局面轮次,旧轮次不会重复执行。超时后用 `wait` 重取局面。
 - 上下文压缩或换会话接手后调用 `rules` 和 `snapshot`。
-- 返回暂停或错误时保留现场;返回对局结束后停止,不自动开下一局。
+- 可以在对话里或网页上暂停和继续;暂停期间它会挂着一个 `wait`,网页上点继续后自己接着下。
+- 出错时保留现场;返回对局结束后停止,不自动开下一局。
 - `observe` 只截图、不发键鼠;必须在 Windows 用户桌面会话中的 serve 调用。
 
 配置依据:OpenAI 官方 Codex MCP 文档 `https://developers.openai.com/codex/mcp`。

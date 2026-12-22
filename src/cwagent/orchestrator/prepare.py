@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 
 from ..brain.screen_agent import ROLL_MAX, ROLL_REFRESHES, Action, action_text, slot_text
 from .. import paths
-from ..device import UserInterrupt
+from ..device import UserInterrupt, ViewChanged
 from ..vision import aha as aha_view
 from ..vision.annotate import AHA_PANEL
 from ..vision.board import SHOP_X, Slot, occupied_slots, slot_changed, slots
@@ -131,6 +131,7 @@ class PrepareResult:
     marks: list[dict] = field(default_factory=list)
     ready: bool = False        # 已经点了出战,备战阶段结束
     observe: bool = False      # 刷新了商店等:停下来让模型看新界面
+    held: bool = False         # 暂停期间画面变了,剩下的操作没做
     occupied: dict[tuple[str, int], str] | None = None   # 执行完以后各格子里是谁(认不出阵容时为 None)
     equipped: list[tuple[str, str]] = field(default_factory=list)   # (角色, 装备):这次给谁装了什么
     seen: dict[int, tuple[str, list[str]]] = field(default_factory=dict)   # 备战席几号:(道具名, 选项)
@@ -192,6 +193,8 @@ class PrepareExecutor:
         self.exp_price: int | None = None   # 买一次经验实际扣的金币(按回执学下来;常态 4,投资策略可能改变)
         self.phases = None        # Runner 的分阶段计时,有就把每个操作记成「act:<类型>」阶段
         self.before_deploy: Callable[[], str | None] | None = None   # 点出战前问 Runner:预约了出战前停止就返回说明、不点
+        # 做下一个操作之前问 Runner:暂停了就停在里面;继续后画面变了返回说明,剩下的操作不做
+        self.hold: Callable[[list[TextBox] | None], str | None] | None = None
         self.shop = False         # 商店是否展开:看得出来时以画面为准,被遮住时沿用上次的判断
         self.frame = None         # 最近一次截图
         self.counts: dict[str, int] | None = None   # 前台、后台的格子数(Runner 识别阵容时更新)
@@ -898,6 +901,11 @@ class PrepareExecutor:
             if progress is not None and running >= 0:
                 progress.end(running, out.results[mark:])
                 running = -1
+            why = self.hold(given if last is None else None) if self.hold is not None else None
+            if why:
+                out.results.append(why)
+                out.observe = out.held = True
+                break
             a = pending.pop(0)
             last = a.type
             text = action_text(a)
@@ -1221,6 +1229,13 @@ class PrepareExecutor:
                         if (a.type == "drag" and self.frame is not None and self.on_shop_closed is not None
                                 and shop_state(boxes) is False and read_panel(boxes) is None):
                             self.on_shop_closed(self.frame.image, boxes)
+            except ViewChanged as e:      # 这个操作做到一半时暂停过,画面被人动了:不接着做
+                out.results.append(f"{text}:没做完;{e}")
+                out.observe = out.held = True
+                if progress is not None and running >= 0:
+                    progress.end(running, out.results[mark:], failed=True)
+                    running = -1
+                break
             except UserInterrupt:
                 raise
             except Exception as e:

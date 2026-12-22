@@ -124,13 +124,15 @@ class BattleReport:
 
 class BattleWatcher:
     def __init__(self, device, ocr: Ocr, *, classify: Callable[[Image.Image], str], log: Callable[[str], None] = print,
-                 stop: Callable[[], bool] = lambda: False, clock: Callable[[], float] = time.monotonic,
+                 stop: Callable[[], bool] = lambda: False, paused: Callable[[], bool] = lambda: False,
+                 clock: Callable[[], float] = time.monotonic,
                  sleep: Callable[[float], None] = time.sleep, debug: Path | None = None):
         self.device = device
         self.ocr = ocr
         self.classify = classify      # 整屏识别 → 界面名(和主循环同一套)
         self.log = log
         self.stop = stop
+        self.paused = paused          # 暂停中照样看战斗(游戏停不下来),只是不点自动战斗
         self.clock = clock
         self.sleep = sleep
         self.debug = debug
@@ -242,7 +244,7 @@ class BattleWatcher:
                     rep.curve.append((None, progress))
                     rep.samples.append((round(rep.seconds, 1), None, progress))
             # 自动战斗没开就点开
-            if now >= next_auto:
+            if now >= next_auto and not self.paused():
                 next_auto = now + AUTO_EVERY
                 if auto_off(image):
                     off_frames += 1

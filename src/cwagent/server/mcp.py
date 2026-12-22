@@ -12,6 +12,7 @@ import copy
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, suppress
 from contextvars import ContextVar
+from functools import partial
 from typing import Any
 
 import anyio
@@ -43,6 +44,7 @@ DEFAULT_WAIT = 50     # 低于常见客户端 60 秒的默认工具超时;地址
 MAX_WAIT = 3600
 # 长等待时每隔这么久报一次进度(MCP progress):调用方据此知道调用还活着,Claude Code 默认 5 分钟没动静就中止 HTTP 调用
 PROGRESS_EVERY = 30.0
+LONG_WAIT = 300       # 一次能等这么久的客户端,暂停时让它挂着一个 wait 等继续;更短的每次返回都要调用一次模型,不挂
 _CTX: ContextVar[ServerRequestContext | None] = ContextVar("cwagent_mcp_ctx", default=None)
 _AGENT: ContextVar[str] = ContextVar("cwagent_mcp_agent", default="")
 
@@ -55,7 +57,9 @@ INSTRUCTIONS = """本服务让你自主游玩《崩坏:星穹铁道》的「货�
 5. 一直下到返回「对局结束」为止。新回合只追加新增事实和经历;压缩上下文或接手时调用 snapshot 恢复完整档案。
 6. 图片就是当前观察。按截图标号操作,act 的 turn 填本次局面的轮次,避免重复提交旧操作。
 7. 每次返回只有上次之后新增或变化的内容,之前给过的不再重复:每一段都要完整阅读,不要截取、过滤或只看其中一部分。
-   rules 的最后一行是「{RULES_END}」,没看到这一行说明内容被截断了,要重新完整读取。"""
+   rules 的最后一行是「{RULES_END}」,没看到这一行说明内容被截断了,要重新完整读取。
+8. 用户要你暂停时调用 pause_run,要你继续时调用 continue_run。用户也可以在网页上暂停和继续:
+   返回「对局已暂停」时不要再调用 act,按返回里的说明做;用户没说继续就不要自己继续。"""
 RULES_END = "(规则全文到此结束)"
 INSTRUCTIONS = INSTRUCTIONS.replace("{RULES_END}", RULES_END)
 
@@ -85,6 +89,10 @@ TOOLS = [
              "mode": {"type": "string", "enum": ["now", "prepare", "battle", "plane", "cancel"],
                       "description": "now 立即(默认);prepare 下次出战前;battle 本场结算后;plane 本面首领结算后;cancel 取消预约"},
              "run_id": _RUN_ID}}),
+    Tool(name="pause_run", description="暂停当前对局,马上不再操作游戏。用户要求暂停时使用。",
+         input_schema={"type": "object", "properties": {"run_id": _RUN_ID}}),
+    Tool(name="continue_run", description="继续暂停的对局(在网页上暂停的也可以),返回下一个需要你判断的局面。只在用户要求继续时使用。",
+         input_schema={"type": "object", "properties": {"run_id": _RUN_ID}}),
     Tool(name="hook", description="供外部 agent 插件的 hook 调用,不要直接调用。",
          input_schema={"type": "object", "properties": {
              "event": {"type": "string", "enum": ["tool", "stop"]}, "session": {"type": "string"}},
@@ -155,6 +163,20 @@ def _turn_text(turn: Turn, run_id: str | None = None) -> str:
     return Observation(f"【{head}】\n{turn.text}", turn.images)
 
 
+def _paused_text(wait: float, *, again: bool = False) -> str:
+    """暂停时交给 agent 的说明。服务不能主动给 agent 发消息,网页上点「继续」要靠一个还在等的 wait 告诉它。"""
+    if again:
+        head = "【对局仍在暂停】还没有人点继续。"
+    else:
+        head = ("【对局已暂停】程序不再操作游戏,现在不要调用 act。没交回答的局面还在,继续后会重新给你;"
+                "已经交了、还没做完的操作停在那里,继续后接着做。")
+    if wait >= LONG_WAIT:
+        return head + ("\n再调用一次 wait 挂着等:用户在网页上点「继续」后,它会带着局面返回,这期间不用做别的。"
+                       "用户在对话里让你继续时调用 continue_run;用户没说就不要自己继续。")
+    return head + ("\n停下来告诉用户对局已暂停,不要反复调用 wait。用户在对话里让你继续时调用 continue_run;"
+                   "用户在网页上点了「继续」的话,请用户在对话里说一声,你再调用 wait。")
+
+
 def _rules_text(prefs: StartPrefs | None = None) -> str:
     if BRIDGE.system:
         return BRIDGE.system
@@ -182,6 +204,7 @@ class Tools:
         self.player = player
         self.prefs = prefs
         self.waiting = 0      # 正在等局面的 wait / act / start_run 调用数
+        self._continues = 0   # continue_run 调用过几次:之前挂着的 wait 据此知道局面由它返回了
         self._rules_seen = False
         self._rules_guide: str | None = None
 
@@ -238,21 +261,34 @@ class Tools:
         if _AGENT.get():
             self.player.bind_agent(_AGENT.get())
         deadline = anyio.current_time() + wait
+        told, continues = BRIDGE.told_id, self._continues   # 已经告诉过 agent 的那次暂停:挂着等到继续
         self.waiting += 1
+        BRIDGE.listening += 1
         try:
             while True:
                 left = deadline - anyio.current_time()
-                turn = await anyio.to_thread.run_sync(BRIDGE.take, min(left, PROGRESS_EVERY), abandon_on_cancel=True)
+                turn = await anyio.to_thread.run_sync(
+                    partial(BRIDGE.take, min(left, PROGRESS_EVERY), told=told), abandon_on_cancel=True)
+                if continues != self._continues:
+                    return "【对局已继续】局面由 continue_run 返回,这次 wait 不用处理。"
                 if turn:
-                    return _turn_text(turn, self._run_id())
+                    note = BRIDGE.resume_note(turn)
+                    text = _turn_text(turn, self._run_id())
+                    return Observation(f"{note}\n{text}", turn.images) if note else text
+                paused = BRIDGE.paused
+                if paused and BRIDGE.pause_id != told:
+                    BRIDGE.told_id = BRIDGE.pause_id
+                    return _paused_text(wait)
                 left = deadline - anyio.current_time()
                 if left <= 0 or not BRIDGE.status()["active"]:
-                    return self._idle()
+                    return _paused_text(wait, again=True) if paused else self._idle()
                 if ctx is not None:
                     with suppress(Exception):   # 进度只是保活,发不出去不影响等待
-                        await ctx.session.report_progress(round(wait - left), wait, "战斗或动画进行中,等下一个局面")
+                        await ctx.session.report_progress(
+                            round(wait - left), wait, "对局已暂停,等继续" if paused else "战斗或动画进行中,等下一个局面")
         finally:
             self.waiting -= 1
+            BRIDGE.listening -= 1
 
     async def rules(self, args: dict[str, Any], wait: float) -> str:
         # 结束标记:agent 工具会截断过长的工具返回(2026-11-30 Codex 的那两局删掉了规则中间的经验目录和经济规则),
@@ -312,6 +348,9 @@ class Tools:
             ActInput.model_validate(payload)
         except ValidationError as e:
             raise ToolError("act 参数不对,没有执行:" + invalid_text(e, payload) + "。改正后用同一个 turn 再调用 act。") from None
+        if BRIDGE.paused:
+            BRIDGE.told_id = BRIDGE.pause_id
+            return "这次的操作没有执行。" + _paused_text(wait)
         if not BRIDGE.answer(payload, turn=args.get("turn")):
             raise ToolError("现在没有等你回答的局面(可能已经回答过)。调用 wait 看最新局面。")
         return await self._take(wait)
@@ -359,7 +398,7 @@ class Tools:
 
     async def status(self, args: dict[str, Any], wait: float) -> str:
         st = self.player.status()
-        keys = ("running", "stopping", "profile", "difficulty", "run_id", "result", "error", "agent")
+        keys = ("running", "stopping", "paused", "profile", "difficulty", "run_id", "result", "error", "agent")
         return json.dumps({k: st.get(k) for k in keys} | {"log": st["log"][-5:]}, ensure_ascii=False, indent=1)
 
     async def hook(self, args: dict[str, Any], wait: float) -> str:
@@ -369,9 +408,9 @@ class Tools:
         session = str(args.get("session") or "")
         if args.get("event") == "tool":
             BRIDGE.claim(session)
-        elif self.waiting:
+        elif self.waiting or BRIDGE.paused:
             # 还有 wait / act 在等局面(Claude Code 把超过 2 分钟的调用转到了后台):结果会作为任务通知送回来,
-            # 这时让模型停下,不催它再调 wait,免得两个调用抢同一个局面
+            # 这时让模型停下,不催它再调 wait,免得两个调用抢同一个局面。暂停中也让它停下
             return "{}"
         elif args.get("event") == "stop" and session and BRIDGE.status()["active"] and BRIDGE.agent_session == session:
             return json.dumps({"hookSpecificOutput": {"hookEventName": "Stop", "additionalContext": KEEP_PLAYING}},
@@ -394,6 +433,31 @@ class Tools:
         if mode == "cancel":
             return "已取消停止预约,对局继续。"
         return f"{status.get('stop_note') or '已预约停止'}。对局继续,照常调用 wait / act,到点后返回「对局结束」。"
+
+
+    async def pause_run(self, args: dict[str, Any], wait: float) -> str:
+        other = self._other_run(args)
+        if other:
+            return "没有暂停:" + other
+        try:
+            self.player.pause()
+        except ValueError as e:
+            return f"没有暂停:{e}"
+        BRIDGE.told_id = BRIDGE.pause_id
+        return _paused_text(wait)
+
+    async def continue_run(self, args: dict[str, Any], wait: float) -> str:
+        other = self._other_run(args)
+        if other:
+            return "没有继续:" + other
+        if not self.player.status().get("paused"):
+            return "对局没有在暂停。" + ("调用 wait 取下一个局面。" if self.player.running else "")
+        self._continues += 1
+        try:
+            self.player.resume()
+        except ValueError as e:
+            return f"没有继续:{e}"
+        return await self._take(wait)
 
 
 def create_mcp(player: PlayController, agents: AgentBook | None = None,

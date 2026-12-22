@@ -101,15 +101,18 @@ class WindowsDevice:
         self._last: tuple[int, int] | None = None   # agent 上次把光标放到的位置
         self.pad = Gamepad()                         # 虚拟手柄,第一次开晶矿时才插上
         self.stop = None                             # threading.Event:停止快捷键 / 网页停止按钮
+        self.hold = None                             # 主循环给的:暂停中就停在里面,直到继续
 
     def close(self) -> None:
         self.pad.close()
 
     def _guard(self) -> None:
-        """每次输入前检查:按了停止快捷键(或网页上点了停止)就立即停;光标在屏幕角落 = 急停。
+        """每次输入前检查:暂停中就停在这里;按了停止快捷键(或网页上点了停止)就立即停;光标在屏幕角落 = 急停。
 
         不再根据鼠标移动、键盘活动判断有人在用电脑:游戏自己会挪光标(节点切换时居中),太容易误判(维护者要求)。
         """
+        if self.hold is not None:
+            self.hold()
         if self.stop is not None and self.stop.is_set():
             raise UserInterrupt("收到停止指令,已停止")
         pt = _POINT()
