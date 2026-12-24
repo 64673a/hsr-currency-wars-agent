@@ -330,11 +330,11 @@ def test_idle_after_external_run_ends_reports_the_end():
     assert Tools(ended)._idle().startswith("【对局结束】通关,打完了")
     assert "收尾" in Tools(Player())._idle()                                     # 结束标记还没到
     assert "不归你控制" in Tools(Player(profile="deepseek-flash"))._idle()       # 别的档案在下
-    # 停在整局结算页时报胜负、打到哪、剩余小队生命、对局评价(2026-12-07 维护者要求)
+    # 整局结算后报胜负、打到哪、剩余小队生命、对局评价(2026-12-07 维护者要求)
     final = Player(outcome="通关", difficulty="A8-20", final={"node": "3-7", "outcome": "通关", "hp": 18, "rating": "B"},
                    agent={"active": False, "ended": "settlement"})
     text = Tools(final)._idle()
-    assert text.startswith("【对局结束】通关,打到 3-7,剩余小队生命 18,对局评价 B(难度 A8-20)。游戏停在整局结算页")
+    assert text.startswith("【对局结束】通关,打到 3-7,剩余小队生命 18,对局评价 B(难度 A8-20)。游戏停在整局结算后的页面")
     assert "停下来向用户汇报" in text
 
 

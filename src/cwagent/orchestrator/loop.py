@@ -158,6 +158,8 @@ TRANSIENT = "阿哈帮大忙了|啊哈帮大忙了"
 # 出战后到战斗画面之间的黑屏、羁绊特效(仙舟舰队的星槎)、「战斗开始」动画:这段时间里看不出界面、又没有能点的按钮,
 # 就等着,不问模型(2026-11-18 那局出战后 5 次调用模型只得到「等待」)
 POST_READY = 40.0
+LEAVE_WAITS = 3          # 整局结算页的「下一步」还没显示、点了以后下一页还没出来时,各最多等几次(每次 1 秒;点过以后还在原页的只再等 1 次)
+LEAVE_TRIES = 3          # 整局结算页的「下一步」最多点几次
 END_WAITS = 3            # 战斗结算页读不出「点击空白加速」时最多等几次(每次 1 秒)再按原位置点
 CLICKABLE = r"确认|取消|继续|跳过|选择|返回|关闭|下一步|开始对局|前往|领取"
 UNKNOWN_DIFFICULTY = "未知"
@@ -480,6 +482,8 @@ class Runner:
         self._companions: list[str] = []           # 详情页读到的奇遇伙伴名字
         self._plane_affixes: dict[str, list[str]] = {}   # 位面 → 敌人词条
         self.ended = False                 # 开局后到了整局结算(或之后的页面):对局到此结束,run() 停下
+        self._leave_tries = 0              # 整局结算页的「下一步」点了几次
+        self._leave_waits = 0              # 等「下一步」显示、等下一页出来一共等了几次(点一次清零)
         self._end_waits = 0                # 战斗结算页没读出「点击空白加速」时已经等了几次
         self._result_page: str | None = None
         self._result_tries = 0
@@ -1939,7 +1943,7 @@ class Runner:
                 return [Action(type="pause", reason="放弃已有对局的确认框多次尝试仍未推进,保留当前页面")]
             case "settlement":
                 if self.in_run:
-                    return self._end_run(boxes, record)
+                    return self._end_run(boxes, record, leave=True)
                 record["note"] = "处理启动前的旧局结算"
                 self._settlement_tries += 1
                 if self._settlement_tries > 4:
@@ -1976,7 +1980,7 @@ class Runner:
                 return [Action(type="click", x=x, y=y, reason="人数未满,先交回模型")]
             case "previous_run":
                 if self.in_run:
-                    # 开局后没认出整局结算页、直接到了阵容总结或伤害统计(结算页漏认、有人点过):对局也已经结束
+                    # 从整局结算页点过来的,或者没认出结算页、直接到了阵容总结或伤害统计:对局在这一页结束
                     return self._end_run(boxes, record)
                 page = result_page(boxes)
                 self._result_tries = self._result_tries + 1 if page == self._result_page else 1
@@ -2715,19 +2719,39 @@ class Runner:
         self.trace.write(record)
         return "battle"
 
-    def _end_run(self, boxes: list[TextBox], record: dict) -> list[Action]:
-        """开局后到了整局结算页:读胜负、剩余小队生命、对局评价,对局到此结束,停在这一页不再点(维护者 2026-12-07:
-        原来点了「下一步」才停,停在阵容总结页上)。阵容总结、伤害统计、回首页留给下一局开局时的旧局结算处理。
-        没认出结算页、到了阵容总结或伤害统计时也在那一页停下。"""
+    def _end_run(self, boxes: list[TextBox], record: dict, *, leave: bool = False) -> list[Action]:
+        """开局后到了整局结算:读胜负、剩余小队生命、对局评价。leave:在整局结算页(有心形和评级的那页),读完点一次
+        「下一步」,停在后面的阵容总结页(维护者 2026-12-24);阵容总结页也读一遍,补上结算页没读到的。
+        阵容总结之后的伤害统计、回首页留给下一局开局时的旧局结算处理。
+        结算页刚出来时评级和「下一步」还没显示(2026-12-06 三局都是),先等按钮出来再点;等不到就按实测位置点。"""
         self._flush_battle()      # 最后一场没等到节点结算页的,也写进经历
         info = settlement_info(boxes)
-        if not self.ended:
-            self.final = {"node": self._node} if self._node else {}
+        if not self.final and self._node:
+            self.final = {"node": self._node}
         self.final.update(info)
         self.outcome = info.get("outcome") or self.outcome
-        self.ended = True
         record["note"] = f"对局结束:{final_text(self.final)}"
         record["final"] = dict(self.final)
+        if leave and self._leave_tries < LEAVE_TRIES:
+            button = find(boxes, "^下一步$")
+            if button is None and self._leave_waits < (1 if self._leave_tries else LEAVE_WAITS):
+                self._leave_waits += 1
+                return [Action(type="wait", seconds=1.0, reason="整局结算页还没显示完")]
+            self._leave_tries += 1
+            self._leave_waits = 0
+            x, y = (float(button.x), float(button.y)) if button is not None else (0.5, 0.832)
+            return [Action(type="click", x=x, y=y, reason="结果读完,离开结算页")]
+        self.ended = True
+        self.log(record["note"])
+        return []
+
+    def _leaving(self, record: dict) -> list[Action]:
+        """整局结算页点了「下一步」,下一页还没认出来(过场):等一等,一直认不出也结束。不交给模型,也不再点。"""
+        if self._leave_waits < LEAVE_WAITS:
+            self._leave_waits += 1
+            return [Action(type="wait", seconds=1.0, reason="等阵容总结页出来")]
+        self.ended = True
+        record["note"] = f"对局结束:{final_text(self.final)}"
         self.log(record["note"])
         return []
 
@@ -2916,6 +2940,9 @@ class Runner:
         record: dict = {"step": n, "ts": time.strftime("%H:%M:%S"), "screen": screen, "node": node,
                         "shot": self._shot(n, frame.image), "texts": [str(b) for b in boxes]}
         sig = text_signature(boxes)
+        if self._leave_tries and screen not in ("settlement", "previous_run"):
+            self.current.phase("rule", step=n, screen=screen, node=self._node)
+            return self.finish(record, screen, self._leaving(record), boxes, sig)
         if screen in ("run_intro", "environment_choice", "prepare", "battle"):
             if not self.in_run and not self._difficulty_set:
                 # 接回的存档、开始时已在对局里、模型手调的难度:不知道实际难度,不记设置的目标(issue #7)

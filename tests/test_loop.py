@@ -134,12 +134,13 @@ def test_runner_reflexes_and_episode(tmp_path):
         "intro": [("本场对局首领", 0.3, 0.18), ("本局奇遇", 0.63, 0.58), ("菇菇兔", 0.65, 0.635), ("下一步", 0.73, 0.91)],
         "tap": [("点击空白处继续", 0.5, 0.89)],
         "env": [("投资环境", 0.5, 0.09), ("追击概念股", 0.77, 0.36), ("确认", 0.56, 0.91)],
-        "end": [("对局评价", 0.5, 0.3)],
+        "end": [("对局评价", 0.5, 0.3), ("下一步", 0.5, 0.83)],
+        "summary": [("对局胜利", 0.271, 0.184), ("羁绊信息", 0.544, 0.235), ("我的阵容", 0.428, 0.366), ("下一页", 0.5, 0.83)],
     }
 
     def rules(state, a):
         return {("intro", ("click", 0.73, 0.91)): "tap", ("tap", ("click", 0.5, 0.89)): "env",
-                ("env", ("click", 0.56, 0.91)): "end"}.get((state, a))
+                ("env", ("click", 0.56, 0.91)): "end", ("end", ("click", 0.5, 0.83)): "summary"}.get((state, a))
 
     sim = Sim(pages, "intro", rules)
     brain = FakeBrain({"environment_choice": [[Action(type="click_text", text="追击概念股"),
@@ -151,7 +152,8 @@ def test_runner_reflexes_and_episode(tmp_path):
     assert met == [("菇菇兔", "")] and brain.calls == [("environment_choice", "opening", 1)]   # 开局界面只有名字
     # 「点击空白处继续」按提示文字本身的位置点(奇遇横幅的提示在 y≈0.655,固定点 0.62 点不到,2026-11-16 实机);
     # 这个用例里的提示在 0.89,所以点 0.89 而不是以前写死的 0.62
-    assert sim.actions == [("click", 0.73, 0.91), ("click", 0.5, 0.89), ("click", 0.77, 0.36), ("click", 0.56, 0.91)]
+    assert sim.actions == [("click", 0.73, 0.91), ("click", 0.5, 0.89), ("click", 0.77, 0.36), ("click", 0.56, 0.91),
+                           ("click", 0.5, 0.83)]                               # 整局结算页读完点一次「下一步」
     led = runner.ledger
     assert led.companion == "菇菇兔" and "本场对局首领" in led.intro
     assert led.direction == "主 C 走那刻夏"
@@ -160,13 +162,13 @@ def test_runner_reflexes_and_episode(tmp_path):
     assert any(f.startswith("奇遇伙伴 菇菇兔") for f in led.facts)   # 开局信息记在整局已知事实里(设计文档 6.2)
     assert "菇菇兔" in brain.ledger                                    # 开场时模型看到了本局档案
     lines = (tmp_path / "run" / "steps.jsonl").read_text(encoding="utf-8").splitlines()
-    assert len(lines) == 4 and (tmp_path / "run" / "shots" / "0001.jpg").exists()
+    assert len(lines) == 5 and (tmp_path / "run" / "shots" / "0001.jpg").exists()
     import json
     cur = json.loads((tmp_path / "run" / "current.json").read_text(encoding="utf-8"))
     assert cur["notes"] == "主 C 走那刻夏" and cur["notes_step"] == 3          # 模型写的笔记和是第几步写的
     assert [(x["text"], x["state"]) for x in cur["decision"]["actions"]] == [
         ("点击「追击概念股」", "done"), ("点击「确认」", "done")]
-    assert cur["phase"] == "rule" and cur["screen"] == "settlement"            # 最后一步是程序处理结算界面
+    assert cur["phase"] == "rule" and cur["screen"] == "previous_run"          # 最后一步停在阵容总结页
 
 
 def test_blank_and_popup_screens_skip_model(tmp_path):

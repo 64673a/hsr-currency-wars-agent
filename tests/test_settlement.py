@@ -141,8 +141,10 @@ def test_final_result_page_leads_to_settlement_and_outcome(tmp_path):
     assert (action.type, action.text) == ("click_text", "前往结算")
     r.in_run = True
     record = {}
-    assert r.reflex("settlement", None, EVAL_WIN, record, set()) == []       # 停在整局结算页,不点「下一步」
-    assert r.outcome == "通关" and r.ended
+    [action] = r.reflex("settlement", None, EVAL_WIN, record, set())         # 读完结果再点一次「下一步」
+    button = next(b for b in EVAL_WIN if b.text == "下一步")
+    assert (action.type, action.x, action.y) == ("click", button.x, button.y)
+    assert r.outcome == "通关" and not r.ended
     assert record["note"] == "对局结束:通关,剩余小队生命 100,对局评价 SSS"
 
 
@@ -169,8 +171,8 @@ def test_faded_battle_end_hint_is_still_battle_end(tmp_path):
     assert [(a.type, a.x, a.y) for a in r.reflex("battle_end", None, boxes, {}, set())] == [("click", .5, .83)]
 
 
-def test_real_settlement_page_ends_the_run_there(tmp_path):
-    """开局后到了整局结算页:读胜负、剩余小队生命、对局评价,停在这一页(维护者 2026-12-07)。"""
+def test_real_settlement_page_is_read_then_left(tmp_path):
+    """开局后到了整局结算页:读胜负、剩余小队生命、对局评价,点「下一步」,在阵容总结页结束(维护者 2026-12-24)。"""
     from cwagent.orchestrator.screens import classify, settlement_info
 
     boxes = _ocr("result-3-7-win.jpg")
@@ -179,9 +181,14 @@ def test_real_settlement_page_ends_the_run_there(tmp_path):
     r = Runner(None, None, Trace(tmp_path / "run"), ocr=object(), settle=False, log=lambda _: None)
     r.in_run, r._node = True, "3-7"
     record = {}
-    assert r.reflex("settlement", None, boxes, record, set()) == []
+    actions = r.reflex("settlement", None, boxes, record, set())
+    while actions[0].type == "wait":
+        actions = r.reflex("settlement", None, boxes, record, set())
+    assert [(a.type, round(a.x, 2), round(a.y, 2)) for a in actions] == [("click", .5, .83)] and not r.ended
     assert r.final == {"node": "3-7", "outcome": "通关", "hp": 18, "rating": "B"}
     assert record["note"] == "对局结束:通关,打到 3-7,剩余小队生命 18,对局评价 B"
+    assert r.reflex("previous_run", None, _ocr("summary-3-7-win.jpg"), {}, set()) == [] and r.ended
+    assert r.final == {"node": "3-7", "outcome": "通关", "hp": 18, "rating": "B"}
 
 
 def test_summary_page_in_run_also_ends_the_run(tmp_path):
@@ -198,17 +205,46 @@ def test_summary_page_in_run_also_ends_the_run(tmp_path):
     assert r2.reflex("previous_run", None, boxes, {}, set())[0].text == "下一页"            # 开局前的旧局照旧翻页
 
 
-def test_run_stops_on_settlement_page_without_clicking(tmp_path):
-    from tests.test_loop import FakeBrain, FakeOcr, Sim
-    from cwagent.orchestrator.loop import RunOptions
+PREP_DONE = [("挑战成功", .5, .21), ("3-7首领", .45, .26), ("挑战进度", .5, .36), ("前往结算", .5, .83)]
+END = [("挑战成功", .5, .217), ("小队生命值", .5, .275), ("对局评价", .5, .347), ("下一步", .5, .83)]
+SUMMARY = [("对局胜利", .271, .184), ("小队生命值", .753, .184), ("18", .825, .184), ("本局奇遇", .428, .235),
+           ("羁绊信息", .544, .235), ("我的阵容", .428, .366), ("下一页", .5, .83)]
 
-    pages = {"prep_done": [("挑战成功", .5, .21), ("3-7首领", .45, .26), ("挑战进度", .5, .36), ("前往结算", .5, .83)],
-             "end": [("挑战成功", .5, .217), ("小队生命值❤18", .5, .275), ("对局评价", .5, .347), ("B", .5, .525),
-                     ("下一步", .5, .83)]}
-    sim = Sim(pages, "prep_done", lambda state, a: {("prep_done", ("click", .5, .83)): "end"}.get((state, a)))
-    runner = Runner(sim, FakeBrain({}), Trace(tmp_path / "run"), ocr=FakeOcr(sim), settle=False, log=lambda _: None)
+
+def play_ending(tmp_path, monkeypatch, pages, rules):
+    from tests.test_loop import FakeBrain, FakeOcr, Sim
+    from cwagent.orchestrator import loop
+
+    monkeypatch.setattr(loop.time, "sleep", lambda s: None)
+    sim = Sim(pages, "prep_done", rules)
+    brain = FakeBrain({})
+    runner = Runner(sim, brain, Trace(tmp_path / "run"), ocr=FakeOcr(sim), settle=False, log=lambda _: None)
     runner.in_run, runner._node = True, "3-7"
-    assert runner.run(RunOptions(max_steps=10)) == "settlement"
-    assert sim.actions == [("click", .5, .83)] and sim.state == "end"         # 只点了「前往结算」
-    assert runner.final == {"node": "3-7", "outcome": "通关", "hp": 18, "rating": "B"}
+    result = runner.run(loop.RunOptions(max_steps=30))
     runner.trace.close()
+    assert result == "settlement" and runner.outcome == "通关" and not brain.calls      # 全程不问模型
+    return sim, runner
+
+
+def test_run_leaves_the_settlement_page_and_stops_on_the_summary(tmp_path, monkeypatch):
+    pages = {"prep_done": PREP_DONE, "end": END, "summary": SUMMARY}
+    click = ("click", .5, .83)
+    sim, runner = play_ending(tmp_path, monkeypatch, pages,
+                              lambda s, a: {("prep_done", click): "end", ("end", click): "summary"}.get((s, a)))
+    assert sim.actions == [click, click] and sim.state == "summary"      # 阵容总结页上不再点「下一页」
+    assert runner.final == {"node": "3-7", "outcome": "通关", "hp": 18}   # 结算页没读到的生命在总结页补上
+
+
+def test_settlement_page_waits_for_its_button_and_gives_up_after_a_few_tries(tmp_path, monkeypatch):
+    late = [t for t in END if t[0] != "下一步"]          # 刚出来时按钮还没显示(2026-12-06 实机)
+    sim, _ = play_ending(tmp_path, monkeypatch, {"prep_done": PREP_DONE, "end": late},
+                         lambda s, a: "end" if s == "prep_done" else None)
+    clicks = [a for a in sim.actions if a[0] == "click"]
+    assert clicks[1:] == [("click", .5, .832)] * 3 and sim.state == "end"      # 点不动就停在原页,结果照样记下
+
+
+def test_unknown_page_after_leaving_settlement_ends_without_the_model(tmp_path, monkeypatch):
+    click = ("click", .5, .83)
+    sim, _ = play_ending(tmp_path, monkeypatch, {"prep_done": PREP_DONE, "end": END, "fade": [("确认", .5, .5)]},
+                         lambda s, a: {("prep_done", click): "end", ("end", click): "fade"}.get((s, a)))
+    assert sim.actions == [click, click]

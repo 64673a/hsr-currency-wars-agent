@@ -237,9 +237,9 @@ class Tools:
             result = agent["ended"]
             final = st.get("final") or {}
             if result == "settlement" and final:
-                # 对局一停在整局结算页就报(不等录像收尾):胜负、打到哪、剩余小队生命、对局评价
+                # 对局一停就报(不等录像收尾):胜负、打到哪、剩余小队生命、对局评价
                 difficulty = f"(难度 {st['difficulty']})" if st.get("difficulty") else ""
-                lines = [f"【对局结束】{final_text(final)}{difficulty}。游戏停在整局结算页,下一局开局时程序会先翻过结算页回到首页。"]
+                lines = [f"【对局结束】{final_text(final)}{difficulty}。游戏停在整局结算后的页面,下一局开局时程序会先翻过去回到首页。"]
             else:
                 outcome = f"{st['outcome']}," if st.get("outcome") else ""
                 lines = [f"【对局结束】{outcome}{RESULTS.get(result, result)}。"]

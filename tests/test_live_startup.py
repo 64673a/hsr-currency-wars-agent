@@ -9,7 +9,8 @@ def test_old_settlement_without_ocr_button_can_be_left(tmp_path):
     actions = runner.reflex("settlement", sim.grab().image, boxes, {}, set())
     assert [(a.type, a.x, a.y) for a in actions] == [("click", .5, .832)]
     runner.in_run = True
-    assert runner.reflex("settlement", sim.grab().image, boxes, {}, set()) == []
+    [action] = runner.reflex("settlement", sim.grab().image, boxes, {}, set())    # 本局的结算页:先等「下一步」显示出来
+    assert action.type == "wait" and runner.outcome == "失败" and not runner.ended
     runner.trace.close()
 
 
