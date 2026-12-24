@@ -54,7 +54,7 @@ from ..vision import aha as aha_view
 from ..vision.annotate import annotate, bond_icon, legend, save_image
 from ..llm.base import ImageInput
 from . import difficulty as difficulty_select
-from . import safety
+from . import run_summary, safety
 from .entry import EntryNavigator
 from .battle_watch import BattleWatcher
 from .macros import (
@@ -475,6 +475,10 @@ class Runner:
         self._settlement_tries = 0
         self.outcome: str | None = None    # 整局结算页上认出的胜负:通关 / 失败
         self.final: dict = {}              # 对局结束时读到的胜负、剩余小队生命、对局评价、打到的节点(见 settlement_info)
+        self._lineup_seen: dict | None = None      # 最后一次出战时的阵容、装备和羁绊(run_summary.lineup)
+        self._guides_used: list[dict] = []         # 挂过的攻略,按顺序(id 为 None 是取消)
+        self._companions: list[str] = []           # 详情页读到的奇遇伙伴名字
+        self._plane_affixes: dict[str, list[str]] = {}   # 位面 → 敌人词条
         self.ended = False                 # 开局后到了整局结算(或之后的页面):对局到此结束,run() 停下
         self._end_waits = 0                # 战斗结算页没读出「点击空白加速」时已经等了几次
         self._result_page: str | None = None
@@ -1349,6 +1353,7 @@ class Runner:
 
     def _set_guide(self, g: Guide | None) -> None:
         self._guide = g
+        self._guides_used.append({"node": self._node, "id": g.id if g else None, "title": g.title if g else None})
         self.ledger.guide = card(g) if g else ""
         self.ledger.add(f"[{self._node or '开局'} 攻略] " + (f"挂上攻略 {g.code}「{g.title}」(主 C {'、'.join(g.carries)})"
                                                           if g else "取消了挂着的攻略"))
@@ -1722,6 +1727,7 @@ class Runner:
                 self.ledger.add_fact(f"位面 {plane} 的节点(从左到右):" + " | ".join(compact_node(t) for t in lines))
                 self.log(f"位面 {plane} 的节点:{' | '.join(lines)[:300]}")
             if affixes:
+                self._plane_affixes[plane] = [name for name, _ in affixes]
                 self._macro_detail["affixes"] = [{"name": n, "desc": d} for n, d in affixes]
                 self._refresh_knowledge()
             if affixes and affixes != self._affixes:
@@ -1794,6 +1800,7 @@ class Runner:
                 if name and self.on_companion:
                     self.on_companion(name, desc)
             self._macro_detail["companions"] = found
+            self._companions = [c["name"] for c in found]
             self._refresh_knowledge()
 
     @measured("crystals")
@@ -2092,6 +2099,7 @@ class Runner:
             if picked:
                 choice = f"选了「{picked[0]}」"
                 self.ledger.strategies.append(picked[0])
+                self.ledger.picks.append({"kind": "strategies", "name": picked[0], "node": ep.node})
                 self.prepare.aha_stale = True     # 投资策略可能改阿哈的装备:下个备战阶段重读详情卡
                 self.ledger.add_fact(f"投资策略 {picked[0]}({ep.node or '开局'} 拿到):{picked[1]}")
         if ep.screen == "spotlight_choice":
@@ -2102,6 +2110,8 @@ class Runner:
                 role = f" → {ep.spotlight_role}" if ep.spotlight_role else "(角色未识别)"
                 choice = f"选了「{picked[0]}」{role}"
                 self.ledger.spotlights.append(picked[0])
+                self.ledger.picks.append({"kind": "spotlights", "name": picked[0], "node": ep.node,
+                                          "role": ep.spotlight_role or None})
                 self.ledger.add_fact(f"主角光环 {picked[0]}{role}({ep.node or '节点未知'} 选择):{picked[1]}")
         if ep.screen == "mentor":
             self._mentor_until = 0.0
@@ -2562,7 +2572,7 @@ class Runner:
             self._ready_at = time.monotonic()
             if self.episode is not None and self.episode.node and result.lineup():
                 self.ledger.node(self.episode.node).lineup = result.lineup()
-            hud = self._last_hud
+            hud, seen = self._last_hud, False
             if result.ready_image is not None and hud is not None:
                 # 站位和金币按点出战前那一刻的画面读(Codex 2026-11-16:出战前买了 3 张,记录还是操作前的 14;
                 # 2026-11-20:ready 和上场一起发时,「出战时前台」写的是回合开头的站位)
@@ -2571,7 +2581,8 @@ class Runner:
                     hud = replace(hud, gold=gold)
                 board = self._board_at(result.ready_image, hud)
                 if board is not None:
-                    self._board = board
+                    self._board, seen = board, True
+            self._note_lineup(before_ready=seen)
             self._ready_facts = situation.at_ready(self._board, hud,
                                                    (self.prepare.counts or {}).get("front", 4), self.prepare.deployed)
             self.close_episode()
@@ -2579,6 +2590,38 @@ class Runner:
         self._last_sig = sig
         self.trace.write(record)
         return screen
+
+    def _note_lineup(self, *, before_ready: bool) -> None:
+        """记下这次出战的阵容,并马上写进 meta.json:进程被强制结束时也留得住。出错不影响出战。"""
+        if not self._board:
+            return
+        try:
+            self._lineup_seen = run_summary.lineup(
+                self._board, node=self._node, level=self.prepare.level, deployed=self.prepare.deployed,
+                facts=self._role_facts(), equipped=self.ledger.equipped, trial=self._trial,
+                facts_lines=self.ledger.facts, before_ready=before_ready)
+            self.trace.meta(summary=self.summary())
+        except Exception as e:  # noqa: BLE001 - 只是记录
+            self.log(f"记录出战阵容出错:{type(e).__name__}: {e}")
+
+    def summary(self) -> dict:
+        """这一局的结构化结果(meta.json 的 summary):最后一次出战的阵容,和到现在为止的攻略、投资、光环、伙伴、词条。
+        还没进对局时是空的。攻略记官方 id:G 编号按攻略池的顺序排,池子一变就对不上。"""
+        if not self.in_run and self._lineup_seen is None:
+            return {}
+
+        def picks(kind: str) -> list[dict]:
+            return [{k: v for k, v in p.items() if k != "kind"} for p in self.ledger.picks if p["kind"] == kind]
+
+        g = self._guide
+        return {"from_start": self._from_start, "lineup": self._lineup_seen,
+                "guide": {"id": g.id, "code": g.code, "title": g.title, "by": "user" if self._assigned is not None else "model"}
+                if g is not None else None,
+                "guides_used": list(self._guides_used),
+                "environment": self.ledger.environment or None,
+                "strategies": picks("strategies"), "spotlights": picks("spotlights"),
+                "companions": self._companions or ([self.ledger.companion] if self.ledger.companion else []),
+                "affixes": dict(self._plane_affixes)}
 
     # ---------------------------------------------------------------- 一步
 

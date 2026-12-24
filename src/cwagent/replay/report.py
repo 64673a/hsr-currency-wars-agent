@@ -14,6 +14,7 @@ from pathlib import Path
 from ..brain.ledger import node_types
 from ..jsonfile import read_dict
 from ..llm.external import EXTERNAL
+from ..orchestrator import run_summary
 from ..orchestrator.phase_timing import NAMES
 
 RESULT_BUTTONS = ("继续挑战", "前往结算")   # 每场战斗的结算画面;最终首领打完是「前往结算」(画面分类认成 other)
@@ -296,6 +297,8 @@ def render(run: Path) -> str:
                      f"{_cell(r.front)} | {stars} | {_cell(r.gold_out)} | {r.progress} | {_cell(r.deaths)} | {r.result} | "
                      f"{_cell(r.hp_after)} | {r.calls} | {'-' if external else r.tokens} | "
                      f"{'' if r.program is None else round(r.program)} |")
+    if meta.get("summary"):
+        lines += ["", "## 最终阵容与本局条件", ""] + run_summary.render(meta["summary"])
     lines += _offline_time(steps, external)
     picks = [(r.node, c) for r in rows for c in r.choices]
     if picks:

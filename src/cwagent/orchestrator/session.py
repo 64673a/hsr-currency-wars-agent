@@ -145,6 +145,9 @@ def run_session(runner: Runner, opts: RunOptions, *, record: bool = False, log=p
             runner.trace.meta(video=info)
         runner.trace.meta(result=result, outcome=runner.outcome, ended_at=time.strftime("%Y-%m-%d %H:%M:%S"),
                           **({"final": runner.final} if runner.final else {}))
+        summary = runner.summary()
+        if summary:
+            runner.trace.meta(summary=summary)
         runner.trace.close()
         try:
             from ..replay import report

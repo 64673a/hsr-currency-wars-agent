@@ -93,6 +93,7 @@ class RunLedger:
     active: list[str] = field(default_factory=list)          # 当前适用的经验编号(回合开场时重新判断)
     strategies: list[str] = field(default_factory=list)      # 拿到的投资策略
     spotlights: list[str] = field(default_factory=list)      # 选过的主角光环
+    picks: list[dict] = field(default_factory=list)          # 投资策略、主角光环的选择(kind、name、node、role),写进对局结果
     held: list[str] = field(default_factory=list)            # 道具栏里的道具(最近一次读到的)
     equipment_stats: list[str] = field(default_factory=list)  # 外部 agent 的常配装备统计,攻略池在局内固定
     delivered: dict[str, int] = field(default_factory=dict)  # 外部 agent 已接收的经历、事实和装备统计条数

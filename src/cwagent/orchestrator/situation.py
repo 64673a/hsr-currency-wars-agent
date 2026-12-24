@@ -300,6 +300,18 @@ def reached(board: list, facts: RoleFacts, trait: str, equipped: dict[str, list[
     return max((n for n in facts.layers.get(trait, []) if count[trait] >= n), default=0)
 
 
+def active_traits(board: list, facts: RoleFacts, equipped: dict[str, list[str]] | None = None,
+                  facts_lines: list[str] | None = None) -> tuple[list[dict], list[str]]:
+    """场上已激活的羁绊 [{name, count, tier}](人数和局面要点那一行一样算,档位高的在前)和算不准的规则修正。"""
+    count, _, _, uncertain = _field_counts(board, facts, equipped, facts_lines)
+    out = []
+    for t, c in count.items():
+        tier = max((n for n in facts.layers.get(t, []) if (c == n if t in facts.exact else c >= n)), default=0)
+        if tier:
+            out.append({"name": t, "count": c, "tier": tier})
+    return sorted(out, key=lambda r: (-r["tier"], -r["count"], r["name"])), uncertain
+
+
 def tiles(board: list, facts: RoleFacts, equipped: dict[str, list[str]] | None = None,
           facts_lines: list[str] | None = None) -> list[str]:
     """地格在哪一格、现在站的是谁。档位和羁绊那一行一样算(场上角色 + 程序记下的星徽 + 已知光环)。"""

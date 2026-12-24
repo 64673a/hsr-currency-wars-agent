@@ -166,6 +166,9 @@ def test_run_session_records_into_the_run_dir(monkeypatch, tmp_path):
         def __init__(self, root):
             self.trace = Trace(root)
 
+        def summary(self):
+            return {}
+
         def run(self, opts):
             calls.append("run")
             meta = json.loads((self.trace.root / "meta.json").read_text(encoding="utf-8"))
