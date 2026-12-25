@@ -14,10 +14,11 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 DEFAULT_URL = "http://127.0.0.1:8770/mcp"
 AGENT = "antigravity"   # 地址里的 agent 参数:网页上按它给这个 agent 填模型和思考强度
+DEFAULT_WAIT = 1800     # 一次等到下一个局面(和战斗监视的上限一致):每次等待超时回来都是一次模型调用
 
 
 def normalize_url(raw: str, wait: int | None = None) -> str:
-    """校验并规范化 cwagent MCP 地址;省略 /mcp 路径时自动补齐,没带 agent 参数时补上。"""
+    """校验并规范化 cwagent MCP 地址;省略 /mcp 路径时自动补齐,没带 wait、agent 参数时补上默认值。"""
     parts = urlsplit(raw.strip())
     if parts.scheme not in ("http", "https") or not parts.hostname:
         raise ValueError("--url 必须是 http:// 或 https:// 开头的 cwagent 地址")
@@ -33,10 +34,20 @@ def normalize_url(raw: str, wait: int | None = None) -> str:
             raise ValueError("--wait 必须在 1 到 3600 秒之间")
         query_items = [(k, v) for k, v in query_items if k != "wait"]
         query_items.append(("wait", str(wait)))
-    if not any(k == "agent" for k, _ in query_items):
-        query_items.append(("agent", AGENT))
+    for key, value in (("wait", str(DEFAULT_WAIT)), ("agent", AGENT)):
+        if not any(k == key for k, _ in query_items):
+            query_items.append((key, value))
     query = urlencode(query_items)
     return urlunsplit((parts.scheme, parts.netloc, path, query, ""))
+
+
+def tool_timeout(url: str) -> int:
+    """Antigravity 单次工具调用的超时(默认 180 秒),要比服务一次等待的时间长。"""
+    try:
+        wait = int(float(dict(parse_qsl(urlsplit(url).query)).get("wait", DEFAULT_WAIT)))
+    except ValueError:
+        wait = DEFAULT_WAIT
+    return max(180, wait + 120)
 
 
 def _hook_command(python_exe: str, event: str) -> str:
@@ -68,7 +79,7 @@ def install(
     skill_dst.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(src / "skills" / "cwagent-play" / "SKILL.md", skill_dst)
 
-    mcp_config = {"mcpServers": {"cwagent": {"url": url}}}
+    mcp_config = {"mcpServers": {"cwagent": {"url": url, "timeoutSeconds": tool_timeout(url)}}}
     (target / "mcp_config.json").write_text(
         json.dumps(mcp_config, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
@@ -95,7 +106,7 @@ def install(
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--url", default=DEFAULT_URL, help=f"cwagent serve 或 /mcp 地址(默认 {DEFAULT_URL})")
-    parser.add_argument("--wait", type=int, help="覆盖 MCP 长等待秒数(1-3600;默认不传,使用服务端默认的 50 秒)")
+    parser.add_argument("--wait", type=int, help=f"一次最多等多少秒(1-3600,默认 {DEFAULT_WAIT});工具超时会跟着设")
     parser.add_argument("--target", type=Path, help="插件安装目录(默认 ~/.gemini/config/plugins/cwagent)")
     parser.add_argument("--python", default=sys.executable, help="hooks.json 使用的 Python 解释器路径(默认当前解释器)")
     parser.add_argument("--no-hooks", action="store_true", help="不安装自动续行 hooks.json,只安装 MCP 和 skill")

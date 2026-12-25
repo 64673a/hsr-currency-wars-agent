@@ -36,13 +36,15 @@ Antigravity 插件:通过 Streamable HTTP MCP 连上装游戏那台电脑上的 
 ## 说明
 
 - **自动续行**:只有调用过 `cwagent` 对局工具的会话才会写本机标记;其他普通会话的 `Stop` hook 直接放行、不会连 `cwagent serve`。用户手动取消(`USER_CANCELED`)、出错、后台任务未完成、对局已结束、或换了别的会话接手时都会放行。如果安装时加了 `--no-hooks` 或手动配置了 MCP,模型中途停下来时可以用 Antigravity 的 `/goal` 命令接着下。
-- **长等待(`wait`)**:Antigravity 的 `mcp_config.json` 文档未提供自定义工具超时字段,默认不带 `?wait=1800`,沿用服务端默认的 50 秒等待(低于常见客户端 60 秒工具超时)。如果实测所用版本允许更长的 MCP 工具调用,安装时可用 `--wait <秒>` 调大(上限 3600,建议不超过 1800),或在 `mcp_config.json` 中修改 URL 查询参数。
+- **长等待(`wait`)**:地址里的 `wait=1800` 让 `wait` / `act` 一直等到下一个局面,战斗期间不调用模型。Antigravity 每次工具调用默认 180 秒超时,`mcp_config.json` 里的 `timeoutSeconds: 1920` 把它调到比 `wait` 长([官方说明](https://antigravity.google/docs/mcp#mcp-server-timeouts))。用 `--wait <秒>` 改等待时间时,安装脚本会一起改超时。
+- **后期出字变慢**:主要跟着会话里读过的截图张数走,文字上下文长、截图少的会话基本不慢。整局在一个会话里下完,不换会话:新会话没有缓存,还要重读规则和档案。
+- **读图**:skill 让模型按 `medium` 读截图,每张约 560 token(默认的 `high` 约 1120),看不清时再用 `high` 重读。
 - **网页与压缩恢复**:网页对局页照常显示每一步截图、局面和模型的分析与操作。上下文压缩或换会话接手后调用 `rules` 和 `snapshot` 恢复完整档案与最近截图。
 - **空闲超时**:局面交出去后 15 分钟没有任何动静,对局会自动结束(暂停期间不算)。
-- **暂停和继续**:可以在对话里或网页上暂停。在对话里说继续就接着下;在网页上点了继续的话,要到对话里说一声(一次工具调用等不了太久,暂停期间不挂着等)。
+- **暂停和继续**:可以在对话里或网页上暂停。暂停期间它会挂着一个 `wait`,网页上点继续后自己接着下;在对话里说继续也可以。
 
 ## 验证状态
 
 - 已在非 Windows 平台验证:`install.py` 安装与地址规范化、`scripts/hook.py` 对 Eager / Lazy(`cwagent` 与 `cwagent_cwagent`)MCP 调用的识别、与真实 `/mcp` 端点的 `hook` 通信、跨会话隔离、取消放行与连续续行上限。
-- 已在 Windows 实机验证(2026-12-04):Antigravity 加载插件后通过 Lazy `call_mcp_tool(ServerName="cwagent_cwagent", ...)` 调用各工具、图片返回自动转存 `media_0.jpg` 并经 `read_file` 正常读图、长文本转存 `output.txt` 完整读取、`PostToolUse` 会话标记写入,以及默认 50 秒等待下标准博弈 1-1 至 3-7 完整通关结算。
-- 待实测:Antigravity 客户端的 MCP 工具调用超时上限(调大 `--wait` 时的客户端硬上限)。
+- 已在 Windows 实机验证(2026-12-04):Antigravity 加载插件后通过 Lazy `call_mcp_tool(ServerName="cwagent_cwagent", ...)` 调用各工具、图片返回自动转存 `media_0.jpg` 并经 `read_file` 正常读图、长文本转存 `output.txt` 完整读取、`PostToolUse` 会话标记写入,以及 50 秒等待下标准博弈 1-1 至 3-7 完整通关结算。
+- 待实机验证:`timeoutSeconds: 1920` 下超过 3 分钟的等待、`medium` 截图对判断的影响。

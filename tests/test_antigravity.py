@@ -95,11 +95,19 @@ def test_plugin_manifest_and_static_files():
 
 
 def test_normalize_url():
-    assert install_mod.normalize_url("http://192.168.0.200:8770") == "http://192.168.0.200:8770/mcp?agent=antigravity"
-    assert install_mod.normalize_url("http://192.168.0.200:8770/") == "http://192.168.0.200:8770/mcp?agent=antigravity"
-    assert install_mod.normalize_url("http://127.0.0.1:8770/mcp?wait=120") == "http://127.0.0.1:8770/mcp?wait=120&agent=antigravity"
-    assert install_mod.normalize_url("http://127.0.0.1:8770/mcp?wait=120", wait=600) == "http://127.0.0.1:8770/mcp?wait=600&agent=antigravity"
-    assert install_mod.normalize_url("http://127.0.0.1:8770/mcp?agent=gemini") == "http://127.0.0.1:8770/mcp?agent=gemini"
+    full = "http://192.168.0.200:8770/mcp?wait=1800&agent=antigravity"
+    assert install_mod.normalize_url("http://192.168.0.200:8770") == full
+    assert install_mod.normalize_url("http://192.168.0.200:8770/") == full
+    local = "http://127.0.0.1:8770/mcp"
+    assert install_mod.normalize_url(f"{local}?wait=120") == f"{local}?wait=120&agent=antigravity"
+    assert install_mod.normalize_url(f"{local}?wait=120", wait=600) == f"{local}?wait=600&agent=antigravity"
+    assert install_mod.normalize_url(f"{local}?agent=gemini") == f"{local}?agent=gemini&wait=1800"
+
+    # 工具超时总比一次等待长,也不低于 Antigravity 默认的 180 秒
+    assert install_mod.tool_timeout(full) == 1920
+    assert install_mod.tool_timeout(f"{local}?wait=20") == 180
+    static = json.loads((INTEGRATION_DIR / "mcp_config.json").read_text(encoding="utf-8"))["mcpServers"]["cwagent"]
+    assert static == {"url": install_mod.normalize_url(local), "timeoutSeconds": 1920}
 
     with pytest.raises(ValueError):
         install_mod.normalize_url("ftp://127.0.0.1:8770/mcp")
@@ -128,7 +136,8 @@ def test_install_creates_plugin_and_honors_no_hooks(tmp_path):
     assert (target / "scripts" / "hook.py").is_file()
 
     mcp_cfg = json.loads((target / "mcp_config.json").read_text(encoding="utf-8"))
-    assert mcp_cfg == {"mcpServers": {"cwagent": {"url": "http://192.168.0.200:8770/mcp?wait=120&agent=antigravity"}}}
+    assert mcp_cfg == {"mcpServers": {"cwagent": {
+        "url": "http://192.168.0.200:8770/mcp?wait=120&agent=antigravity", "timeoutSeconds": 240}}}
 
     hooks_cfg = json.loads((target / "hooks.json").read_text(encoding="utf-8"))
     spec = hooks_cfg["cwagent-keep-playing"]
