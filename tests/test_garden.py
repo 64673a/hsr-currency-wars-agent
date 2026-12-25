@@ -49,6 +49,31 @@ NUNUS = boxes(
     "(0.684,0.326) 16%。", "(0.247,0.372) 金币", "(0.473,0.372) 车厘比斯", "(0.679,0.372) 努努斯",
     "(0.609,0.422) 详情", "(0.777,0.554) 确认选择",
 )
+# 2026-12-25 1-8 复现:三张卡下都有「详情」,第一张「看乐子」是普通奇美拉(详情面板无「连携效果」,且盖住顶部「奇兽花园 / 选择奇美拉」)
+POPUP_MIXED = boxes(
+    "(0.168,0.065) 备战阶段", "(0.545,0.071) 奇兽花园", "(0.168,0.100) 1-8", "(0.545,0.124) 选择奇美拉",
+    "(0.330,0.324) 未完美通关时，获得3次免费刷新。", "(0.539,0.324) 我方小队普攻/战技伤害增幅提升16%。",
+    "(0.748,0.324) 我方小队暴击率提升12%。",
+    "(0.247,0.372) 看乐子", "(0.473,0.372) 努努斯", "(0.678,0.372) 胶糖卷",
+    "(0.396,0.422) 详情", "(0.608,0.422) 详情", "(0.821,0.422) 详情",
+    "(0.252,0.495) へ收起", "(0.777,0.504) 请选择奇美拉", "(0.776,0.553) 确认选择",
+)
+# 第 1 张普通奇美拉「看乐子」的详情面板:盖住顶部标题,没有「连携效果」
+KANLEZI = boxes(
+    "(0.168,0.065) 备战阶段", "(0.515,0.062) 看乐子", "(0.695,0.062) 日", "(0.505,0.094) 奇美拉",
+    "(0.168,0.100) 1-8", "(0.555,0.164) 未完美通关时，获得3次免费刷新。", "(0.515,0.222) \"!？乐乐?!",
+    "(0.247,0.372) 看乐子", "(0.678,0.372) 胶糖卷", "(0.396,0.422) 详情", "(0.821,0.422) 详情",
+    "(0.252,0.495) へ收起", "(0.777,0.504) 请选择奇美拉", "(0.776,0.553) 确认选择",
+)
+# 选中某卡后「请选择奇美拉」消失,此时打开第 1 张卡详情面板仍应归类为 garden
+KANLEZI_SELECTED = [b for b in KANLEZI if b.text != "请选择奇美拉"]
+JIAOTANG = boxes(
+    "(0.836,0.062) 胶糖卷", "(0.545,0.071) 奇兽花园", "(0.833,0.094) 奇美拉", "(0.545,0.124) 选择奇美拉",
+    "(0.866,0.164) 我方小队暴击率提升12%。", "(0.827,0.222) 连携效果",
+    "(0.855,0.268) 长夜月额外获得20%暴击伤害。", "(0.817,0.324) “软绵绵的很好吃~”",
+    "(0.247,0.372) 看乐子", "(0.473,0.372) 努努斯", "(0.678,0.372) 胶糖卷",
+    "(0.396,0.422) 详情", "(0.608,0.422) 详情", "(0.777,0.554) 确认选择",
+)
 # 第 24 步:1-2 备战,左上的花园面板
 BOARD = boxes("(0.245,0.043) 备战阶段", "(0.079,0.230) 奇兽花园", "(0.243,0.270) 当前没有任何奇美拉",
               "(0.298,0.296) 0/4", "(0.155,0.878) 2/4")
@@ -67,10 +92,16 @@ def test_read_options():
 
 def test_read_detail():
     assert garden.read_detail(POPUP) is None
+    assert not garden.detail_open(POPUP) and not garden.detail_open(BOARD)
     assert garden.read_detail(CHERRY) == ("我方小队治疗/护盾强度提升10%。",
                                           "风堇和小伊卡攻击后，我方小队获得3%伤害增幅，可叠加99层。")
     assert garden.read_detail(NUNUS) == ("我方小队普攻/战技伤害增幅提升16%。", "那刻夏额外获得20%战技伤害增幅")
+    assert garden.detail_open(KANLEZI)
+    assert garden.read_detail(KANLEZI) == ("未完美通关时，获得3次免费刷新。", "")
     assert classify(CHERRY) == classify(NUNUS) == classify(POPUP) == "garden"
+    # 第 1 张普通奇美拉的详情面板盖住顶部「奇兽花园 / 选择奇美拉」时,仍归类为 garden 而不是 prepare
+    assert classify(KANLEZI) == classify(KANLEZI_SELECTED) == "garden"
+    assert classify(BOARD) == "prepare"
 
 
 def test_energy_only_on_the_garden_panel():
@@ -83,6 +114,13 @@ def test_describe():
     assert "1. 金币 (0.247,0.372):让奇美拉去打工赚钱！(这张卡没有「详情」)" in text
     assert "3. 努努斯 (0.678,0.372):我方小队普攻/战技伤害增幅提升16%。 连携效果:那刻夏额外获得20%战技伤害增幅" in text
     assert "车厘比斯" in text and "详情没读到" in text
+    mixed = garden.describe(garden.read_options(POPUP_MIXED), {
+        "看乐子": garden.read_detail(KANLEZI),
+        "胶糖卷": garden.read_detail(JIAOTANG),
+    })
+    assert "1. 看乐子 (0.247,0.372):未完美通关时，获得3次免费刷新。(无连携效果)" in mixed
+    assert "3. 胶糖卷 (0.678,0.372):我方小队暴击率提升12%。 连携效果:长夜月额外获得20%暴击伤害。" in mixed
+    assert "2. 努努斯" in mixed and "详情没读到" in mixed
 
 
 def facts() -> RoleFacts:
@@ -188,3 +226,170 @@ def test_runner_reads_chimera_details_before_asking(tmp_path, monkeypatch):
     # 读过的不再点;模型自己打开了详情面板时也不去动
     assert r._read_chimeras(2, POPUP) is None and r._read_chimeras(3, CHERRY) is None
     assert len(device.clicks) == 4
+
+
+def test_runner_reads_plain_and_role_chimeras_without_looping(tmp_path, monkeypatch):
+    """2026-12-25 1-8 复现:普通奇美拉(无连携效果,详情面板盖住顶部标题)与角色专属奇美拉混排时都能正常读完关闭。"""
+    from PIL import Image
+
+    from cwagent.capture import Frame
+    from cwagent.orchestrator import loop
+    from cwagent.orchestrator.loop import Runner, Trace
+
+    class Device:
+        def __init__(self):
+            self.clicks, self.screen = [], POPUP_MIXED
+
+        def click(self, x, y):
+            self.clicks.append((x, y))
+            if (x, y) == (0.396, 0.422):
+                self.screen = KANLEZI
+            elif (x, y) == (0.608, 0.422):
+                self.screen = NUNUS
+            elif (x, y) == (0.821, 0.422):
+                self.screen = JIAOTANG
+            elif (x, y) == garden.DETAIL_CLOSE:
+                self.screen = POPUP_MIXED
+
+        def grab(self):
+            return Frame(image=Image.new("RGB", (8, 8)), timestamp=0.0)
+
+    class Brain:
+        system = ""
+
+    monkeypatch.setattr(loop.time, "sleep", lambda _: None)
+    device = Device()
+    r = Runner(device, Brain(), Trace(tmp_path / "run"), ocr=lambda _image: device.screen, log=lambda _: None)
+    r._node = "1-8"
+    fresh = r._read_chimeras(66, POPUP_MIXED)
+    assert fresh is not None and fresh[1] is POPUP_MIXED
+    assert device.clicks == [
+        (0.396, 0.422), garden.DETAIL_CLOSE,
+        (0.608, 0.422), garden.DETAIL_CLOSE,
+        (0.821, 0.422), garden.DETAIL_CLOSE,
+    ]
+    assert r._chimeras["看乐子"] == ("未完美通关时，获得3次免费刷新。", "")
+    assert r._chimeras["努努斯"][1] == "那刻夏额外获得20%战技伤害增幅"
+    assert r._chimeras["胶糖卷"][1] == "长夜月额外获得20%暴击伤害。"
+    # 已读过不再重复点击;模型自己点开普通奇美拉详情也不去动
+    assert r._read_chimeras(67, POPUP_MIXED) is None and r._read_chimeras(68, KANLEZI) is None
+    assert len(device.clicks) == 6
+
+
+def test_runner_waits_for_fade_in_link_text(tmp_path, monkeypatch):
+    """角色专属奇美拉淡入时第一眼先出现「奇美拉」标签、第二眼才出现「连携效果」,程序多看一眼不漏读连携。"""
+    from PIL import Image
+
+    from cwagent.capture import Frame
+    from cwagent.orchestrator import loop
+    from cwagent.orchestrator.loop import Runner, Trace
+
+    fade_first = [b for b in JIAOTANG if b.text not in ("连携效果", "长夜月额外获得20%暴击伤害。")]
+
+    class Device:
+        def __init__(self):
+            self.clicks, self.glances, self.screen = [], 0, POPUP_MIXED
+
+        def click(self, x, y):
+            self.clicks.append((x, y))
+            if (x, y) == (0.821, 0.422):
+                self.glances = 0
+                self.screen = fade_first
+            elif (x, y) == garden.DETAIL_CLOSE:
+                self.screen = POPUP_MIXED
+
+        def grab(self):
+            return Frame(image=Image.new("RGB", (8, 8)), timestamp=0.0)
+
+    def ocr(_image):
+        if device.screen is fade_first:
+            device.glances += 1
+            return fade_first if device.glances == 1 else JIAOTANG
+        return device.screen
+
+    class Brain:
+        system = ""
+
+    monkeypatch.setattr(loop.time, "sleep", lambda _: None)
+    device = Device()
+    r = Runner(device, Brain(), Trace(tmp_path / "run"), ocr=ocr, log=lambda _: None)
+    r._chimeras = {"看乐子": ("效果", ""), "努努斯": ("效果", "连携")}
+    r._read_chimeras(1, POPUP_MIXED)
+    assert r._chimeras["胶糖卷"] == ("我方小队暴击率提升12%。", "长夜月额外获得20%暴击伤害。")
+
+
+def test_runner_failed_detail_not_retried_in_same_node(tmp_path, monkeypatch):
+    """详情真没打开时记入本节点已尝试集合:跳过继续读下一张,且同节点后续不再反复点击死循环。"""
+    from PIL import Image
+
+    from cwagent.capture import Frame
+    from cwagent.orchestrator import loop
+    from cwagent.orchestrator.loop import Runner, Trace
+
+    class Device:
+        def __init__(self):
+            self.clicks, self.screen = [], POPUP_MIXED
+
+        def click(self, x, y):
+            self.clicks.append((x, y))
+            if (x, y) == (0.821, 0.422):
+                self.screen = JIAOTANG
+            elif (x, y) == garden.DETAIL_CLOSE:
+                self.screen = POPUP_MIXED
+
+        def grab(self):
+            return Frame(image=Image.new("RGB", (8, 8)), timestamp=0.0)
+
+    class Brain:
+        system = ""
+
+    monkeypatch.setattr(loop.time, "sleep", lambda _: None)
+    device = Device()
+    r = Runner(device, Brain(), Trace(tmp_path / "run"), ocr=lambda _image: device.screen, log=lambda _: None)
+    r._node = "1-8"
+    r._read_chimeras(1, POPUP_MIXED)
+    # 前两张没打开各只试一次,第 3 张「胶糖卷」正常读完关闭
+    assert device.clicks == [(0.396, 0.422), (0.608, 0.422), (0.821, 0.422), garden.DETAIL_CLOSE]
+    assert "看乐子" not in r._chimeras and "努努斯" not in r._chimeras
+    assert r._chimeras["胶糖卷"][1] == "长夜月额外获得20%暴击伤害。"
+    # 同一节点再次进入 garden:已试过的不重点,不会死循环
+    assert r._read_chimeras(2, POPUP_MIXED) is None
+    assert len(device.clicks) == 4
+    # 换到新节点如果仍未读到过,允许再试一次
+    r._node = "2-3"
+    r._read_chimeras(3, POPUP_MIXED)
+    assert device.clicks[4:] == [(0.396, 0.422), (0.608, 0.422)]
+
+
+def test_bounce_protection_pauses_when_preprocess_loops(tmp_path, monkeypatch):
+    """预处理期间界面连续反复切换、一直未能进入模型决策时,达到 BOUNCE_PAUSE 后暂停兜底。"""
+    from PIL import Image
+
+    from cwagent.capture import Frame
+    from cwagent.orchestrator import loop
+    from cwagent.orchestrator.loop import BOUNCE_PAUSE, Runner, Trace
+    from cwagent.orchestrator.screens import text_signature
+
+    class Device:
+        def click(self, x, y):
+            pass
+
+        def grab(self):
+            return Frame(image=Image.new("RGB", (8, 8)), timestamp=0.0)
+
+    class Brain:
+        system = ""
+
+    monkeypatch.setattr(loop.time, "sleep", lambda _: None)
+    r = Runner(Device(), Brain(), Trace(tmp_path / "run"), ocr=lambda _image: POPUP, log=lambda _: None)
+    r._node = "1-8"
+    frame = Frame(image=Image.new("RGB", (8, 8)), timestamp=0.0)
+
+    # 模拟 _read_chimeras 异常把界面切离 garden,导致连续提前返回
+    monkeypatch.setattr(r, "_read_chimeras", lambda _n, _b: (frame, BOARD))
+    outcomes = []
+    for step_no in range(1, BOUNCE_PAUSE + 1):
+        rec = {"step": step_no, "screen": "garden", "node": "1-8"}
+        outcomes.append(r.decide(step_no, frame, POPUP, "garden", rec, text_signature(POPUP)))
+    assert outcomes[:-1] == ["prepare"] * (BOUNCE_PAUSE - 1)
+    assert outcomes[-1] == "pause"

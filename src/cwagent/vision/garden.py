@@ -2,9 +2,10 @@
 
 布局取自 2026-11-30 那局(20261130-203219,1-1)的整屏识别,列的范围按 M7A 的 GARDEN_COLUMNS(1920 宽)换算:
 - 弹窗三张卡,卡名约 y 0.372,名字上方是效果说明(可能折成两行,约 y 0.30~0.33);
-- 只有角色专属奇美拉卡下有「详情」(约 y 0.422),「金币」这类通用奇美拉没有;
-- 点「详情」后右侧弹出面板:名字、「奇美拉」、效果、「连携效果」和连携说明、一句台词(以引号开头)。
-  面板会盖住第三张卡;点棋盘空白处 (0.5, 0.71) 关掉(那局模型这样关过);
+- 部分奇美拉卡下有「详情」(约 y 0.422),「金币」这类通用奇美拉没有;
+- 点「详情」后右侧弹出面板:名字、「奇美拉」、效果、一句台词(以引号开头),角色专属奇美拉在效果和台词之间
+  还有「连携效果」和连携说明,普通奇美拉没有「连携效果」。第一张卡的详情面板会盖住顶部「奇兽花园 / 选择奇美拉」,
+  第二张卡会盖住第三张卡;点棋盘空白处 (0.5, 0.71) 关掉(那局模型这样关过);
 - 左下「收起」先收起弹窗看棋盘(M7A:收起后备战界面左上出现「展开」,点它重新打开);右侧「确认选择」;
 - 备战界面左上的花园面板:没招到奇美拉时写「当前没有任何奇美拉」,右边「0/4」是奇美能量 / 招聘一次要的能量。
 """
@@ -21,8 +22,10 @@ NAME_Y = (0.345, 0.400)
 EFFECT_Y = (0.255, 0.352)
 DETAIL_Y = (0.400, 0.445)
 DETAIL_CLOSE = (0.5, 0.71)        # 关掉详情面板:点棋盘空白处
+DETAIL_TAG = "^奇美拉$"
+DETAIL_TAG_REGION = (0.20, 0.04, 0.80, 0.14)  # 详情面板顶部名字下方的「奇美拉」标签(约 y 0.094)
 LINK = "^连携效果$"
-QUOTE = re.compile(r"^[“\"「『]")
+QUOTE = re.compile(r"^[“”\"「『]")
 ENERGY_REGION = (0.15, 0.24, 0.20, 0.08)      # 花园面板(x, y, 宽, 高)
 NO_CHIMERA = "当前没有任何奇美拉"
 
@@ -34,7 +37,7 @@ class Chimera:
     effect: str
     x: float                      # 卡名位置(点它选中)
     y: float
-    detail: tuple[float, float] | None = None    # 「详情」按钮;通用奇美拉没有
+    detail: tuple[float, float] | None = None    # 「详情」按钮;部分通用奇美拉没有
 
 
 def _in(b: TextBox, x0: float, x1: float, y0: float, y1: float) -> bool:
@@ -58,23 +61,47 @@ def read_options(boxes: list[TextBox]) -> list[Chimera]:
     return out
 
 
+def detail_tag(boxes: list[TextBox]) -> TextBox | None:
+    """详情面板顶部名字下方的「奇美拉」标签(普通与角色专属奇美拉都有)。"""
+    return find(boxes, DETAIL_TAG, region=DETAIL_TAG_REGION)
+
+
+def detail_open(boxes: list[TextBox]) -> bool:
+    """奇美拉详情面板是否开着:角色专属有「连携效果」,普通奇美拉没有「连携效果」但有顶部「奇美拉」标签。"""
+    return find(boxes, LINK) is not None or detail_tag(boxes) is not None
+
+
 def read_detail(boxes: list[TextBox]) -> tuple[str, str] | None:
-    """打开的详情面板:返回(效果, 连携效果);没有面板返回 None。面板左边缘约在「连携效果」左边 0.05。"""
+    """打开的详情面板:返回(效果, 连携效果);普通奇美拉没有连携效果时第二项为空串,没有面板返回 None。
+    面板左边缘约在「连携效果」或顶部「奇美拉」标签左边 0.05。"""
     label = find(boxes, LINK)
-    if label is None:
+    if label is not None:
+        x0, x1 = label.x - 0.05, label.x + 0.22
+        inside = sorted((b for b in boxes if x0 <= b.x <= x1 and 0.12 <= b.y <= label.y + 0.15 and b is not label),
+                        key=lambda b: (b.y, b.x))
+        effect = "".join(b.text for b in inside if b.y < label.y - 0.02)
+        link = []
+        for b in inside:
+            if b.y <= label.y + 0.02:
+                continue
+            if QUOTE.match(b.text):
+                break
+            link.append(b.text)
+        return effect, "".join(link)
+    tag = detail_tag(boxes)
+    if tag is None:
         return None
-    x0, x1 = label.x - 0.05, label.x + 0.22
-    inside = sorted((b for b in boxes if x0 <= b.x <= x1 and 0.12 <= b.y <= label.y + 0.15 and b is not label),
-                    key=lambda b: (b.y, b.x))
-    effect = "".join(b.text for b in inside if b.y < label.y - 0.02)
-    link = []
+    x0, x1 = tag.x - 0.05, tag.x + 0.22
+    y0, y1 = max(0.13, tag.y + 0.03), tag.y + 0.20
+    inside = sorted((b for b in boxes if x0 <= b.x <= x1 and y0 <= b.y <= y1), key=lambda b: (b.y, b.x))
+    effect = []
     for b in inside:
-        if b.y <= label.y + 0.02:
-            continue
         if QUOTE.match(b.text):
             break
-        link.append(b.text)
-    return effect, "".join(link)
+        if b.text in ("x", "十", "+", "×"):
+            continue
+        effect.append(b.text)
+    return "".join(effect), ""
 
 
 def energy(boxes: list[TextBox]) -> tuple[int, int] | None:
@@ -93,11 +120,11 @@ def describe(options: list[Chimera], details: dict[str, tuple[str, str]], *, ref
         return ""
     lines = ["## 程序读到的奇美拉(从左到右;坐标是卡名位置,点名字选中,再点「确认选择」)"]
     for c in options:
-        text = f"{c.index}. {c.name or '认不出'} ({c.x:.3f},{c.y:.3f}):{c.effect or '(效果没读出)'}"
+        effect = c.effect or (details[c.name][0] if c.name in details else "")
+        text = f"{c.index}. {c.name or '认不出'} ({c.x:.3f},{c.y:.3f}):{effect or '(效果没读出)'}"
         if c.name in details:
-            effect, link = details[c.name]
-            if link:
-                text += f" 连携效果:{link}"
+            _, link = details[c.name]
+            text += f" 连携效果:{link}" if link else "(无连携效果)"
         elif c.detail is None:
             text += "(这张卡没有「详情」)"
         else:

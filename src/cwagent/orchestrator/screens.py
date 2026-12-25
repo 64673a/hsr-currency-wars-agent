@@ -6,6 +6,7 @@ import re
 
 from ..vision.ocr import TextBox, find, has
 from ..vision.equipment import privilege_panel
+from ..vision.garden import detail_tag as chimera_detail_tag
 
 
 RESULT_TITLE = (0.21, 0.12, 0.49, 0.26)    # 结算页标题一带(M7A 的 RESULT_TITLE,1920x1080 下 410,135~1350,410)
@@ -188,7 +189,9 @@ def classify(boxes: list[TextBox]) -> str:
         return "ranger"
     if _top(boxes, "梦境交织") and has(boxes, "进行共舞"):
         return "dance"
-    if _top(boxes, "奇兽花园") and (has(boxes, "选择奇美拉") or find(boxes, "^确认选择$")):
+    if (_top(boxes, "奇兽花园") and (has(boxes, "选择奇美拉") or find(boxes, "^确认选择$"))) or (
+            has(boxes, "请选择奇美拉")) or (
+            chimera_detail_tag(boxes) is not None and find(boxes, "^确认选择$")):
         return "garden"
     if has(boxes, "骇入效果") and (find(boxes, "^确认选择$|^确认更换$") or find(boxes, "^详情$")):
         return "hack"
@@ -400,7 +403,7 @@ OVERLAY_HINTS = {
 - 候选角色名字约在 y 0.33,下方是「详情」;点两个角色选中(卡上方出现「已选择」),再点「确认选择」(约 0.78, 0.53)。""",
     "garden": """奇兽花园:三选一选择奇美拉。
 - 三列中心约 x 0.33 / 0.54 / 0.76,名字约 y 0.372,上方是效果说明。点名字选中,再点「确认选择」(约 0.777, 0.555)。
-- 角色专属奇美拉卡下有「详情」(约 y 0.422),右侧面板里有连携效果;程序会先读好列在下面,面板盖住第三张卡,点 (0.5, 0.71) 关掉。
+- 部分奇美拉卡下有「详情」(约 y 0.422),角色专属奇美拉的详情面板里有连携效果;程序会先读好列在下面,详情面板点 (0.5, 0.71) 关掉。
 - 左下「收起」(约 0.25, 0.495)先收起看棋盘,收起后备战界面左上出现「展开」,点它重新打开。""",
     "hack": """骇入效果:二选一。
 - 两列中心约 x 0.41 / 0.68,名字约 y 0.375,上方是效果说明。点名字选中,再点「确认选择」(约 0.777, 0.555);

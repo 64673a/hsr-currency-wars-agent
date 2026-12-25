@@ -140,6 +140,7 @@ OTHER_TURNS = 8       # 备战以外的回合最多问几轮,超过就重新开�
 STUCK_WARN = 3        # 同一节点第几次开备战回合时提醒模型前面没推进
 HELD_CHANGED = "对局暂停过,继续后画面和暂停前不一样,剩下的操作没有执行:先看现在的局面"
 STUCK_PAUSE = 5       # 同一节点开到第几次备战回合就暂停,请人处理
+BOUNCE_PAUSE = 6      # 预处理期间界面连续切换这么多次仍未能进入模型决策就暂停,避免绕过 STUCK_PAUSE
 DIFFICULTY_LLM_STEPS = 8   # 难度交给模型后最多调几步
 ENV_GUIDES = 2             # 投资环境界面每个环境列几篇攻略
 CONFIRM_TEXTS = ("确认", "确认选择", "确认更换")   # 选项界面的确认按钮:没选够时是灰的
@@ -452,6 +453,7 @@ class Runner:
         self.prepare.guide_roles = lambda: (self._guide.final_names if self._guide is not None else set())
         self.prepare.trait_tiers = lambda trait, names: self._role_facts().tiers(trait, names)
         self._chimeras: dict[str, tuple[str, str]] = {}        # 这局读过详情的奇美拉:名字 →(效果, 连携效果)
+        self._chimera_tried: set[tuple[str | None, str]] = set()  # 当前节点已试过点详情的奇美拉:(节点, 名字),防重复重试死循环
         self._script_tries = 0                                 # 读星核猎手剧本装备名单试过几次(整局最多 2 次)
         self._aha_tier: int | None = None                      # 读阿哈详情卡以来欢愉到过的最高档(升到更高档会开新格子,要重读)
         self._aha_failed: str | None = None                    # 详情卡没打开的节点(这个节点不再试)
@@ -498,6 +500,7 @@ class Runner:
         self._forced: tuple[int, str, list[str]] | None = None  # 点开后关不掉的道具面板:(备战席几号, 道具名, 选项)
         self._ready_at = 0.0                                   # 上一次点出战的时间(之后的过场不问模型)
         self._opens: dict[str, int] = {}                       # 每个节点开过几次备战回合
+        self._bounces = 0                                      # 预处理期间连续切换界面、未进入模型决策的步数
         self._hud_seen: tuple[str | None, int | None] = (None, None)   # (节点, 生命值):商店收起时读到的
         self._free_refresh: tuple[str | None, int | None] = (None, None)  # (节点, 免费刷新次数):商店展开时读到的(跨节点保留)
         self._details: dict[str, int] = {}                     # 每个节点点开看过几张认不出的卡
@@ -1576,12 +1579,15 @@ class Runner:
 
     @measured("inspect")
     def _read_chimeras(self, n: int, boxes: list[TextBox]) -> tuple | None:
-        """奇兽花园弹窗:没读过的角色专属奇美拉,逐个点「详情」读效果和连携效果,再关掉面板,交给模型时一起列出。
-        原来模型要自己一张张点详情(2026-11-30 那局 1-1 为此问了 4 轮,还点错一次标号)。
-        面板没打开、关不掉或界面变了就停下,读到多少给多少。动过画面返回最新的(画面, 文字),没动返回 None。"""
-        if find(boxes, chimeras.LINK) is not None:
+        """奇兽花园弹窗:没读过的带「详情」的奇美拉,逐个点「详情」读效果和连携效果(普通奇美拉没有连携效果),
+        再关掉面板,交给模型时一起列出。原来模型要自己一张张点详情(2026-11-30 那局 1-1 为此问了 4 轮,还点错一次标号)。
+        每个(节点, 名字)最多自动点一次,避免没打开时死循环;关不掉或界面变了就停下,读到多少给多少。
+        动过画面返回最新的(画面, 文字),没动返回 None。"""
+        if chimeras.detail_open(boxes):
             return None            # 模型自己打开了详情面板:不去动它
-        todo = [c for c in chimeras.read_options(boxes) if c.detail and c.name and c.name not in self._chimeras]
+        options = chimeras.read_options(boxes)
+        todo = [c for c in options if c.detail and c.name and c.name not in self._chimeras
+                and (self._node, c.name) not in self._chimera_tried]
         if not todo:
             return None
 
@@ -1599,17 +1605,29 @@ class Runner:
 
         frame = None
         for c in todo:
+            self._chimera_tried.add((self._node, c.name))
             self.device.click(*c.detail)
-            frame, seen, opened = wait(lambda b: find(b, chimeras.LINK) is not None)
+            frame, seen, opened = wait(chimeras.detail_open)
             if not opened:
                 self.log(f"[{n}] 奇美拉「{c.name}」的详情没打开")
-                break
+                if classify(seen) != "garden" or len(chimeras.read_options(seen)) < len(options):
+                    break
+                continue
+            if find(seen, chimeras.LINK) is None:
+                # 面板刚淡入时顶部「奇美拉」可能先出现,再看一眼确认是否有「连携效果」
+                time.sleep(0.2)
+                frame2, seen2 = glance()
+                if chimeras.detail_open(seen2):
+                    frame, seen = frame2, seen2
             detail = chimeras.read_detail(seen)
             if detail is not None:
                 self._chimeras[c.name] = detail
-                self.log(f"[{n}] 奇美拉「{c.name}」:{detail[0]} 连携效果:{detail[1]}")
+                if detail[1]:
+                    self.log(f"[{n}] 奇美拉「{c.name}」:{detail[0]} 连携效果:{detail[1]}")
+                else:
+                    self.log(f"[{n}] 奇美拉「{c.name}」:{detail[0]}(无连携效果)")
             self.device.click(*chimeras.DETAIL_CLOSE)
-            frame, seen, closed = wait(lambda b: find(b, chimeras.LINK) is None)
+            frame, seen, closed = wait(lambda b: not chimeras.detail_open(b))
             if not closed or classify(seen) != "garden":
                 self.log(f"[{n}] 奇美拉详情面板关闭后界面不对,停止读详情")
                 break
@@ -2306,6 +2324,18 @@ class Runner:
             hints += f"\n\n(程序观察:最近 {self._same} 步都在这个界面,画面几乎没变,前面的操作可能没有生效。)"
         return hints.strip(), names
 
+    def _bounce_or_return(self, n: int, record: dict, screen: str, boxes: list[TextBox], sig: set[str]) -> str:
+        """预处理期间界面切换提前返回时的兜底:连续多次未能进入模型决策就暂停,避免死循环绕过 STUCK_PAUSE。"""
+        self._bounces += 1
+        if self._bounces >= BOUNCE_PAUSE:
+            count, self._bounces = self._bounces, 0
+            self.log(f"[{n}] 预处理期间界面连续切换 {count} 步未能进入决策,暂停")
+            return self.finish(record, screen, [Action(type="pause", reason="预处理期间界面反复切换,未能进入决策")],
+                               boxes, sig)
+        self._last_sig = sig
+        self.trace.write(record)
+        return screen
+
     def decide(self, n: int, frame, boxes: list[TextBox], screen: str, record: dict, sig: set[str]) -> str:
         if self._paused():       # 识别画面时点了暂停:先不问模型,继续后重新看画面
             self._hold()
@@ -2395,10 +2425,9 @@ class Runner:
                         record["actions"] = [f"尝试打开商店后进入{SCREEN_NAMES.get(now, now)}"]
                     if now == "battle":
                         self._ready_at = 0.0
+                        self._bounces = 0
                         return self.watch_battle(n, record, sig)
-                    self._last_sig = sig
-                    self.trace.write(record)
-                    return now
+                    return self._bounce_or_return(n, record, now, boxes, sig)
         opening = ep is None
         opens = 0
         if opening and screen == "prepare" and self._node:
@@ -2413,16 +2442,20 @@ class Runner:
                 frame, boxes = fresh
                 record["shot"] = self.trace.shot(n, frame.image)
                 record["texts"] = [str(b) for b in boxes]
-                if self.screen_of(frame.image, boxes) != "garden":
-                    self._last_sig = sig
-                    self.trace.write(record)
-                    return self.screen_of(frame.image, boxes)
+                after = self.screen_of(frame.image, boxes)
+                if after != "garden":
+                    record["screen"] = after
+                    self._last_screen = after
+                    sig = text_signature(boxes)
+                    record["actions"] = [f"读奇美拉详情后进入{SCREEN_NAMES.get(after, after)}"]
+                    return self._bounce_or_return(n, record, after, boxes, sig)
         if screen == "prepare":
             fresh = self._await_camera(n, frame, boxes)
             if fresh is not None:
                 frame, boxes = fresh
                 record["shot"] = self.trace.shot(n, frame.image)
                 record["texts"] = [str(b) for b in boxes]
+        self._bounces = 0
         hints, names = self._hints(screen, frame, boxes, record, opening)
         if opening and self._handoff:
             hints = (self._handoff + "\n\n" + hints).strip() if hints else self._handoff
@@ -2931,6 +2964,7 @@ class Runner:
         node = node_of(boxes)
         if (node and node != self._node) or screen in CLOSES:
             self._privilege_role = None
+            self._bounces = 0
         if (node and node != self._node) or screen in CLOSES | {"tea_break", "equipment_reward", "spotlight_choice"}:
             self._ready_at = 0.0
         if node:
