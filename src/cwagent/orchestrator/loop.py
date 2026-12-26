@@ -77,6 +77,7 @@ from ..vision.equipment import (
     family,
     find_compose_confirm,
     grid_top,
+    in_equipment_bar,
     privilege_confirm,
     privilege_options,
     privilege_panel,
@@ -878,7 +879,10 @@ class Runner:
                 self._privilege_role = target.name if target else None
                 return text + "；未见强化选择框，请核对新局面"
         if item is None or item.id in GEAR_ITEMS:
-            # 拆装扳手、冶金炉会取下或重掷装备:拖到谁身上就清掉谁的记录,看不出是谁就全部作废
+            # 拆装扳手、冶金炉会取下或重掷装备:拖到谁身上就清掉谁的记录,看不出是谁就全部作废。
+            # 拖到装备栏里的装备上时只改那一件,角色身上的不变
+            if target is None and in_equipment_bar(a.x2, a.y2):
+                return text + "(结果看新截图)"
             self.ledger.unequip(target.name if target and item is not None else None)
             text += ";程序记的这名角色的装备已清掉,以截图为准" if target and item is not None else \
                 ";程序记的角色装备已全部清掉,以截图为准"

@@ -125,6 +125,13 @@ def cell_center(index: int, top: int = ROW_Y) -> tuple[float, float]:
     return (COL_X - col * COL_STEP) / 1920, (top + row * ROW_STEP) / 1080
 
 
+def in_equipment_bar(x: float, y: float) -> bool:
+    """(x, y) 是不是落在装备栏的格子上(归一化坐标;装备栏下移时也算)。"""
+    left, right = COL_X - (COLS - 1) * COL_STEP - HALF, COL_X + HALF
+    top, bottom = ROW_Y - HALF, TRACKING_ROW_Y + (ROWS - 1) * ROW_STEP + HALF
+    return left <= x * 1920 <= right and top <= y * 1080 <= bottom
+
+
 def privilege_confirm(boxes: list[TextBox]) -> TextBox | None:
     return find(boxes, "^确认选择$", region=(0.65, 0.43, 0.24, 0.15))
 
