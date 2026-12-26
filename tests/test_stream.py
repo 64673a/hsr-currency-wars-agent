@@ -35,6 +35,8 @@ def test_ffmpeg_args_per_encoder():
     assert nv[nv.index("-b:v") + 1] == "12M" and nv[nv.index("-g") + 1] == "60" and "-bf" in nv
     cpu = ffmpeg_args(s, "libx264")
     assert any("hwdownload,format=bgra" in a for a in cpu)       # CPU 编码要先把显存里的帧拷出来
+    amf = ffmpeg_args(s, "h264_amf")
+    assert any("hwdownload,format=bgra" in a for a in amf)       # AMD 核显同样需先 hwdownload, 避免 AMF SubmitInput error 18
 
 
 def test_start_needs_windows(monkeypatch):
