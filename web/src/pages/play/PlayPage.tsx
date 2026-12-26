@@ -11,7 +11,8 @@ import { Select } from '@/components/arc/select/select';
 import { Skeleton } from '@/components/arc/skeleton/skeleton';
 import {
   api, EFFORTS, effortName, enc, errorText, EXTERNAL_AGENT,
-  type ExternalAgent, type GuideOption, type ModelProfile, type PlayStatus, type RunSummary, type StopMode,
+  type ExternalAgent, type GuideOption, type ModelProfile, type PiConfig, type PiModelOption,
+  type PlayStatus, type RunSummary, type StopMode,
 } from '@/lib/api';
 import page from '@/lib/page.module.css';
 import { useToast } from '@/lib/toast';
@@ -86,21 +87,172 @@ async function loadPrefs(): Promise<StartPrefs> {
   }
 }
 
+const PI_THINKING_DEFAULT = '__default__';
+const PI_ROLE_OPTIONS = [
+  { value: 'strategic', label: '战略层（环境 / 策略 / 光环 / 改装 / 从师）' },
+  { value: 'chooser', label: '选择层（遭遇 / 补给 / 商店 / 花园等）' },
+  { value: 'tactical', label: '备战层（每回合备战）' },
+] as const;
+
+function thinkingLevelsFor(models: PiModelOption[], modelId: string): string[] {
+  if (!modelId) return EFFORTS.map((e) => (e.value === 'none' ? 'off' : e.value));
+  const hit = models.find((m) => m.id === modelId);
+  if (!hit) return ['off', 'low', 'medium', 'high', 'xhigh', 'max'];
+  return hit.thinking_levels;
+}
+
+function snapThinking(current: string, levels: string[], allowEmpty: boolean): string {
+  if (!levels.length) return allowEmpty ? '' : 'off';
+  if (allowEmpty && !current) return '';
+  if (levels.includes(current)) return current;
+  if (allowEmpty) return '';
+  return levels.includes('high') ? 'high' : levels[levels.length - 1];
+}
+
+/** 本机 Pi 双模型与级联思考强度配置:直接读写 ~/.pi/agent/extensions/cwagent/config.json */
+function PiConfigFields({
+  piCfg,
+  onSaved,
+}: {
+  piCfg: PiConfig;
+  onSaved: (next: PiConfig) => void;
+}) {
+  const [error, setError] = useState('');
+
+  const update = async (patch: Partial<PiConfig>) => {
+    try {
+      const saved = await api<PiConfig>('/api/pi/config', { method: 'PUT', body: patch });
+      onSaved(saved);
+      setError('');
+    } catch (e) {
+      setError(errorText(e));
+    }
+  };
+
+  const modelOptions = piCfg.models.map((m) => ({
+    value: m.id,
+    label: m.id,
+    disabled: !m.vision,
+    keywords: [m.id, m.name],
+  }));
+
+  const execLevels = thinkingLevelsFor(piCfg.models, piCfg.executor_model);
+  const advLevels = piCfg.advisor_model ? thinkingLevelsFor(piCfg.models, piCfg.advisor_model) : [];
+
+  const pickExecutor = (nextModel: string) => {
+    const nextLevels = thinkingLevelsFor(piCfg.models, nextModel);
+    const nextThinking = snapThinking(piCfg.executor_thinking, nextLevels, true);
+    void update({ executor_model: nextModel, executor_thinking: nextThinking });
+  };
+
+  const pickAdvisor = (nextModel: string) => {
+    if (!nextModel) {
+      void update({ advisor_model: '' });
+      return;
+    }
+    const nextLevels = thinkingLevelsFor(piCfg.models, nextModel);
+    const nextThinking = snapThinking(piCfg.advisor_thinking, nextLevels, false);
+    void update({ advisor_model: nextModel, advisor_thinking: nextThinking });
+  };
+
+  const toggleRole = (role: string, checked: boolean) => {
+    const next = checked
+      ? [...piCfg.advisor_roles.filter((r) => r !== role), role]
+      : piCfg.advisor_roles.filter((r) => r !== role);
+    void update({ advisor_roles: next });
+  };
+
+  const showExecThink = execLevels.length > 0;
+  const showAdvThink = Boolean(piCfg.advisor_model && advLevels.length > 0);
+
+  return (
+    <>
+      <Combobox
+        label="执行模型"
+        placeholder="跟随 Pi 当前模型"
+        emptyMessage="没有匹配的 Pi 模型"
+        value={piCfg.executor_model}
+        options={modelOptions}
+        onValueChange={pickExecutor}
+      />
+      <Combobox
+        label="顾问模型"
+        placeholder="关闭（仅用执行模型）"
+        emptyMessage="没有匹配的 Pi 模型"
+        value={piCfg.advisor_model}
+        options={modelOptions}
+        onValueChange={pickAdvisor}
+      />
+      {(showExecThink || showAdvThink) && (
+        <div className={showExecThink && showAdvThink ? page.fields2 : page.fields}>
+          {showExecThink && (
+            <Select
+              label="执行思考"
+              value={piCfg.executor_thinking || PI_THINKING_DEFAULT}
+              options={[{ value: PI_THINKING_DEFAULT, label: '默认' }, ...execLevels.map((lv) => ({ value: lv, label: lv }))]}
+              onValueChange={(v) => void update({ executor_thinking: v === PI_THINKING_DEFAULT ? '' : v })}
+            />
+          )}
+          {showAdvThink && (
+            <Select
+              label="顾问思考"
+              value={snapThinking(piCfg.advisor_thinking, advLevels, false)}
+              options={advLevels.map((lv) => ({ value: lv, label: lv }))}
+              onValueChange={(v) => void update({ advisor_thinking: v })}
+            />
+          )}
+        </div>
+      )}
+      {piCfg.advisor_model && (
+        <div className={page.field}>
+          <span className={page.fieldLabel}>顾问介入时机</span>
+          {PI_ROLE_OPTIONS.map((opt) => (
+            <Checkbox
+              key={opt.value}
+              label={opt.label}
+              checked={piCfg.advisor_roles.includes(opt.value)}
+              onCheckedChange={(v) => toggleRole(opt.value, v === true)}
+            />
+          ))}
+          <Checkbox
+            label="其他不确定时询问意见"
+            checked={piCfg.advisor_on_demand}
+            onCheckedChange={(v) => void update({ advisor_on_demand: v === true })}
+          />
+        </div>
+      )}
+      {error && <Alert tone="danger" title="Pi 配置没有保存">{error}</Alert>}
+    </>
+  );
+}
+
 /** 外部 agent 用的模型和思考强度:用户给每个连上来过的 agent 填,离开输入框时保存;还没有 agent 连上来过时不显示 */
 function ExternalAgentFields() {
   const [agents, setAgents] = useState<ExternalAgent[]>([]);
+  const [piCfg, setPiCfg] = useState<PiConfig | null>(null);
+  const [piLoaded, setPiLoaded] = useState(false);
   const [name, setName] = useState('');
   const [draft, setDraft] = useState({ model: '', effort: '' });
   const [error, setError] = useState('');
 
-  useEffect(() => {
-    const load = () => api<ExternalAgent[]>('/api/external-agents').then(setAgents).catch(() => {});
-    load();
-    const t = window.setInterval(load, POLL_MS);
-    return () => window.clearInterval(t);
+  const loadAgents = useCallback(() => {
+    api<ExternalAgent[]>('/api/external-agents').then(setAgents).catch(() => {});
   }, []);
 
-  const current = agents.find((a) => a.name === name);
+  useEffect(() => {
+    loadAgents();
+    api<PiConfig>('/api/pi/config')
+      .then(setPiCfg)
+      .catch(() => {})
+      .finally(() => setPiLoaded(true));
+    const t = window.setInterval(loadAgents, POLL_MS);
+    return () => window.clearInterval(t);
+  }, [loadAgents]);
+
+  const list = piCfg?.available && !agents.some((a) => a.name === 'pi')
+    ? [...agents, { name: 'pi', model: '', effort: '', last_seen: '' }]
+    : agents;
+  const current = list.find((a) => a.name === name);
 
   const pick = useCallback((agent: ExternalAgent) => {
     setName(agent.name);
@@ -110,15 +262,15 @@ function ExternalAgentFields() {
 
   // 默认选最近连上来的;列表刷新时不动正在填的内容
   useEffect(() => {
-    if (!current && agents.length) pick(agents[0]);
-  }, [agents, current, pick]);
+    if (!current && list.length) pick(list[0]);
+  }, [list, current, pick]);
 
   const save = async () => {
     const body = { model: draft.model.trim(), effort: draft.effort.trim() };
     if (!current || (body.model === current.model && body.effort === current.effort)) return;
     try {
       const saved = await api<ExternalAgent>(`/api/external-agents/${enc(name)}`, { method: 'PUT', body });
-      setAgents((list) => list.map((a) => (a.name === saved.name ? saved : a)));
+      setAgents((prev) => prev.map((a) => (a.name === saved.name ? saved : a)));
       setError('');
     } catch (e) {
       setError(errorText(e));
@@ -126,16 +278,28 @@ function ExternalAgentFields() {
   };
 
   if (!current) return null;
+  const isPi = name === 'pi';
+  const usePiPanel = isPi && piCfg?.available;
   return (
     <>
-      <Select label="agent" options={agents.map((a) => ({ value: a.name, label: a.name }))} value={name}
-        onValueChange={(v) => pick(agents.find((a) => a.name === v) ?? current)} />
-      <div className={page.fields2}>
-        <Input label="模型 ID" placeholder="claude-opus-5-5" value={draft.model} error={error || undefined}
-          onChange={(e) => setDraft({ ...draft, model: e.target.value })} onBlur={save} />
-        <Input label="思考强度" placeholder="high" value={draft.effort}
-          onChange={(e) => setDraft({ ...draft, effort: e.target.value })} onBlur={save} />
-      </div>
+      <Select label="agent" options={list.map((a) => ({ value: a.name, label: a.name }))} value={name}
+        onValueChange={(v) => pick(list.find((a) => a.name === v) ?? current)} />
+      {usePiPanel ? (
+        <PiConfigFields
+          piCfg={piCfg}
+          onSaved={(next) => {
+            setPiCfg(next);
+            loadAgents();
+          }}
+        />
+      ) : isPi && !piLoaded ? null : (
+        <div className={page.fields2}>
+          <Input label="模型 ID" placeholder="claude-opus-5-5" value={draft.model} error={error || undefined}
+            onChange={(e) => setDraft({ ...draft, model: e.target.value })} onBlur={save} />
+          <Input label="思考强度" placeholder="high" value={draft.effort}
+            onChange={(e) => setDraft({ ...draft, effort: e.target.value })} onBlur={save} />
+        </div>
+      )}
     </>
   );
 }

@@ -570,12 +570,12 @@ RapidOCR + onnxruntime。Windows 上用 `onnxruntime-directml` 走显卡,不可�
 - **暂停和继续**:暂停后,正在等的 `wait` / `act` 马上返回「对局已暂停」和接下来怎么做的说明,这时交的 `act` 不执行,没回答的局面留着。MCP 服务不能主动给 agent 发消息,网页上点「继续」要靠一个还在等的调用送到:一次能等 5 分钟以上的客户端(`wait` 参数,Claude Code、Codex、DSH)让它再调一次 `wait` 挂着,继续后带着局面返回;更短的(Antigravity 默认 50 秒)不挂,免得每次返回都调用一次模型,让用户在对话里说一声。网页暂停时看得到 agent 有没有在等(`agent.listening`)。继续后重新交出的局面如果是暂停前截的图,会注明并提示可用 `recheck`。用户在对话里说继续时模型调 `continue_run`,之前挂着的 `wait` 不再重复交局面。暂停中续行 hook 放行。
 - **对局结束**:对局一停下,正在等的 `wait` / `act` 马上返回「对局结束」,并写明胜负、打到的节点、剩余小队生命、对局评价和难度,让 agent 停下来向用户汇报。
 - **开局选项**:录不录像、按不按指定攻略、继续上一局是维护者的决定,`start_run` 没有这几个参数;网页开局表单上的值存在后端(`data/start_prefs.json`,`/api/play/prefs`),`start_run` 沿用其中的录像、攻略和继续上一局(没改过的跟着配置)。
-- **区分 agent、记录模型**:服务看不到 agent 用的是哪个模型。各接入的连接地址带固定的 `agent` 参数(`claude-code` / `codex` / `dsh` / `antigravity`),本服务记下连上来过的 agent,用户在网页对局页给每个填模型和思考强度,存在 `data/external_agents.json`,写进 `meta.json` 和每步记录。
+- **区分 agent、记录模型**:服务看不到 agent 用的是哪个模型。各接入的连接地址带固定的 `agent` 参数(`claude-code` / `codex` / `dsh` / `antigravity` / `pi`),本服务记下连上来过的 agent,用户在网页对局页给每个填模型和思考强度,存在 `data/external_agents.json`,写进 `meta.json` 和每步记录。
 - **单次返回被截断**:agent 工具对每次工具返回都有上限,超出时从中间删掉。所以服务说明里要求「每次返回只有新增或变化的内容,要完整阅读,不要截取」,`rules` 末尾加结束标记,各接入的 skill 写明怎么完整读取。
 - **安全**:`/mcp` 只接受 Host 为 IP 或 localhost 的请求(防 DNS 重绑定),和网页接口一样不带认证,局域网访问靠防火墙限制。
-- **续行**:agent 中途停下来时用各自的续行机制。Claude Code 和 Antigravity 用 Stop hook 通过 `hook` 工具询问服务「这一局是不是这个会话在下、对局还在不在进行」,是就返回 `additionalContext` 让模型接着调 `wait`(连续续行次数由客户端限制);Codex 用 Stop hook;DSH 用 `/goal`。这样换会话接手时,之前的会话不会抢着下。
+- **续行**:agent 中途停下来时用各自的续行机制。Claude Code、Antigravity 和 Pi 用 Stop / `agent_before_settle` hook 通过 `hook` 工具询问服务「这一局是不是这个会话在下、对局还在不在进行」,是就返回 `additionalContext` 让模型接着调 `wait`(连续续行次数由客户端限制);Codex 用 Stop hook;DSH 用 `/goal`。这样换会话接手时,之前的会话不会抢着下。
 
-各接入的文件和安装方式在 `integrations/<名字>/README.md`:`claude-code`(做成插件,仓库根的 `.claude-plugin/marketplace.json` 发布成插件市场,`/cwagent:play` skill)、`codex`(skill + 配置样例 + 安装脚本,要求在单独目录启动、使用 Code Mode)、`dsh`(DeepSeek Harness 的 MCP 配置)、`antigravity`(原生插件 + 安装脚本 + hook)。
+各接入的文件和安装方式在 `integrations/<名字>/README.md`:`claude-code`(做成插件,仓库根的 `.claude-plugin/marketplace.json` 发布成插件市场,`/cwagent:play` skill)、`codex`(skill + 配置样例 + 安装脚本,要求在单独目录启动、使用 Code Mode)、`dsh`(DeepSeek Harness 的 MCP 配置)、`antigravity`(原生插件 + 安装脚本 + hook)、`pi`(原生 MCP 配置 + `cwagent-play` skill + 支持执行/顾问双模型分工与自动续行的 Pi 扩展)。
 
 ---
 
