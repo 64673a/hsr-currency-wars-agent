@@ -2349,10 +2349,17 @@ class Runner:
         ep = self.episode
         if ep is not None and ep.turns >= ep.max_turns:
             if ep.screen == "prepare" and screen == "prepare":
-                self.log(f"[{n}] 本备战阶段的决策次数用完,直接出战")
-                return self._finish_prepare(record, [Action(type="ready", reason="决策次数用完")], boxes, sig, screen)
-            self.close_episode()
-            ep = None
+                if read_panel(boxes) is not None:
+                    # 备战席道具选择面板开着时「出战」会被挡住, 先结束本回合让下一回合处理面板(受 STUCK_PAUSE 保护)
+                    self.log(f"[{n}] 本备战阶段决策次数用完但道具选择面板开着,重置回合处理面板")
+                    self.close_episode()
+                    ep = None
+                else:
+                    self.log(f"[{n}] 本备战阶段的决策次数用完,直接出战")
+                    return self._finish_prepare(record, [Action(type="ready", reason="决策次数用完")], boxes, sig, screen)
+            else:
+                self.close_episode()
+                ep = None
 
         if screen == "prepare" and shop_state(boxes) and not prep_banner(boxes):
             self._prep_settled = self._node      # 商店已经展开过,这个节点不用再等它自动展开
