@@ -48,6 +48,8 @@ def ffmpeg_args(s: StreamSettings, encoder: str) -> list[str]:
         source += ",hwdownload,format=bgra"
         codec = ["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-pix_fmt", "yuv420p"]
     elif encoder == "h264_amf":
+        # AMD h264_amf 不直接接受 gfxcapture 的 D3D11 BGRA 帧(会报 SubmitInput error 18),转成 nv12 再提交
+        source += ",hwdownload,format=bgra,format=nv12"
         codec = ["-c:v", "h264_amf", "-usage", "lowlatency", "-rc", "cbr"]
     else:
         codec = ["-c:v", "h264_nvenc", "-preset", "p4", "-tune", "ll", "-rc", "cbr", "-bf", "0"]
