@@ -46,6 +46,7 @@ from ..vision.ocr import Ocr, directml_available, sample_frame
 from ..vision.ocr import configure as ocr_configure
 from .jobs import Job
 from .mcp import create_mcp
+from .pi_config import read_pi_config, summary_effort_label, summary_model_label, write_pi_config
 from .runs import PlayController, RunStore, StartPrefs
 
 # 知识库类别 -> 模板图标目录
@@ -112,6 +113,16 @@ class StartPrefsIn(BaseModel):
 class ExternalAgentIn(BaseModel):
     model: str = Field("", max_length=100)
     effort: str = Field("", max_length=40)
+
+
+class PiConfigIn(BaseModel):
+    executor_model: str | None = Field(None, max_length=120)
+    executor_thinking: str | None = Field(None, max_length=20)
+    advisor_model: str | None = Field(None, max_length=120)
+    advisor_thinking: str | None = Field(None, max_length=20)
+    advisor_roles: list[str] | None = None
+    advisor_on_demand: bool | None = None
+    auto_continue: bool | None = None
 
 
 class RunsDeleteIn(BaseModel):
@@ -373,6 +384,39 @@ def create_app(*, config_store: ConfigStore | None = None, knowledge_path: Path 
         except KeyError:
             raise HTTPException(404, f"没有连上来过的 agent:{name}") from None
         player.agent_updated(name)
+        return out
+
+    @app.get("/api/pi/config")
+    def pi_config_get() -> dict[str, Any]:
+        return read_pi_config()
+
+    @app.put("/api/pi/config")
+    def pi_config_update(body: PiConfigIn) -> dict[str, Any]:
+        try:
+            out = write_pi_config(
+                executor_model=body.executor_model,
+                executor_thinking=body.executor_thinking,
+                advisor_model=body.advisor_model,
+                advisor_thinking=body.advisor_thinking,
+                advisor_roles=body.advisor_roles,
+                advisor_on_demand=body.advisor_on_demand,
+                auto_continue=body.auto_continue,
+            )
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+        advisor_active = bool(out["advisor_model"] and (out["advisor_roles"] or out["advisor_on_demand"]))
+        label = summary_model_label(out["executor_model"], out["advisor_model"], advisor_active=advisor_active)
+        effort = summary_effort_label(
+            out["executor_thinking"],
+            out["advisor_model"],
+            out["advisor_thinking"],
+            advisor_active=advisor_active,
+        )
+        try:
+            agents.set("pi", label, effort)
+            player.agent_updated("pi")
+        except KeyError:
+            pass
         return out
 
     # ------------------------------------------------------------ 实时画面(WebRTC,WHEP 信令转发给本机的 MediaMTX)
