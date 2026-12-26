@@ -184,7 +184,7 @@ class StreamSettings(BaseModel):
 
     enabled: bool = True
     fps: int = Field(default=60, ge=10, le=120)
-    bitrate_mbps: float = Field(default=20, ge=2, le=100)
+    bitrate_mbps: float = Field(default=20, ge=0.5, le=100)
     encoder: Literal["auto", "h264_nvenc", "h264_amf", "libx264"] = "auto"
     udp_port: int = Field(default=8189, ge=1, le=65535)
     hosts: list[str] = Field(default_factory=list)   # 对外通告的地址;留空时用本机各网卡的地址
