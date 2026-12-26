@@ -201,6 +201,7 @@ uv run cwagent models test                      # 连通性测试
 | Codex | [integrations/codex](integrations/codex/README.md) |
 | DSH | [integrations/dsh](integrations/dsh/README.md) |
 | Antigravity | [integrations/antigravity](integrations/antigravity/README.md) |
+| Pi | [integrations/pi](integrations/pi/README.md) |
 
 也可以先在网页对局页把模型选成「外部 agent(MCP)」点开始,再让 agent 工具接手。局面交出去后 15 分钟没有任何动静,对局会自动暂停。
 

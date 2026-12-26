@@ -293,6 +293,26 @@ export interface ExternalAgent {
   last_seen: string;
 }
 
+export interface PiModelOption {
+  id: string;
+  name: string;
+  vision: boolean;
+  reasoning: boolean;
+  thinking_levels: string[];
+}
+
+export interface PiConfig {
+  available: boolean;
+  models: PiModelOption[];
+  executor_model: string;
+  executor_thinking: string;
+  advisor_model: string;
+  advisor_thinking: string;
+  advisor_roles: string[];
+  advisor_on_demand: boolean;
+  auto_continue: boolean;
+}
+
 /** 开局可以指定的攻略,编号和模型看到的一致 */
 export interface GuideOption {
   id: string;
