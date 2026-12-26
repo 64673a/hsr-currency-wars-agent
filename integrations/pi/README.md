@@ -77,8 +77,7 @@ Pi 集成:通过 Pi 原生内置的 Streamable HTTP MCP 连上装游戏那台电
 
 ## 验证状态
 
-- 已在 Windows 本机验证:
-  - `tests/test_pi.py` 全量单测(`install.py` 安装与 `mcp.json` 合并、`core.ts` 界面→API 角色映射与 `screens.py` 严格一致、工具名兼容、自动触发去重、SSE/JSON 解析与真实 `/mcp` 通信);
-  - `pi mcp list` 连接本地 `cwagent serve` 并暴露全部 12 个工具(`hook` 已隐藏);
-  - 真实 Pi 1.12.0 端到端实测:普通会话完全隔离、`mcp__cwagent__rules` >20KB 截断后经 `read` 完整补读至 `(规则全文到此结束)`、`cwagent_ask_advisor` 主动咨询顾问模型(`kimi-coding/k3.1-pro`)、战略层(`strategy_choice`)携带实机游戏截图自动触发顾问并将建议注入 `tool_result`(执行模型全程保持 `kimi-coding/k3.2-flash` 不断缓存)、以及 `agent_before_settle` 在对局未结束时自动续行。
-- 待实机验证:连接运行中的《崩坏:星穹铁道》窗口跑完完整标准博弈对局。
+- 已在 Windows 实机验证(2026-12-27):
+  - 连接运行中的《崩坏:星穹铁道》PC 客户端,通过网页「对局」页配置跨套餐双模型(`执行 = kimi-coding/k3.2-flash (low)` + `顾问 = minimax-cn/MiniMax-M4 (high)`),Pi 扩展自动加载、热重载并持续推进实机标准博弈对局(实测连续执行 100+ 步,完整通过投资环境、1-3/2-2 投资策略、1-9 主角光环及一/二位面备战与选择节点至 2-7 首领,100 HP);
+  - `tests/test_pi.py` 全量单测(`install.py` 安装与 `mcp.json` 合并、`core.ts` 界面→API 角色映射与 `screens.py` 严格一致、`/api/pi/config` 读写与逐模型思考档位级联、真实 `/mcp` 通信);
+  - `pi mcp list` 连接本地 `cwagent serve` 暴露全部 12 个工具(`hook` 隐藏)、`mcp__cwagent__rules` >20KB 截断后经 `read` 完整补读至 `(规则全文到此结束)`、普通会话隔离、`cwagent_ask_advisor` 主动咨询与 `agent_before_settle` 自动续行。
