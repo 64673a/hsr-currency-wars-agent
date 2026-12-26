@@ -21,6 +21,8 @@ from .base import CaptureError, Frame
 GAME_EXE = "StarRail.exe"
 GAME_CLASS = "UnityWndClass"
 GAME_TITLES = ("崩坏：星穹铁道", "崩坏:星穹铁道", "Honkai: Star Rail")
+CLOUD_GAME_TITLE = "云·星穹铁道"
+BROWSER_EXES = {"edge": "msedge.exe", "chrome": "chrome.exe"}
 
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 SW_RESTORE = 9
@@ -166,6 +168,34 @@ def find_game_window(exe: str = GAME_EXE):
         return None
     found.sort(key=lambda f: (f[0], f[1]), reverse=True)
     return found[0][2]
+
+
+def find_cloud_game_window(browser: str = "auto"):
+    """返回云·星穹铁道 Edge/Chrome 应用窗口句柄;找不到时返回 None。"""
+    if browser not in ("auto", *BROWSER_EXES):
+        raise ValueError("浏览器只能是 auto、edge 或 chrome")
+    allowed = set(BROWSER_EXES.values()) if browser == "auto" else {BROWSER_EXES[browser]}
+    found = []
+
+    def callback(hwnd, _):
+        try:
+            if not _IsWindowVisible(hwnd):
+                return True
+            title = ctypes.create_unicode_buffer(512)
+            _GetWindowTextW(hwnd, title, 512)
+            if _process_name(hwnd).lower() in allowed and CLOUD_GAME_TITLE in title.value:
+                rect = _RECT()
+                _GetClientRect(hwnd, ctypes.byref(rect))
+                found.append((rect.right * rect.bottom, hwnd))
+        except Exception:  # noqa: BLE001 - 单个窗口出错不影响枚举
+            pass
+        return True
+
+    _EnumWindows(_WNDENUMPROC(callback), 0)
+    if not found:
+        return None
+    found.sort(reverse=True)
+    return found[0][1]
 
 
 def is_visible(hwnd) -> bool:
@@ -315,6 +345,41 @@ class GameWindowSource:
             except mss.exception.ScreenShotError as e:
                 raise CaptureError(f"截图失败(可能有 UAC 提示或锁屏):{e}") from None
         return Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
+
+
+class CloudGameWindowSource(GameWindowSource):
+    """前台抓取云游戏浏览器客户区;Chromium 的 GPU 视频帧不依赖 PrintWindow。"""
+
+    def __init__(self, browser: str = "auto"):
+        import threading
+
+        set_dpi_awareness()
+        self.browser = browser
+        self._local = threading.local()
+        self._hwnd = None
+
+    def window(self) -> WindowInfo:
+        if self._hwnd is None or not _IsWindowVisible(self._hwnd):
+            self._hwnd = find_cloud_game_window(self.browser)
+        if self._hwnd is None:
+            raise CaptureError("没有找到云·星穹铁道窗口，请用 cwagent 打开云游戏并进入货币战争")
+        info = window_info(self._hwnd)
+        if info.minimized or info.width <= 0 or info.height <= 0:
+            raise CaptureError("云·星穹铁道窗口已最小化")
+        if abs(info.width / info.height - 16 / 9) > 0.03:
+            raise CaptureError(f"云·星穹铁道窗口画面比例应为 16:9，当前是 {info.width}×{info.height}")
+        return info
+
+    def grab(self) -> Frame:
+        info = self.window()
+        if not info.foreground:
+            if not focus(info.hwnd):
+                raise CaptureError("云·星穹铁道窗口无法切到前台")
+            info = self.window()
+            if not info.foreground:
+                raise CaptureError("云·星穹铁道窗口不在前台，无法可靠截图")
+        return Frame(image=self._grab_screen(info), timestamp=time.time(), foreground=True,
+                     source=f"云·星穹铁道 ({info.title})")
 
 
 # ---------------------------------------------------------------- 全局热键

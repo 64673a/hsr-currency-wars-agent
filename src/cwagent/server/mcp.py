@@ -223,7 +223,8 @@ class Tools:
             except ConfigError:
                 guide = None   # 重新同步后没有这篇了:网页上这时也显示「不指定」,不因此开不了局
         resume = saved.get("resume") if isinstance(saved.get("resume"), bool) else None   # 没改过:跟着设置走
-        return {"record": saved.get("record") is True, "guide": guide or None, "resume": resume}
+        client = saved.get("client") if saved.get("client") in ("local", "cloud") else "local"
+        return {"record": saved.get("record") is True, "guide": guide or None, "resume": resume, "client": client}
 
     def _idle(self) -> str:
         st = self.player.status()
@@ -463,7 +464,7 @@ class Tools:
 def create_mcp(player: PlayController, agents: AgentBook | None = None,
                prefs: StartPrefs | None = None) -> tuple[ASGIApp, Callable[[], AbstractAsyncContextManager[None]]]:
     """返回 /mcp 的 ASGI 应用,以及要在宿主应用 lifespan 里进入的上下文。
-    agents 记下连上来过的 agent,网页上给它们填模型和思考强度;prefs 是网页开局表单存下的选项,start_run 沿用其中的录像和攻略。"""
+    agents 记下连上来过的 agent,网页上给它们填模型和思考强度;prefs 是网页开局表单存下的选项,start_run 沿用其中的客户端、录像和攻略。"""
     tools = Tools(player, prefs)
     handlers: dict[str, Callable[[dict[str, Any], float], Awaitable[str]]] = {
         t.name: getattr(tools, t.name) for t in TOOLS}

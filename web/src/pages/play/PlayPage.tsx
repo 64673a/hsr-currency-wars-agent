@@ -32,10 +32,10 @@ const PICK_RANK = 'rank';
 const DIFFICULTY_MODES = [{ value: HIGHEST, label: '最高职级' }, { value: PICK_RANK, label: '指定职级' }];
 const RANK = /^A[0-8]-\d{1,2}$/i;
 
-/** 开局表单上次改过的值,存在后端:刷新、换浏览器、打完一局后照旧,外部 agent 用 start_run 开局时也按其中的录像和攻略;
+/** 开局表单上次改过的值,存在后端:刷新、换浏览器、打完一局后照旧,外部 agent 用 start_run 开局时也按其中的客户端、录像和攻略;
  *  只记用户改过的项,没改的跟着配置走 */
 const PREFS = '/api/play/prefs';
-type StartPrefs = { model?: string; effort?: string; difficulty?: string; rounds?: number; guide?: string; record?: boolean; resume?: boolean };
+type StartPrefs = { client?: 'local' | 'cloud'; model?: string; effort?: string; difficulty?: string; rounds?: number; guide?: string; record?: boolean; resume?: boolean };
 
 /** 以前存在浏览器里的开局选项:后端还没有时搬过去 */
 const LEGACY_KEY = 'cw-start';
@@ -143,6 +143,9 @@ function ExternalAgentFields() {
 /** 开局表单(右栏) */
 function StartForm({ onChange }: { onChange: () => void }) {
   const [models, setModels] = useState<ModelProfile[]>([]);
+  const [client, setClient] = useState<'local' | 'cloud'>('local');
+  const [openingCloud, setOpeningCloud] = useState(false);
+  const [cloudError, setCloudError] = useState('');
   const [model, setModel] = useState('');
   const [effort, setEffort] = useState(PROFILE_EFFORT);
   const [difficulty, setDifficulty] = useState('');
@@ -161,6 +164,7 @@ function StartForm({ onChange }: { onChange: () => void }) {
     Promise.all([api<ModelProfile[]>('/api/models'), api<{ roles: Record<string, string | null>; agent: { difficulty: string; resume?: boolean } }>('/api/config'), prefs])
       .then(([ms, cfg, saved]) => {
         setModels(ms);
+        setClient(saved.client === 'cloud' ? 'cloud' : 'local');
         // 存下的值不再有效(档案删了、档位改了)就用配置里的默认
         const names = [...ms.map((m) => m.name), EXTERNAL_AGENT];
         const efforts: string[] = [PROFILE_EFFORT, ...EFFORTS.map((e) => e.value)];
@@ -216,6 +220,24 @@ function StartForm({ onChange }: { onChange: () => void }) {
     setResume(v);
     save({ resume: v });
   };
+  const pickClient = (v: string) => {
+    const next = v === 'cloud' ? 'cloud' : 'local';
+    setClient(next);
+    setCloudError('');
+    save({ client: next });
+  };
+  const openCloud = async () => {
+    setOpeningCloud(true);
+    setCloudError('');
+    try {
+      await api('/api/cloud/open', { method: 'POST' });
+      pickClient('cloud');
+    } catch (e) {
+      setCloudError(errorText(e));
+    } finally {
+      setOpeningCloud(false);
+    }
+  };
 
   const highest = difficulty.trim() === HIGHEST || difficulty.trim() === 'highest';
   const rankError = !highest && difficulty.trim() && !RANK.test(difficulty.trim()) ? '写成 A8-1 这样' : undefined;
@@ -227,7 +249,7 @@ function StartForm({ onChange }: { onChange: () => void }) {
     setError('');
     try {
       const override = model !== EXTERNAL_AGENT && effort !== PROFILE_EFFORT ? effort : null;
-      await api('/api/play/start', { method: 'POST', body: { model: model || null, effort: override, difficulty: difficulty.trim() || null, rounds, guide: guide || null, record, resume } });
+      await api('/api/play/start', { method: 'POST', body: { client, model: model || null, effort: override, difficulty: difficulty.trim() || null, rounds, guide: guide || null, record, resume } });
       onChange();
     } catch (e) {
       setError(errorText(e));
@@ -238,6 +260,10 @@ function StartForm({ onChange }: { onChange: () => void }) {
 
   return (
     <div className={`${page.fields} ${styles.form}`}>
+      <Select label="游戏客户端" options={[{ value: 'local', label: '本地客户端' }, { value: 'cloud', label: '云·星穹铁道' }]}
+        value={client} onValueChange={pickClient} />
+      {client === 'cloud' && <Button variant="secondary" onClick={openCloud} loading={openingCloud}>打开云游戏</Button>}
+      {cloudError && <Alert tone="danger" title="打不开云游戏">{cloudError}</Alert>}
       <Select label="模型"
         options={[...models.map((m) => ({ value: m.name, label: m.name })), { value: EXTERNAL_AGENT, label: '外部 agent(MCP)' }]}
         value={model} onValueChange={pickModel} />
@@ -270,7 +296,7 @@ function StartForm({ onChange }: { onChange: () => void }) {
       <Checkbox label="录像" checked={record} onCheckedChange={(v) => pickRecord(v === true)} />
       {saveError && <Alert tone="danger" title="选项没有保存">{saveError}</Alert>}
       {error && <Alert tone="danger" title="没有开始">{error}</Alert>}
-      <Button className={styles.startButton} onClick={start} loading={busy} disabled={!model}>开始对局</Button>
+      <Button className={styles.startButton} onClick={start} loading={busy} disabled={!model || openingCloud}>开始对局</Button>
     </div>
   );
 }

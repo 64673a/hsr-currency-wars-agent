@@ -88,6 +88,7 @@ class StatusIn(BaseModel):
 
 
 class PlayIn(BaseModel):
+    client: Literal["local", "cloud"] = "local"
     model: str | None = None
     effort: Effort | None = None   # 不填用档案的设置
     difficulty: str | None = None
@@ -100,6 +101,7 @@ class PlayIn(BaseModel):
 
 class StartPrefsIn(BaseModel):
     """开局表单的值(网页上的取值,如思考强度 profile 表示用档案的设置);只改给出的项,给 null 的删掉。"""
+    client: Literal["local", "cloud"] | None = None
     model: str | None = Field(None, max_length=100)
     effort: str | None = Field(None, max_length=40)
     difficulty: str | None = Field(None, max_length=40)
@@ -165,7 +167,18 @@ def create_app(*, config_store: ConfigStore | None = None, knowledge_path: Path 
     sync_job = Job("knowledge-sync")
     runs = RunStore(runs_dir or paths.runs_dir())
     agents = AgentBook(agents_file or paths.data_dir() / "external_agents.json")
-    player = PlayController(store, runs, device_factory, agents=agents)
+
+    def on_device_ready(client: str, device: Any) -> None:
+        if live is None:
+            return
+        try:
+            hwnd = getattr(device, "window_handle", None) if client == "cloud" else None
+            live.set_target(client, hwnd)
+        except Exception as e:  # noqa: BLE001 - 实时画面不可用不影响对局操作
+            live.reason = f"切换游戏画面失败:{type(e).__name__}: {e}"
+            live.log(f"实时画面不可用:{live.reason}")
+
+    player = PlayController(store, runs, device_factory, agents=agents, on_device_ready=on_device_ready)
     prefs = StartPrefs(prefs_file or paths.data_dir() / "start_prefs.json")
     if sync_fn is None:
         from ..knowledge.sync import sync as sync_fn  # noqa: PLW0127
@@ -273,6 +286,15 @@ def create_app(*, config_store: ConfigStore | None = None, knowledge_path: Path 
 
     # ------------------------------------------------------------ 对局
 
+    @app.post("/api/cloud/open")
+    def cloud_open() -> dict[str, str]:
+        from ..cloud import open_cloud
+
+        try:
+            return {"browser": open_cloud()}
+        except (OSError, RuntimeError, ValueError) as e:
+            raise _bad(e, 409) from None
+
     @app.get("/api/play")
     def play_status() -> dict[str, Any]:
         return player.status()
@@ -282,7 +304,7 @@ def create_app(*, config_store: ConfigStore | None = None, knowledge_path: Path 
         try:
             return player.start(model=body.model, effort=body.effort, difficulty=body.difficulty,
                                 max_steps=body.max_steps, rounds=body.rounds, guide=body.guide, record=body.record,
-                                resume=body.resume)
+                                resume=body.resume, client=body.client)
         except (RuntimeError, ConfigError) as e:
             raise _bad(e, 409) from None
 

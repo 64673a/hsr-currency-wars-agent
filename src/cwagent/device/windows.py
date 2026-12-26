@@ -95,16 +95,25 @@ CORNER_PX = 3
 
 
 class WindowsDevice:
-    def __init__(self):
-        self.source = win.GameWindowSource()
+    def __init__(self, client: str = "local"):
+        if client not in ("local", "cloud"):
+            raise ValueError("客户端只能是 local 或 cloud")
+        self.client = client
+        self.source = win.GameWindowSource() if client == "local" else win.CloudGameWindowSource()
         self._info = None
         self._last: tuple[int, int] | None = None   # agent 上次把光标放到的位置
-        self.pad = Gamepad()                         # 虚拟手柄,第一次开晶矿时才插上
-        self.stop = None                             # threading.Event:停止快捷键 / 网页停止按钮
+        self.pad = Gamepad() if client == "local" else None   # 浏览器云游戏用鼠标划开晶矿
+        self.stop = None                             # threading.Event:停止热键 / 网页停止按钮
         self.hold = None                             # 主循环给的:暂停中就停在里面,直到继续
 
+    @property
+    def window_handle(self) -> int:
+        return self.source.window().hwnd
+
     def close(self) -> None:
-        self.pad.close()
+        if self.pad is not None:
+            self.pad.close()
+
 
     def _guard(self) -> None:
         """每次输入前检查:暂停中就停在这里;按了停止快捷键(或网页上点了停止)就立即停;光标在屏幕角落 = 急停。
@@ -180,8 +189,10 @@ class WindowsDevice:
             _send(_mouse(BUTTONS["left"][1]))
 
     def pad_enter(self) -> bool:
-        """推一下虚拟手柄的摇杆,让游戏切到手柄界面。没有手柄驱动时返回 False。"""
+        """推一下虚拟手柄的摇杆,让游戏切到手柄界面。没有手柄驱动或云游戏时返回 False。"""
         self._guard()
+        if self.pad is None:
+            return False
         self._screen_point(0.5, 0.5)   # 确保游戏在前台
         return self.pad.nudge()
 

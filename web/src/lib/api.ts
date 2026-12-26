@@ -269,6 +269,7 @@ export interface PlayStatus {
   stop_note: string | null;
   run_id: string | null;
   profile: string | null;
+  client: 'local' | 'cloud';
   difficulty: string | null;
   round: number;
   rounds: number;

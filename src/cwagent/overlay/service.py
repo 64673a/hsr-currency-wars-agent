@@ -108,6 +108,7 @@ class OverlayService:
             self.log("悬浮窗设置不进截图失败(要 Windows 10 2004 及以上):只贴在游戏旁边,不叠进游戏")
         self.hotkey = win.register_hotkey(TOGGLE_HOTKEYS, self.toggle)
         game = None
+        game_client: str | None = None
         found = None
         next_find = 0.0
         tick = 0
@@ -145,8 +146,11 @@ class OverlayService:
                     now = time.time()
                     if now >= next_find:
                         found, next_find = find_run(self.root, now), now + FIND_EVERY
+                        client = self.status().get("client", "local")
+                        if client != game_client:
+                            game, game_client = None, client
                         if game is None or not win.is_visible(game):
-                            game = win.find_game_window()
+                            game = (win.find_cloud_game_window() if client == "cloud" else win.find_game_window())
                     if found is None or game is None:
                         hide()
                         continue

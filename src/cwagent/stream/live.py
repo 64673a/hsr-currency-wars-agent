@@ -40,10 +40,11 @@ def mediamtx_exe() -> Path:
     return paths.tools_dir() / "mediamtx" / "mediamtx.exe"
 
 
-def ffmpeg_args(s: StreamSettings, encoder: str) -> list[str]:
+def ffmpeg_args(s: StreamSettings, encoder: str, hwnd: int | None = None) -> list[str]:
     """抓游戏窗口并推流的 ffmpeg 参数。gfxcapture 输出显存里的 BGRA 帧,硬件编码器直接吃,不经过内存。"""
     rate = f"{s.bitrate_mbps:g}M"
-    source = f"gfxcapture=window_exe={GAME_EXE}:max_framerate={s.fps}"
+    target = f"hwnd={int(hwnd)}" if hwnd is not None else f"window_exe={GAME_EXE}"
+    source = f"gfxcapture={target}:max_framerate={s.fps}"
     if encoder == "libx264":
         source += ",hwdownload,format=bgra"
         codec = ["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-pix_fmt", "yuv420p"]
@@ -57,9 +58,9 @@ def ffmpeg_args(s: StreamSettings, encoder: str) -> list[str]:
             "-f", "rtsp", "-rtsp_transport", "tcp", f"rtsp://127.0.0.1:{RTSP_PORT}/{PATH_NAME}"]
 
 
-def mediamtx_config(s: StreamSettings, encoder: str, ffmpeg: Path) -> dict:
+def mediamtx_config(s: StreamSettings, encoder: str, ffmpeg: Path, hwnd: int | None = None) -> dict:
     # MediaMTX 按 shell 规则拆分命令,反斜杠会被当成转义符,路径一律用正斜杠
-    command = " ".join([f'"{ffmpeg.as_posix()}"', *ffmpeg_args(s, encoder)])
+    command = " ".join([f'"{ffmpeg.as_posix()}"', *ffmpeg_args(s, encoder, hwnd)])
     return {
         "logLevel": "info",
         "logDestinations": ["stdout"],
@@ -117,6 +118,8 @@ def _kill_on_close_job():
     k32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wt.LPCWSTR]
     k32.SetInformationJobObject.argtypes = [wt.HANDLE, ctypes.c_int, ctypes.c_void_p, wt.DWORD]
     k32.AssignProcessToJobObject.argtypes = [wt.HANDLE, wt.HANDLE]
+    k32.CloseHandle.argtypes = [wt.HANDLE]
+    k32.CloseHandle.restype = wt.BOOL
     job = k32.CreateJobObjectW(None, None)
     info = Extended()
     info.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
@@ -143,8 +146,12 @@ class LiveStream:
         self.reason: str | None = "还没有启动"
         self._proc: subprocess.Popen | None = None
         self._job = None
+        self._job_api = None
         self._transport = transport
         self._base = f"http://127.0.0.1:{HTTP_PORT}/{PATH_NAME}/whep"
+        self._client = "local"
+        self._capture_hwnd: int | None = None
+        self._target_lock = threading.RLock()
 
     # ---------------------------------------------------------------- 进程
 
@@ -183,22 +190,46 @@ class LiveStream:
             self.log(f"实时画面不可用:{self.reason}。可以运行 cwagent stream setup 重试,或按 README 手动安装")
 
     def _launch(self) -> None:
-        ffmpeg, mtx = ffmpeg_exe(), mediamtx_exe()
-        self.encoder = pick_encoder(ffmpeg, self.settings.encoder)
-        out = paths.stream_dir()
-        out.mkdir(parents=True, exist_ok=True)
-        conf = out / "mediamtx.yml"
-        conf.write_text(yaml.safe_dump(mediamtx_config(self.settings, self.encoder, ffmpeg), allow_unicode=True,
-                                       sort_keys=False), encoding="utf-8")
-        with (out / "mediamtx.log").open("w", encoding="utf-8") as log:
-            self._proc = subprocess.Popen([str(mtx), str(conf)], cwd=out, stdout=log, stderr=subprocess.STDOUT,
-                                          creationflags=NO_WINDOW)
-        try:
-            self._job, k32 = _kill_on_close_job()
-            k32.AssignProcessToJobObject(self._job, int(self._proc._handle))  # noqa: SLF001
-        except (OSError, AttributeError) as e:
-            self.log(f"实时画面:没能绑定子进程的生命周期({e}),退出时请确认 mediamtx.exe 已结束")
-        self.log(f"实时画面:已启动,编码器 {self.encoder},{self.settings.fps}fps,{self.settings.bitrate_mbps:g}Mbps")
+        with self._target_lock:
+            ffmpeg, mtx = ffmpeg_exe(), mediamtx_exe()
+            self.encoder = self.encoder or pick_encoder(ffmpeg, self.settings.encoder)
+            out = paths.stream_dir()
+            out.mkdir(parents=True, exist_ok=True)
+            conf = out / "mediamtx.yml"
+            conf.write_text(yaml.safe_dump(mediamtx_config(self.settings, self.encoder, ffmpeg, self._capture_hwnd),
+                                           allow_unicode=True, sort_keys=False), encoding="utf-8")
+            with (out / "mediamtx.log").open("w", encoding="utf-8") as log:
+                self._proc = subprocess.Popen([str(mtx), str(conf)], cwd=out, stdout=log, stderr=subprocess.STDOUT,
+                                              creationflags=NO_WINDOW)
+            try:
+                self._job, self._job_api = _kill_on_close_job()
+                self._job_api.AssignProcessToJobObject(self._job, int(self._proc._handle))  # noqa: SLF001
+            except (OSError, AttributeError) as e:
+                self.log(f"实时画面:没能绑定子进程的生命周期({e}),退出时请确认 mediamtx.exe 已结束")
+            self.log(f"实时画面:已启动,编码器 {self.encoder},{self.settings.fps}fps,{self.settings.bitrate_mbps:g}Mbps")
+
+    def set_target(self, client: str, hwnd: int | None = None) -> None:
+        """把按需推流的窗口切到当前对局;已有观众会自动重连。"""
+        if client not in ("local", "cloud"):
+            raise ValueError("客户端只能是 local 或 cloud")
+        if client == "cloud" and hwnd is None:
+            raise ValueError("没有云游戏窗口句柄")
+        with self._target_lock:
+            if self._client == client and self._capture_hwnd == hwnd:
+                return
+            was_running = self.running()
+            if was_running:
+                self.stop()
+            self._client = client
+            self._capture_hwnd = hwnd
+            if was_running:
+                self.reason = "正在切换游戏画面"
+                try:
+                    self._launch()
+                    self.reason = None
+                except Exception as e:  # noqa: BLE001 - 观战出错不影响对局
+                    self.reason = f"切换游戏画面失败:{type(e).__name__}: {e}"
+                    self.log(f"实时画面不可用:{self.reason}")
 
     def running(self) -> bool:
         return self._proc is not None and self._proc.poll() is None
@@ -218,6 +249,9 @@ class LiveStream:
             except subprocess.TimeoutExpired:
                 self._proc.kill()
         self._proc = None
+        if self._job is not None and self._job_api is not None:
+            self._job_api.CloseHandle(self._job)
+        self._job = self._job_api = None
 
     # ---------------------------------------------------------------- WHEP 信令
 

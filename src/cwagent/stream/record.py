@@ -84,16 +84,18 @@ class Recorder:
     def file(self) -> Path:
         return self.dir / FILE
 
-    def start(self) -> str | None:
+    def start(self, *, client: str = "local") -> str | None:
         if sys.platform != "win32":
             return "只能在 Windows 上录像"
         if not ffmpeg_exe().exists():
             return "缺少 ffmpeg(运行 cwagent stream setup 下载)"
-        from ..capture.windows import find_game_window, window_pid
+        from ..capture.windows import find_cloud_game_window, find_game_window, window_pid
 
-        hwnd = find_game_window()
+        if client not in ("local", "cloud"):
+            return "客户端只能是 local 或 cloud"
+        hwnd = find_cloud_game_window() if client == "cloud" else find_game_window()
         if not hwnd:
-            return "没找到游戏窗口"
+            return "没找到" + ("云·星穹铁道窗口" if client == "cloud" else "游戏窗口")
         self.encoder = pick_encoder(ffmpeg_exe(), "auto", ENCODERS)
         source = f"gfxcapture=hwnd={int(hwnd)}:max_framerate={FPS}"
         log = (self.dir / "video.log").open("w", encoding="utf-8")

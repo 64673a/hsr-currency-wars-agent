@@ -167,7 +167,7 @@ class RunStore:
 
 class StartPrefs:
     """网页开局表单上选的值(存在 data/start_prefs.json):网页点「开始」照着它填表,外部 agent 调 start_run 开局时
-    沿用其中的录像和攻略(11.9)。只记用户改过的项,没改的跟着配置走。文件很小,每次都重新读,手改了也马上生效。"""
+    沿用其中的客户端、录像和攻略(11.9)。只记用户改过的项,没改的跟着配置走。文件很小,每次都重新读,手改了也马上生效。"""
 
     def __init__(self, path: Path):
         self.path = path
@@ -200,14 +200,14 @@ class StartPrefs:
             return data
 
 
-def default_device_factory() -> Callable[[], Any] | None:
+def default_device_factory(client: str = "local") -> Callable[[], Any] | None:
     if sys.platform != "win32":
         return None
 
     def make():
         from ..device.windows import WindowsDevice
 
-        return WindowsDevice()
+        return WindowsDevice(client=client)
 
     return make
 
@@ -216,19 +216,22 @@ class PlayController:
     """网页上的开始 / 停止。同一时间只跑一局。"""
 
     def __init__(self, store: ConfigStore, runs: RunStore,
-                 device_factory: Callable[[], Any] | None | str = "default", *, agents: AgentBook | None = None):
+                 device_factory: Callable[[], Any] | None | str = "default", *, agents: AgentBook | None = None,
+                 on_device_ready: Callable[[str, Any], None] | None = None):
         self.store = store
         self.runs = runs
         self.agents = agents
-        self.device_factory = default_device_factory() if device_factory == "default" else device_factory
+        self._uses_default_device_factory = device_factory == "default"
+        self.device_factory = default_device_factory() if self._uses_default_device_factory else device_factory
+        self.on_device_ready = on_device_ready
         self._lock = threading.Lock()
         self._hotkey: str | None = None
         self._thread: threading.Thread | None = None
         self._runner = None   # 正在跑的那一局(Runner)
         self._stop = StopPlan()
-        self._state: dict[str, Any] = {"run_id": None, "profile": None, "difficulty": None, "round": 0,
-                                       "rounds": 0, "result": None, "outcome": None, "final": None, "error": None,
-                                       "log": []}
+        self._state: dict[str, Any] = {"run_id": None, "profile": None, "client": "local", "difficulty": None,
+                                       "round": 0, "rounds": 0, "result": None, "outcome": None, "final": None,
+                                       "error": None, "log": []}
 
     def _log(self, message: str) -> None:
         with self._lock:
@@ -280,14 +283,17 @@ class PlayController:
 
     def start(self, *, model: str | None = None, effort: str | None = None, difficulty: str | None = None,
               max_steps: int = 700, rounds: int = 1, guide: str | None = None, record: bool = False,
-              resume: bool | None = None) -> dict[str, Any]:
+              resume: bool | None = None, client: str = "local") -> dict[str, Any]:
         """连续打 rounds 局(每局一个记录目录),中途可以停止。record 时每局各录一个 video.mp4。
         resume 是有未完成的对局时继续还是放弃并结算后开新局,不给用设置里的。"""
         from ..orchestrator.difficulty import HIGHEST, parse_target
         from ..orchestrator.loop import RunOptions
         from ..orchestrator.session import build_runner, find_guide, run_session
 
-        if self.device_factory is None:
+        if client not in ("local", "cloud"):
+            raise ValueError("客户端只能是 local 或 cloud")
+        factory = default_device_factory(client) if self._uses_default_device_factory else self.device_factory
+        if factory is None:
             raise RuntimeError("只能在装有游戏的 Windows 上开始对局")
         if self.running:
             raise RuntimeError("已有对局在运行")
@@ -306,10 +312,20 @@ class PlayController:
         if guide:
             find_guide(guide)   # 攻略找不到时在这里就报错
         lease = play_lock.acquire()   # 命令行或另一份 cwagent 正在操作游戏时在这里就报错
+        device = None
         try:
-            device = self.device_factory()
+            device = factory()
+            if client == "cloud":
+                getattr(device, "window_handle")
+            if self.on_device_ready is not None:
+                self.on_device_ready(client, device)
         except BaseException:
-            lease.release()
+            try:
+                close = getattr(device, "close", None)
+                if close:
+                    close()
+            finally:
+                lease.release()
             raise
         if self._hotkey is None and sys.platform == "win32":
             from ..capture import windows as win
@@ -321,8 +337,8 @@ class PlayController:
         if hasattr(device, "stop"):
             device.stop = stop   # 快捷键 / 停止按钮在下一个键鼠操作前就生效
         with self._lock:
-            self._state.update(run_id=None, profile=None, difficulty=cfg.agent.difficulty, round=0, rounds=rounds,
-                               result=None, outcome=None, final=None, error=None, log=[])
+            self._state.update(run_id=None, profile=None, client=client, difficulty=cfg.agent.difficulty, round=0,
+                               rounds=rounds, result=None, outcome=None, final=None, error=None, log=[])
 
         def work() -> None:
             try:
@@ -344,7 +360,8 @@ class PlayController:
                     break
                 runner = None
                 try:
-                    runner, run_dir = build_runner(cfg, device, model=model, effort=effort, guide=guide, log=self._log)
+                    runner, run_dir = build_runner(cfg, device, model=model, effort=effort, guide=guide, log=self._log,
+                                                   client=client)
                     with self._lock:
                         self._state.update(run_id=run_dir.name, profile=runner.brain.endpoint("default").name, round=i)
                     self._runner = runner      # MCP 的 lookup 工具按这一局的阵容查资料

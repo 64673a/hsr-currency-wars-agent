@@ -82,7 +82,7 @@ def find_guide(key: str, guides: GuideAdvisor | None = None) -> Guide:
 
 
 def build_runner(cfg: AppConfig, device, *, model: str | None = None, effort: Effort | None = None,
-                 guide: str | None = None, log=print) -> tuple[Runner, Path]:
+                 guide: str | None = None, log=print, client: str = "local") -> tuple[Runner, Path]:
     eps = endpoints(cfg, model, effort)
     endpoint = eps["default"]
     memory_store = MemoryStore() if cfg.agent.use_memories else None
@@ -103,7 +103,7 @@ def build_runner(cfg: AppConfig, device, *, model: str | None = None, effort: Ef
                     guides=guides, trailblazer=cfg.agent.trailblazer_name, guide=assigned,
                     on_memories_injected=memory_store.mark_injected if memory_store is not None else None,
                     resume=cfg.agent.resume)
-    trace.meta(profile=endpoint.name, model=endpoint.model, effort=endpoint.reasoning_effort,
+    trace.meta(client=client, profile=endpoint.name, model=endpoint.model, effort=endpoint.reasoning_effort,
                session_id=endpoint.session_id, ocr=ocr.backend,
                difficulty=cfg.agent.difficulty, roles={k: v.name for k, v in eps.items() if k != "default"},
                use_guides=cfg.agent.use_guides, use_memories=cfg.agent.use_memories,
@@ -114,7 +114,7 @@ def build_runner(cfg: AppConfig, device, *, model: str | None = None, effort: Ef
     return runner, run_dir
 
 
-def run_session(runner: Runner, opts: RunOptions, *, record: bool = False, log=print,
+def run_session(runner: Runner, opts: RunOptions, *, record: bool = False, log=print, client: str = "local",
                 on_result: Callable[[str, Runner], None] | None = None) -> str:
     """跑完一局并把结果写进 meta.json。record 时整局录像,存成对局目录里的 video.mp4(录不了不影响对局)。
     on_result 在对局一停下就调用(收尾录像、写记录、生成报表之前):外部 agent 不用等录像合完声音(那局等了 2 分钟)才知道结束了。"""
@@ -124,7 +124,7 @@ def run_session(runner: Runner, opts: RunOptions, *, record: bool = False, log=p
         from ..stream.record import Recorder
 
         recorder = Recorder(runner.trace.root, log=log)
-        reason = recorder.start()
+        reason = recorder.start(client=client)
         if reason:
             log(f"录像:没有开始({reason})")
             runner.trace.meta(video={"error": reason})
@@ -160,13 +160,14 @@ def run_session(runner: Runner, opts: RunOptions, *, record: bool = False, log=p
 
 
 def play(cfg: AppConfig, device, *, model: str | None = None, effort: Effort | None = None, max_steps: int = 600,
-         guide: str | None = None, record: bool = False, log=print, stop=None, resume: bool | None = None) -> str:
+         guide: str | None = None, record: bool = False, log=print, stop=None, resume: bool | None = None,
+         client: str = "local") -> str:
     if resume is not None:
         cfg = cfg.model_copy(update={"agent": cfg.agent.model_copy(update={"resume": resume})})
     with play_lock.held():   # 网页或另一份 cwagent 正在操作游戏时不开局
-        runner, run_dir = build_runner(cfg, device, model=model, effort=effort, guide=guide, log=log)
+        runner, run_dir = build_runner(cfg, device, model=model, effort=effort, guide=guide, log=log, client=client)
         log(f"对局记录:{run_dir}")
         opts = RunOptions(max_steps=max_steps, max_minutes=cfg.agent.max_run_minutes)
         if stop is not None:
             opts.stop = stop
-        return run_session(runner, opts, record=record, log=log)
+        return run_session(runner, opts, record=record, log=log, client=client)
