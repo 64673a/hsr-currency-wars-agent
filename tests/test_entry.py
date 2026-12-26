@@ -169,3 +169,12 @@ def test_currency_wars_home_transition_waits_instead_of_escape():
     assert classify(boxes) == "other"
     [action] = entry.EntryNavigator().plan("other", image, boxes, in_run=False)
     assert action.type == "wait"
+
+
+def test_rank_up_popup_clicks_next(monkeypatch):
+    monkeypatch.setattr(entry, "targets", lambda _: {})
+    nav = entry.EntryNavigator()
+    image = Image.new("RGB", (1920, 1080))
+    boxes = words(("职级提升", .5, .28), ("下一步", .5, .86))
+    action = nav.plan("other", image, boxes, in_run=False)[0]
+    assert action.type == "click" and abs(action.x - .5) < .01 and abs(action.y - .86) < .01

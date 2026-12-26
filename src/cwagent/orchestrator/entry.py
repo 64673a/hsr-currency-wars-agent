@@ -101,6 +101,10 @@ class EntryNavigator:
         # (2026-12-07 实机截图,过场约 2 秒)
         if find(boxes, "^更新内容$", region=(0.8, 0.0, 0.2, 0.12)) is not None:
             return self._action("loading", Action(type="wait", seconds=1.5, reason="货币战争首页在加载"))
+        # 晋升赛通关后的「职级提升」弹窗:按 Esc 关不掉,必须点底部「下一步」
+        rank_next = find(boxes, "^下一步$", region=(0.35, 0.78, 0.30, 0.18))
+        if rank_next is not None and find(boxes, "职级提升|段位提升|晋升成功") is not None:
+            return self._click("rank_up", (rank_next.x, rank_next.y), "职级提升弹窗,点击下一步")
         self.recoveries += 1
         if self.recoveries > MAX_RECOVERIES:
             return [Action(type="pause", reason="开局前多次返回仍未识别导航入口,保留当前页面")]
