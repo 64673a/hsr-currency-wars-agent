@@ -64,6 +64,30 @@ def test_equip_cap_and_unequip():
     assert not book.equipped and "程序给角色穿上的装备" not in book.render_state()
 
 
+def test_furnace_on_equipment_bar_keeps_role_gear():
+    """冶金炉拖到装备栏里,角色的装备记录不变;拖到角色上,只清这个角色的;拖到别处才全清。"""
+    from types import SimpleNamespace
+
+    from cwagent.orchestrator.loop import Runner
+
+    furnace = SimpleNamespace(id=350103, name="冶金炉")
+
+    def drop(x2, y2, slot=None):
+        book = RunLedger()
+        book.equip("飞霄", "火力风暴潮")
+        book.equip("三月七", "武器大师")
+        me = SimpleNamespace(ledger=book, _slot_at=lambda x, y: slot, _privilege_role=None)
+        text = Runner._used_item(me, SimpleNamespace(x2=x2, y2=y2), furnace)
+        return book.equipped, text
+
+    for x, y in ((0.961, 0.230), (0.961, 0.371), (0.836, 0.605)):   # 第 1、3 格,最后一列最后一格
+        kept, text = drop(x, y)
+        assert kept == {"飞霄": ["火力风暴潮"], "三月七": ["武器大师"]} and "清掉" not in text
+    kept, _ = drop(0.389, 0.372, SimpleNamespace(zone="front", index=0, name="飞霄", empty=False))
+    assert kept == {"三月七": ["武器大师"]}
+    assert drop(0.700, 0.500)[0] == {}
+
+
 def test_simple_equipment_labeled_in_state():
     """已穿装备里把简易装备标成「(简易)」,合成成进阶装备后不再标。"""
     book = RunLedger(simple_items={"幸运星", "光能电池"})
