@@ -33,6 +33,8 @@ def test_ffmpeg_args_per_encoder():
     nv = ffmpeg_args(s, "h264_nvenc")
     assert "gfxcapture=window_exe=StarRail.exe:max_framerate=30" in nv
     assert nv[nv.index("-b:v") + 1] == "12M" and nv[nv.index("-g") + 1] == "60" and "-bf" in nv
+    low = ffmpeg_args(StreamSettings(fps=15, bitrate_mbps=0.5), "h264_nvenc")
+    assert low[low.index("-b:v") + 1] == "0.5M"
     cpu = ffmpeg_args(s, "libx264")
     assert any("hwdownload,format=bgra" in a for a in cpu)       # CPU 编码要先把显存里的帧拷出来
 
