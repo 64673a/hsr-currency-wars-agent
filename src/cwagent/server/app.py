@@ -46,7 +46,7 @@ from ..vision.ocr import Ocr, directml_available, sample_frame
 from ..vision.ocr import configure as ocr_configure
 from .jobs import Job
 from .mcp import create_mcp
-from .pi_config import read_pi_config, summary_effort_label, summary_model_label, write_pi_config
+from .pi_config import read_pi_config, summary_labels, write_pi_config
 from .runs import PlayController, RunStore, StartPrefs
 
 # 知识库类别 -> 模板图标目录
@@ -404,17 +404,9 @@ def create_app(*, config_store: ConfigStore | None = None, knowledge_path: Path 
             )
         except ValueError as e:
             raise HTTPException(400, str(e)) from None
-        advisor_active = bool(out["advisor_model"] and (out["advisor_roles"] or out["advisor_on_demand"]))
-        label = summary_model_label(out["executor_model"], out["advisor_model"], advisor_active=advisor_active)
-        effort = summary_effort_label(
-            out["executor_thinking"],
-            out["advisor_model"],
-            out["advisor_thinking"],
-            advisor_active=advisor_active,
-        )
         # Pi 尚未连上 MCP 前在网页端预配模型时,先建档再写入,避免首次连上后把模型覆盖回空串
         agents.seen("pi")
-        agents.set("pi", label, effort)
+        agents.set("pi", *summary_labels(out))
         player.agent_updated("pi")
         return out
 

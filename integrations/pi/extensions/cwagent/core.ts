@@ -33,7 +33,7 @@ export const VALID_THINKING_LEVELS: readonly ThinkingLevelName[] = [
 	"xhigh",
 	"max",
 ];
-export const DEFAULT_ADVISOR_TIMEOUT_MS = 60_000;
+export const DEFAULT_ADVISOR_TIMEOUT_MS = 180_000;
 
 /**
  * 与 Pi `getSupportedThinkingLevels` 对齐的回退计算:

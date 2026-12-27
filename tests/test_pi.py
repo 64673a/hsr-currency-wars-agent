@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 from pathlib import Path
 import shutil
 import socket
@@ -393,9 +394,9 @@ console.log(JSON.stringify({{
         "kimiStyle": ["low", "high", "max"],
     }
     assert out["timeoutCases"] == {
-        "defaultMs": 60000,
+        "defaultMs": 180000,
         "customMs": 45000,
-        "invalidMs": 60000,
+        "invalidMs": 180000,
     }
     assert "投资策略" in out["strategicQ"] and "战略层" in out["strategicQ"]
     assert "奇兽花园" in out["chooserQ"] and "选择层" in out["chooserQ"]
@@ -669,3 +670,98 @@ def test_pi_config_api_and_cascading_thinking(tmp_path, monkeypatch):
 
         bad = client.put("/api/pi/config", json={"executor_model": "bad-format"})
         assert bad.status_code == 400
+
+
+def test_install_keeps_file_mode_symlink_and_extra_settings(tmp_path):
+    agent_dir = tmp_path / "agent"
+    agent_dir.mkdir()
+    real = tmp_path / "dotfiles.json"
+    real.write_text('{"mcpServers":{"other":{"url":"u","headers":{"Authorization":"t"}}}}', encoding="utf-8")
+    link = agent_dir / "mcp.json"
+    if os.name == "nt":
+        link = real = agent_dir / "mcp.json"
+        real.write_text('{"mcpServers":{"other":{"url":"u"}}}', encoding="utf-8")
+    else:
+        real.chmod(0o600)
+        link.symlink_to(real)
+
+    def run():
+        install_mod.install(mcp_url="http://127.0.0.1:8770/mcp?agent=pi&wait=1800", timeout=1920, agent_dir=agent_dir)
+
+    run()
+    assert set(json.loads(real.read_text(encoding="utf-8"))["mcpServers"]) == {"other", "cwagent"}
+    if os.name != "nt":
+        assert link.is_symlink()
+        assert real.stat().st_mode & 0o777 == 0o600
+
+    cfg = agent_dir / "extensions" / "cwagent" / "config.json"
+    data = json.loads(cfg.read_text(encoding="utf-8"))
+    cfg.write_text(json.dumps({**data, "advisorTimeoutMs": 300000}), encoding="utf-8")
+    run()
+    assert json.loads(cfg.read_text(encoding="utf-8"))["advisorTimeoutMs"] == 300000
+
+
+def test_builtin_model_levels_come_from_pi_rpc(tmp_path, monkeypatch):
+    """models-store.json 为空时内置模型只能问 Pi:档位要按它给的 thinkingLevelMap 算,不能只列默认档位。"""
+    from cwagent.server import pi_config
+
+    (tmp_path / "models-store.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "models.json").write_text(
+        json.dumps({"providers": {"mine": {"models": [{"id": "m1"}]}}}), encoding="utf-8")
+    opus = {"id": "claude-opus-5", "provider": "anthropic", "name": "Claude Opus 5", "reasoning": True,
+            "input": ["text", "image"], "thinkingLevelMap": {"off": None, "xhigh": "xhigh", "max": "max"}}
+    rpc = "\n".join([
+        "启动提示", '{"type":"event"}',
+        json.dumps({"type": "response", "command": "get_available_models", "success": True,
+                    "data": {"models": [{"id": "m1", "provider": "mine"}, opus]}}),
+    ])
+    table = "provider   model  context  max-out  thinking  images\nanthropic  claude-opus-5  1M  128K  yes  yes\n"
+    replies = {"rpc": rpc, "table": table}
+    monkeypatch.setattr(pi_config, "_find_pi_binary", lambda _d: "pi")
+    monkeypatch.setattr(pi_config, "_run_pi",
+                        lambda _b, _d, args, stdin="": replies["rpc" if "rpc" in args else "table"])
+
+    # 第一次就要有内置模型,不能先只给自定义模型
+    models = pi_config.list_pi_models(tmp_path, use_cache=False)
+    assert [m["id"] for m in models] == ["anthropic/claude-opus-5", "mine/m1"]
+    assert models[0]["thinking_levels"] == ["minimal", "low", "medium", "high", "xhigh", "max"]
+
+    replies["rpc"] = ""   # RPC 用不了时退回表格
+    models = pi_config.list_pi_models(tmp_path, use_cache=False)
+    assert models[0]["thinking_levels"] == ["off", "minimal", "low", "medium", "high"]
+
+    replies["table"] = ""   # Pi 完全没回答时至少给出自定义模型
+    assert [m["id"] for m in pi_config.list_pi_models(tmp_path, use_cache=False)] == ["mine/m1"]
+
+
+def test_run_record_follows_pi_config_file(tmp_path, monkeypatch):
+    """用安装脚本或 /cwagent 选的模型没经过网页,取局面时也要写进对局记录;没选执行模型时不能只写顾问。"""
+    from types import SimpleNamespace
+
+    from cwagent.llm.external import AgentBook
+    from cwagent.server.runs import PlayController
+
+    cfg = tmp_path / "config.json"
+    monkeypatch.setenv("CWAGENT_PI_CONFIG", str(cfg))
+    monkeypatch.setattr(BRIDGE, "status", lambda: {"active": True})
+    monkeypatch.setattr(BRIDGE, "agent", "")
+    monkeypatch.setattr(BRIDGE, "agent_model", "")
+    metas: list[dict] = []
+    player = PlayController.__new__(PlayController)
+    player.agents = AgentBook(tmp_path / "agents.json")
+    player._runner = SimpleNamespace(trace=SimpleNamespace(meta=lambda **kw: metas.append(kw)))
+
+    cfg.write_text(json.dumps({"advisorModel": "a/adv", "advisorThinking": "high"}), encoding="utf-8")
+    player.bind_agent("pi")
+    player.bind_agent("pi")   # 配置没变:不重复写
+    cfg.write_text(json.dumps({"executorModel": "a/exec", "executorThinking": "low"}), encoding="utf-8")
+    player.bind_agent("pi")   # 对局中用 /cwagent 换了模型
+    assert metas == [
+        {"agent": "pi", "model": "Pi 当前模型 + a/adv", "effort": "默认 / high"},
+        {"agent": "pi", "model": "a/exec", "effort": "low"},
+    ]
+
+    cfg.unlink()   # Pi 在另一台电脑上:本机没有配置,保留网页上填的
+    player.bind_agent("pi")
+    assert len(metas) == 2
+    assert player.agents.get("pi")["model"] == "a/exec"

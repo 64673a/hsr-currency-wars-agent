@@ -230,9 +230,14 @@ def merge_mcp_json(agent_dir: Path, mcp_url: str, timeout: int) -> Path:
         "description": "《崩坏:星穹铁道》货币战争 AI agent 控制服务",
     }
     mcp_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = mcp_path.with_suffix(".tmp")
+    target = mcp_path.resolve()   # 是软链接时改它指向的文件,不把链接换掉
+    tmp = target.with_suffix(".tmp")
+    tmp.unlink(missing_ok=True)
+    tmp.touch(mode=0o600)         # 里面可能有别的服务器的令牌
     tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, mcp_path)
+    if target.exists():
+        shutil.copymode(target, tmp)
+    os.replace(tmp, target)
     return mcp_path
 
 
@@ -268,6 +273,7 @@ def install(
         cfg_path = ext_dir / "config.json"
         existing = _read_json_dict(cfg_path)
         ext_cfg = {
+            **existing,   # advisorTimeoutMs 等没有安装参数的设置原样保留
             "mcpUrl": strip_wait(mcp_url),
             "executorModel": existing.get("executorModel", "") if executor_model is None else executor_model,
             "executorThinking": existing.get("executorThinking", "") if executor_thinking is None else executor_thinking,

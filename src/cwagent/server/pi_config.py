@@ -17,6 +17,7 @@ OPT_IN_THINKING = ("xhigh", "max")
 VALID_THINKING = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
 VALID_ROLES = ("strategic", "tactical", "chooser", "navigator")
 _CACHE_TTL = 15.0
+_RPC_ARGS = ["--mode", "rpc", "--no-session", "--no-mcp", "--no-skills", "--no-context-files", "--no-approve", "--offline"]
 _cache_lock = threading.Lock()
 _models_cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
 
@@ -206,19 +207,13 @@ def _models_from_store(agent_dir: Path) -> list[dict[str, Any]]:
 _refreshing: set[str] = set()
 
 
-def _fetch_cli_models(
-    resolved: Path,
-    store_map: dict[str, dict[str, Any]],
-    overrides_map: dict[str, dict[str, Any]] | None = None,
-) -> list[dict[str, Any]]:
-    pi_bin = _find_pi_binary(resolved)
-    if not pi_bin:
-        return []
-    env = os.environ.copy()
-    env["PI_CODING_AGENT_DIR"] = str(resolved)
+def _run_pi(pi_bin: str, resolved: Path, args: list[str], stdin: str = "") -> str:
+    """跑一次 pi 命令并返回标准输出;启动失败、超时或退出码非 0 时返回空串。"""
+    env = {**os.environ, "PI_CODING_AGENT_DIR": str(resolved)}
     try:
         proc = subprocess.run(
-            [pi_bin, "--list-models"],
+            [pi_bin, *args],
+            input=stdin,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -228,23 +223,67 @@ def _fetch_cli_models(
             check=False,
             creationflags=0x08000000 if os.name == "nt" else 0,
         )
-        if proc.returncode != 0:
-            return []
-        models = _parse_pi_list_models(proc.stdout)
-        overrides = overrides_map or {}
-        for idx, m in enumerate(models):
-            meta = store_map.get(m["id"])
-            if meta:
-                m["name"] = meta["name"]
-                m["vision"] = bool(meta["vision"])
-                m["reasoning"] = bool(meta["reasoning"])
-                m["thinking_levels"] = list(meta["thinking_levels"])
-            elif m["id"] in overrides:
-                models[idx] = _public_model_entry(_apply_model_override(m, overrides[m["id"]]))
-        models.sort(key=lambda item: (0 if item["vision"] else 1, item["id"]))
-        return models
     except (OSError, subprocess.SubprocessError):
+        return ""
+    return proc.stdout if proc.returncode == 0 else ""
+
+
+def _parse_rpc_models(output: str) -> list[dict[str, Any]]:
+    """解析 RPC `get_available_models` 的回答(每行一个 JSON,其他事件行跳过)。"""
+    for line in output.splitlines():
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(msg, dict) or msg.get("command") != "get_available_models" or not msg.get("success"):
+            continue
+        data = msg.get("data")
+        models = data.get("models") if isinstance(data, dict) else None
+        out: list[dict[str, Any]] = []
+        for m in models if isinstance(models, list) else []:
+            if not isinstance(m, dict) or not m.get("id") or not m.get("provider"):
+                continue
+            reasoning = bool(m.get("reasoning"))
+            out.append(
+                {
+                    "id": f"{m['provider']}/{m['id']}",
+                    "name": str(m.get("name") or m["id"]),
+                    "vision": "image" in (m.get("input") or []),
+                    "reasoning": reasoning,
+                    "thinking_levels": extract_thinking_levels(reasoning, m.get("thinkingLevelMap")),
+                }
+            )
+        out.sort(key=lambda item: (0 if item["vision"] else 1, item["id"]))
+        return out
+    return []
+
+
+def _fetch_cli_models(
+    resolved: Path,
+    store_map: dict[str, dict[str, Any]],
+    overrides_map: dict[str, dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    pi_bin = _find_pi_binary(resolved)
+    if not pi_bin:
         return []
+    # RPC 给的是 Pi 合并好的完整模型信息(内置模型的 thinkingLevelMap 也在);不连 MCP、不留会话
+    models = _parse_rpc_models(_run_pi(pi_bin, resolved, _RPC_ARGS, '{"type":"get_available_models"}\n'))
+    if models:
+        return models
+    # RPC 用不了时退回表格输出:里面没有思考档位,用本地目录补,补不到的按默认档位
+    models = _parse_pi_list_models(_run_pi(pi_bin, resolved, ["--list-models"]))
+    overrides = overrides_map or {}
+    for idx, m in enumerate(models):
+        meta = store_map.get(m["id"])
+        if meta:
+            m["name"] = meta["name"]
+            m["vision"] = bool(meta["vision"])
+            m["reasoning"] = bool(meta["reasoning"])
+            m["thinking_levels"] = list(meta["thinking_levels"])
+        elif m["id"] in overrides:
+            models[idx] = _public_model_entry(_apply_model_override(m, overrides[m["id"]]))
+    models.sort(key=lambda item: (0 if item["vision"] else 1, item["id"]))
+    return models
 
 
 def _refresh_cli_async(
@@ -275,7 +314,7 @@ def _refresh_cli_async(
 
 
 def list_pi_models(agent_dir: Path | None = None, *, use_cache: bool = True) -> list[dict[str, Any]]:
-    """读取本机 Pi 的可用模型列表:有本地 models-store.json / models.json 时毫秒级返回并在后台刷新 `pi --list-models`。"""
+    """读取本机 Pi 的可用模型列表:有本地 models-store.json 时毫秒级返回并在后台向 Pi 核对,没有时直接问 Pi。"""
     resolved = (agent_dir or pi_agent_dir()).expanduser().resolve()
     key = str(resolved)
     now = time.monotonic()
@@ -290,13 +329,14 @@ def list_pi_models(agent_dir: Path | None = None, *, use_cache: bool = True) -> 
     store_models.sort(key=lambda item: (0 if item["vision"] else 1, item["id"]))
     store_map = {m["id"]: m for m in store_models}
 
-    if store_models:
+    # models-store.json 为空时(没在交互模式里联网刷新过)本地只有 models.json 的自定义模型,缺内置模型,要等 Pi 回答
+    if store_models and _read_json_dict(resolved / "models-store.json"):
         with _cache_lock:
             _models_cache[key] = (now, [dict(m, thinking_levels=list(m["thinking_levels"])) for m in store_models])
         _refresh_cli_async(resolved, store_map, overrides_map)
         return store_models
 
-    models = _fetch_cli_models(resolved, store_map, overrides_map)
+    models = _fetch_cli_models(resolved, store_map, overrides_map) or store_models
     with _cache_lock:
         _models_cache[key] = (now, [dict(m, thinking_levels=list(m["thinking_levels"])) for m in models])
     return models
@@ -324,9 +364,8 @@ def summary_model_label(executor: str, advisor: str, *, advisor_active: bool = T
     """合成写入 external_agents.json 与对局记录的模型展示串。"""
     ex = executor.strip()
     ad = advisor.strip() if advisor_active else ""
-    if ex and ad:
-        return f"{ex} + {ad}"
-    return ex or ad
+    # 没选执行模型时跟随 Pi 当前模型,不能只写顾问,否则记录里像是顾问在下
+    return f"{ex or 'Pi 当前模型'} + {ad}" if ad else ex
 
 
 def summary_effort_label(
@@ -338,17 +377,32 @@ def summary_effort_label(
 ) -> str:
     ex = executor_thinking.strip()
     ad = advisor_thinking.strip() if (advisor_active and advisor_model.strip()) else ""
-    if ex and ad and ex != ad:
-        return f"{ex} / {ad}"
-    return ex or ad
+    if ad and ex != ad:
+        return f"{ex or '默认'} / {ad}"
+    return ex
+
+
+def summary_labels(cfg: dict[str, Any]) -> tuple[str, str]:
+    """read_pi_config 的结果 → 对局记录里的(模型, 思考强度)。"""
+    active = bool(cfg["advisor_model"] and (cfg["advisor_roles"] or cfg["advisor_on_demand"]))
+    return (
+        summary_model_label(cfg["executor_model"], cfg["advisor_model"], advisor_active=active),
+        summary_effort_label(
+            cfg["executor_thinking"], cfg["advisor_model"], cfg["advisor_thinking"], advisor_active=active
+        ),
+    )
 
 
 def read_pi_config(agent_dir: Path | None = None, config_path: Path | None = None) -> dict[str, Any]:
     resolved_dir = (agent_dir or pi_agent_dir()).expanduser().resolve()
     cfg_path = (config_path or pi_config_path(resolved_dir)).expanduser().resolve()
-    raw = _read_json_dict(cfg_path)
     models = list_pi_models(resolved_dir)
-    available = cfg_path.is_file() or bool(models)
+    return {"available": cfg_path.is_file() or bool(models), "models": models, **read_pi_settings(cfg_path)}
+
+
+def read_pi_settings(cfg_path: Path | None = None) -> dict[str, Any]:
+    """只读扩展的 config.json(不查模型列表);安装脚本、Pi 里的 /cwagent 和网页写的都是它。"""
+    raw = _read_json_dict((cfg_path or pi_config_path(pi_agent_dir())).expanduser().resolve())
 
     exec_thinking = str(raw.get("executorThinking") or "").strip().lower()
     if exec_thinking not in VALID_THINKING:
@@ -365,8 +419,6 @@ def read_pi_config(agent_dir: Path | None = None, config_path: Path | None = Non
         roles = ["strategic"]
 
     return {
-        "available": available,
-        "models": models,
         "executor_model": str(raw.get("executorModel") or "").strip(),
         "executor_thinking": exec_thinking,
         "advisor_model": str(raw.get("advisorModel") or "").strip(),

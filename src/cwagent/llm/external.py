@@ -30,7 +30,8 @@ def agent_name(raw: str | None) -> str:
 
 class AgentBook:
     """连上来过的外部 agent,和用户在网页上给每个填的模型、思考强度(存在 data/external_agents.json)。
-    agent 自己的界面里换了模型,由用户回网页改;这里不去读 agent 工具的配置。"""
+    agent 自己的界面里换了模型,由用户回网页改;这里不去读 agent 工具的配置。
+    例外是本机的 Pi:它的扩展和网页共用一个配置文件,对局取局面时按那个文件更新(PlayController.bind_agent)。"""
 
     def __init__(self, path: Path):
         self.path = path

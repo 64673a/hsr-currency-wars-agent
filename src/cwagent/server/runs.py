@@ -19,6 +19,7 @@ from ..llm.external import BRIDGE, EXTERNAL, AgentBook
 from ..orchestrator import pending as pending_file
 from ..orchestrator import play_lock
 from ..orchestrator.stop_plan import StopPlan
+from .pi_config import read_pi_settings, summary_labels
 
 RUN_ID = re.compile(r"^[\w.-]+$")
 NODE = re.compile(r"[1-3]-\d{1,2}(?![\d%])")  # 战斗时节点号和进度会连在一起(如「1-30%」),这种不算
@@ -242,10 +243,25 @@ class PlayController:
 
     def bind_agent(self, name: str) -> None:
         """外部 agent 的对局:记下是哪个 agent 在下(MCP 取局面时调用),把网页上给它填的模型和思考强度写进对局记录。"""
-        if not BRIDGE.status()["active"] or BRIDGE.agent == name:
+        if not BRIDGE.status()["active"]:
+            return
+        changed = name == "pi" and self._sync_pi()
+        if BRIDGE.agent == name and not changed:
             return
         BRIDGE.agent = name
         self._apply_agent()
+
+    def _sync_pi(self) -> bool:
+        """本机 Pi 的模型也能用安装脚本或 Pi 里的 /cwagent 选,不经过网页:按它的配置文件更新,有变化时返回 True。"""
+        if self.agents is None:
+            return False
+        labels = summary_labels(read_pi_settings())
+        info = self.agents.get("pi")
+        if not any(labels) or labels == (info["model"], info["effort"]):
+            return False
+        self.agents.seen("pi")
+        self.agents.set("pi", *labels)
+        return True
 
     def agent_updated(self, name: str) -> None:
         """网页上改了某个 agent 的模型和思考强度:正在下的就是它时,这一局的记录跟着改。"""

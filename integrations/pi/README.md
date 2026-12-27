@@ -70,6 +70,7 @@ Pi 集成:通过 Pi 原生内置的 Streamable HTTP MCP 连上装游戏那台电
 ## 说明
 
 - **20 KB 长文本截断**:Pi 原生 MCP 会把超过 20 KB 的工具文本结果截断中间部分并保存完整内容到临时文件(`rules` 约 30~50 KB)。`cwagent-play` skill 已约定在看到截断或未见「`(规则全文到此结束)`」时自动用 `read` 读完完整文件。
+- **顾问超时**:顾问 180 秒没答完就放弃这次咨询,由执行模型自己决定。要改时在 `~/.pi/agent/extensions/cwagent/config.json` 里加 `"advisorTimeoutMs": 300000`(毫秒,最小 1000),重装会保留。
 - **顾问规则缓存**:顾问模型首次被调用时会通过 `/mcp` 拉取并缓存一份完整 `rules` 作为稳定系统提示词前缀,兼顾规则理解与 Prompt Cache;新对局开始或会话重启时自动刷新。
 - **普通会话隔离**:未进入对局的日常编程会话(即使对话中提到 `cwagent`)不会切换 Pi 默认模型、不显示底栏状态,也不会暴露 `cwagent_ask_advisor` 工具;仅在调用 `/cwagent`、`/cwagent-play`、`/skill:cwagent-play`、传入 `--cwagent-*` 参数,或实际调用对局工具(`start_run`/`wait`/`act`/`continue_run`)时激活。
 - **长等待与进度保活**:配置默认 `wait=1800`、`timeout=1920`,且 Pi 原生 MCP 在收到服务端每 30 秒一次的进度通知时会自动重置超时。
