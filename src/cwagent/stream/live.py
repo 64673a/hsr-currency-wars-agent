@@ -41,14 +41,15 @@ def mediamtx_exe() -> Path:
 
 
 def ffmpeg_args(s: StreamSettings, encoder: str) -> list[str]:
-    """抓游戏窗口并推流的 ffmpeg 参数。gfxcapture 输出显存里的 BGRA 帧,硬件编码器直接吃,不经过内存。"""
+    """抓游戏窗口并推流的 ffmpeg 参数。gfxcapture 输出显存里的 BGRA 帧:NVENC 直接吃,
+    不经过内存;AMF 和 libx264 要先拷到内存。"""
     rate = f"{s.bitrate_mbps:g}M"
     source = f"gfxcapture=window_exe={GAME_EXE}:max_framerate={s.fps}"
     if encoder == "libx264":
         source += ",hwdownload,format=bgra"
         codec = ["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-pix_fmt", "yuv420p"]
     elif encoder == "h264_amf":
-        # AMD iGPU (e.g. R5 5500U) rejects direct D3D11 gfxcapture BGRA surfaces (AMF SubmitInput error 18)
+        # h264_amf 直接吃显存里的 BGRA 帧会报 SubmitInput error 18(外部用户 R5 5500U 核显、RX 6750 XT 独显都遇到)
         source += ",hwdownload,format=bgra"
         codec = ["-c:v", "h264_amf", "-usage", "lowlatency", "-rc", "cbr"]
     else:

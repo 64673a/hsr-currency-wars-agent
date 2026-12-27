@@ -447,6 +447,39 @@ def test_stuck_node_warns_then_pauses(tmp_path):
     assert sum(h.startswith("[1-8 备战]") for h in runner.ledger.history) == 4
 
 
+@pytest.mark.parametrize("closable", [True, False])
+def test_item_panel_left_open_at_the_turn_limit_goes_back_to_the_model(tmp_path, closable):
+    """决策次数用完时道具选择面板还开着,「出战」被挡住:重新开回合让模型处理面板,不去点出战;
+    面板一直关不掉就按同一节点第 5 次开回合暂停。原来会一直点被挡住的「出战」。"""
+    prep = [("备战阶段", 0.12, 0.04), ("1-8", 0.12, 0.07), ("收起", 0.845, 0.909)]
+    panel = prep + [("简易武装箱", 0.535, 0.056), ("请选择1个", 0.535, 0.091), ("以太钻头", 0.308, 0.309),
+                    ("折叠小刀", 0.460, 0.310), ("量产型装甲", 0.611, 0.310), ("幸运星", 0.762, 0.310)]
+    pages = {"prep": prep, "panel": panel, "battle": [("敌方行动中", 0.5, 0.1)]}
+    ready, item, option = ("click", 0.946, 0.694), ("click", 0.3, 0.8), ("click", 0.308, 0.309)
+
+    def rules(state, a):
+        if closable and (state, a) == ("panel", option):
+            return "prep"
+        return {("prep", item): "panel", ("prep", ready): "battle"}.get((state, a))
+
+    sim = Sim(pages, "prep", rules)
+    pick = [Action(type="click", x=0.308, y=0.309)]
+    plans = [[Action(type="wait", seconds=1)], [Action(type="click", x=0.3, y=0.8)]]    # 最后一次决策点开了道具
+    plans += [pick, [Action(type="ready")]] if closable else [pick] * 10
+    brain = FakeBrain({"prepare": plans})
+    runner = Runner(sim, brain, Trace(tmp_path / "run"), ocr=FakeOcr(sim), log=lambda m: None, settle=False,
+                    prepare_turns=1)
+    runner.macros = lambda *a: None
+    runner.watch_battle = lambda n, record, sig: "battle"
+    result = runner.run(RunOptions(max_steps=20))
+    if closable:
+        assert sim.state == "battle" and sim.actions.count(ready) == 1
+        assert [c[2] for c in brain.calls] == [1, 1, 2, 2]
+    else:
+        assert result == "pause" and ready not in sim.actions
+        assert [c[2] for c in brain.calls] == [1, 1, 2, 2, 3, 3, 4, 4]
+
+
 def test_ready_prepare_waits_for_popup(tmp_path):
     """关键操作前等奇遇伙伴的弹窗动画过去、画面静止,商店开着就先收起。"""
     from cwagent.orchestrator.loop import overlay_texts
