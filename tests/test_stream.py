@@ -31,7 +31,8 @@ def test_mediamtx_config_local_only():
 def test_ffmpeg_args_per_encoder():
     s = StreamSettings(fps=30, bitrate_mbps=12)
     nv = ffmpeg_args(s, "h264_nvenc")
-    assert "gfxcapture=window_exe=StarRail.exe:max_framerate=30" in nv
+    # 宽高取偶数:没裁掉标题栏时可能抓到奇数高度,libx264 会直接退出(issue #15)
+    assert "gfxcapture=window_exe=StarRail.exe:max_framerate=30:width=-2:height=-2" in nv
     assert nv[nv.index("-b:v") + 1] == "12M" and nv[nv.index("-g") + 1] == "60" and "-bf" in nv
     low = ffmpeg_args(StreamSettings(fps=15, bitrate_mbps=0.5), "h264_nvenc")
     assert low[low.index("-b:v") + 1] == "0.5M"

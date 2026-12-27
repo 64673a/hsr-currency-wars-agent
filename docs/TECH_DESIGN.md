@@ -629,7 +629,9 @@ RapidOCR + onnxruntime。Windows 上用 `onnxruntime-directml` 走显卡,不可�
 
 **已实测**:画面对时准确(整局累计漂移不到 0.4 秒);**声音比画面越录越晚**(一局 82 分钟晚约 3.4 秒,快 0.073%),推测是声音设备时钟比系统时钟快,补静音只管落后、不管超前;只出现过一次,代码没改,修法见第 12 节。
 
-**实时画面**:ffmpeg gfxcapture → 编码(h264_nvenc 直接用显存里的帧;h264_amf 直接用会报 SubmitInput error 18,和都不可用时的 libx264 一样先拷到内存)→ RTSP 到本机 MediaMTX → WebRTC(UDP 8189)→ 浏览器。按需拉起(有观众才起 ffmpeg,最后一个观众离开 15 秒后停)、不用 B 帧、关键帧间隔 2 秒。MediaMTX 只监听本机,浏览器的 WHEP 信令经后端转发,对局域网只开放 UDP 8189(防火墙规则按 `mediamtx.exe` 路径放行,限本地子网)。**已实测**局域网内 1080p60,丢包 0;端到端延迟没测。ffmpeg(BtbN 构建,8.1 起才有 gfxcapture)和 MediaMTX(固定版本)不随仓库分发,`serve` 启动时缺少就在后台下载到 `data/tools/`;AMF 路径由外部用户在 AMD 显卡上实测能出画面,libx264 路径没有实机验证。
+**实时画面**:ffmpeg gfxcapture → 编码(h264_nvenc 直接用显存里的帧;h264_amf 直接用会报 SubmitInput error 18,和都不可用时的 libx264 一样先拷到内存)→ RTSP 到本机 MediaMTX → WebRTC(UDP 8189)→ 浏览器。按需拉起(有观众才起 ffmpeg,最后一个观众离开 15 秒后停)、不用 B 帧、关键帧间隔 2 秒。MediaMTX 只监听本机,浏览器的 WHEP 信令经后端转发,对局域网只开放 UDP 8189(防火墙规则按 `mediamtx.exe` 路径放行,限本地子网)。**已实测**局域网内 1080p60,丢包 0;端到端延迟没测。ffmpeg(BtbN 构建,8.1 起才有 gfxcapture)和 MediaMTX(固定版本)不随仓库分发,`serve` 启动时缺少就在后台下载到 `data/tools/`;AMF 路径由外部用户在 AMD 显卡上实测能出画面,libx264 编码在实机上抓游戏窗口试过(只试了抓取和编码,没走完推流)。
+
+**抓取尺寸**:录像和实时画面的 gfxcapture 都带 `width=-2:height=-2`(向下取偶数)。gfxcapture 要拿窗口外框和抓到的画面比大小,宽、高都对不上时就不裁标题栏和边框;外部用户在 Windows 11 22621.1992、缩放 125% 上遇到,抓到 1922x1119,libx264 因高度是奇数直接退出(issue #15)。取偶数后能录能播,但画面仍带标题栏。该用户分析的起因是 BtbN 的 `ffmpeg.exe` 文件头子系统版本为 5.2,这个 Windows 版本会把这类程序看到的窗口外框多报一圈,更新的版本没有这个判断。**已实测**(Windows 11 26300):人为造奇数尺寸时不带参数报同样的错、带参数正常;平时仍是 1920x1080。出问题的 Windows 版本上没有实测。
 
 ---
 

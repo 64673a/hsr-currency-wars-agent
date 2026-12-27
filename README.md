@@ -228,6 +228,7 @@ cwagent 看不到 agent 工具用的是哪个模型、什么思考强度:在对�
 
 - **自动安装**:`cwagent serve` 启动时缺少 ffmpeg 或 MediaMTX,会在后台下载到 `data/tools/`(约 200 MB),装好后实时画面自动出现。以管理员身份运行时会同时添加防火墙规则(只放行本地子网访问 UDP 8189)。
 - **编码器**:自动选择 NVIDIA(NVENC)或 AMD(AMF)的显卡编码,都不可用时改用 CPU 编码(可以在 `config.yaml` 里调低 `stream.fps`)。
+- **画面带标题栏和边框**:较旧的 Windows 11 22H2(如 22621.1992)上会这样,更新 Windows 后应能恢复。
 - **不需要实时画面**:`config.yaml` 里设 `stream.enabled: false`,不会下载也不会启动。
 
 <details>

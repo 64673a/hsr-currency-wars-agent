@@ -17,7 +17,7 @@ from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
-from .live import GAME_EXE, NO_WINDOW, ffmpeg_exe, pick_encoder
+from .live import EVEN_SIZE, GAME_EXE, NO_WINDOW, ffmpeg_exe, pick_encoder
 
 FPS = 60
 FILE = "video.mp4"
@@ -95,7 +95,7 @@ class Recorder:
         if not hwnd:
             return "没找到游戏窗口"
         self.encoder = pick_encoder(ffmpeg_exe(), "auto", ENCODERS)
-        source = f"gfxcapture=hwnd={int(hwnd)}:max_framerate={FPS}"
+        source = f"gfxcapture=hwnd={int(hwnd)}:max_framerate={FPS}:{EVEN_SIZE}"
         log = (self.dir / "video.log").open("w", encoding="utf-8")
         self._proc = subprocess.Popen([str(ffmpeg_exe()), *video_args(self.encoder, source, self.file)],
                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, cwd=self.dir,

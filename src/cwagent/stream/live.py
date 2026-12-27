@@ -30,6 +30,9 @@ PATH_NAME = "game"
 RTSP_PORT = 8554    # ffmpeg 推给 MediaMTX,只监听 127.0.0.1
 HTTP_PORT = 8889    # MediaMTX 的 WHEP 信令,只监听 127.0.0.1
 NO_WINDOW = 0x08000000  # CREATE_NO_WINDOW
+# gfxcapture 的输出宽高向下取偶数(多出的一行 / 一列裁掉,不缩放)。平时抓到的客户区就是偶数;个别 Windows 版本上它裁不掉
+# 标题栏和边框,抓到整个窗口(如 1922x1119),libx264 遇到奇数宽高直接退出(issue #15)
+EVEN_SIZE = "width=-2:height=-2"
 
 
 def ffmpeg_exe() -> Path:
@@ -44,7 +47,7 @@ def ffmpeg_args(s: StreamSettings, encoder: str) -> list[str]:
     """抓游戏窗口并推流的 ffmpeg 参数。gfxcapture 输出显存里的 BGRA 帧:NVENC 直接吃,
     不经过内存;AMF 和 libx264 要先拷到内存。"""
     rate = f"{s.bitrate_mbps:g}M"
-    source = f"gfxcapture=window_exe={GAME_EXE}:max_framerate={s.fps}"
+    source = f"gfxcapture=window_exe={GAME_EXE}:max_framerate={s.fps}:{EVEN_SIZE}"
     if encoder == "libx264":
         source += ",hwdownload,format=bgra"
         codec = ["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-pix_fmt", "yuv420p"]
