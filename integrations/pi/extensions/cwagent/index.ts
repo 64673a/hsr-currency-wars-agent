@@ -1,6 +1,6 @@
 /**
  * cwagent Pi 扩展:
- * 1. 方案 B 双模型分工:执行模型常驻主会话(保持 Prompt Cache),关键节点按 API 模式决策层
+ * 1. 执行模型 + 顾问模型分工:执行模型常驻主会话(保持 Prompt Cache),关键节点按 API 模式决策层
  *    (默认 strategic:投资环境、投资策略、主角光环、机心巧匠改装、从师)自动咨询顾问模型,
  *    并注册 cwagent_ask_advisor 工具供执行模型在不确定时主动请教顾问。
  *    顾问首次调用时缓存一次 cwagent rules 作为稳定系统提示词前缀,兼顾规则理解与 Prompt Cache。
@@ -13,7 +13,8 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { ImageContent, Model, TextContent } from "@earendil-works/pi-ai";
+import * as piAi from "@earendil-works/pi-ai";
+import type { AssistantMessage, ImageContent, Model, TextContent } from "@earendil-works/pi-ai";
 import { type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import {
@@ -21,15 +22,18 @@ import {
 	type CwagentPiConfig,
 	type DecisionRole,
 	type ThinkingLevelName,
+	DEFAULT_ADVISOR_TIMEOUT_MS,
+	DEFAULT_THINKING_LEVELS,
 	READONLY_TOOLS,
 	ROLE_LABELS,
 	TURN_TOOLS,
 	VALID_THINKING_LEVELS,
 	buildAutoAdvisorQuestion,
 	extractCwagentTool,
+	extractSupportedThinkingLevels,
 	formatAdvisorSection,
 	formatModelSpec,
-	isCwagentIntentPrompt,
+	isExplicitCwagentPrompt,
 	loadConfigFile,
 	normalizeBaseMcpUrl,
 	parseMcpRpcResponse,
@@ -164,6 +168,21 @@ async function callHookTool(
 	}
 }
 
+function supportedThinkingLevelsForModel(model: Model<any> | undefined): ThinkingLevelName[] {
+	if (!model) return [...DEFAULT_THINKING_LEVELS];
+	const fn = (piAi as { getSupportedThinkingLevels?: (m: Model<any>) => ThinkingLevelName[] })
+		.getSupportedThinkingLevels;
+	if (typeof fn === "function") {
+		const levels = fn(model);
+		if (Array.isArray(levels) && levels.length > 0) {
+			return levels;
+		}
+	}
+	const levelMap = (model as unknown as { thinkingLevelMap?: Record<string, string | null | undefined> })
+		?.thinkingLevelMap;
+	return extractSupportedThinkingLevels(Boolean(model.reasoning), levelMap);
+}
+
 function findModel(ctx: ExtensionContext, spec: string): Model<any> | undefined {
 	const parsed = parseModelSpec(spec);
 	if (!parsed) return undefined;
@@ -276,6 +295,7 @@ export default function cwagentExtension(pi: ExtensionAPI): void {
 	let latestRunId: string | undefined;
 	let cachedRules = "";
 	let advisorState: AdvisorTriggerState = {};
+	let lastWarnedExecutorSpec = "";
 
 	// 注册命令行覆盖参数,方便直接 pi --cwagent-executor ... --cwagent-advisor ... 启动
 	pi.registerFlag("cwagent-executor", {
@@ -295,8 +315,17 @@ export default function cwagentExtension(pi: ExtensionAPI): void {
 		type: "string",
 	});
 
-	function hasCwagentMcpTools(): boolean {
-		return pi.getAllTools().some((t) => extractCwagentTool(t.name) !== null);
+	function syncAdvisorTool(): void {
+		// 仅在已进入 cwagent 对局/配置模式、配置了顾问模型且勾选了「不确定时询问意见」时暴露工具,保证普通会话隔离
+		const shouldExposeAdvisor =
+			cwagentMode && Boolean(config.advisorModel) && config.advisorOnDemand;
+		const active = pi.getActiveTools();
+		const hasAdvisor = active.includes("cwagent_ask_advisor");
+		if (shouldExposeAdvisor && !hasAdvisor) {
+			pi.setActiveTools([...active, "cwagent_ask_advisor"]);
+		} else if (!shouldExposeAdvisor && hasAdvisor) {
+			pi.setActiveTools(active.filter((name) => name !== "cwagent_ask_advisor"));
+		}
 	}
 
 	function updateFooter(ctx: ExtensionContext): void {
@@ -349,9 +378,30 @@ export default function cwagentExtension(pi: ExtensionAPI): void {
 	async function ensureExecutorModel(ctx: ExtensionContext): Promise<void> {
 		if (config.executorModel) {
 			const target = findModel(ctx, config.executorModel);
-			if (target && (!ctx.model || ctx.model.provider !== target.provider || ctx.model.id !== target.id)) {
-				await pi.setModel(target);
+			if (!target) {
+				if (ctx.hasUI && lastWarnedExecutorSpec !== config.executorModel) {
+					lastWarnedExecutorSpec = config.executorModel;
+					ctx.ui.notify(
+						`找不到配置的执行模型 ${config.executorModel}，将继续使用当前模型（可运行 /cwagent 重新选择）。`,
+						"warning",
+					);
+				}
+			} else if (!ctx.model || ctx.model.provider !== target.provider || ctx.model.id !== target.id) {
+				const ok = await pi.setModel(target);
+				if (ok) {
+					lastWarnedExecutorSpec = "";
+				} else if (ctx.hasUI && lastWarnedExecutorSpec !== config.executorModel) {
+					lastWarnedExecutorSpec = config.executorModel;
+					ctx.ui.notify(
+						`切换到执行模型 ${config.executorModel} 失败（可能缺少对应凭据），将继续使用当前模型。`,
+						"warning",
+					);
+				}
+			} else {
+				lastWarnedExecutorSpec = "";
 			}
+		} else {
+			lastWarnedExecutorSpec = "";
 		}
 		if (config.executorThinking) {
 			pi.setThinkingLevel(config.executorThinking);
@@ -390,56 +440,84 @@ export default function cwagentExtension(pi: ExtensionAPI): void {
 			};
 		}
 
-		let snapshotText = "";
-		let images: ImageContent[] = params.images ? [...params.images] : [];
-		const mcpUrl = resolveMcpUrl(config);
-
-		if (params.includeRules !== false && mcpUrl) {
-			await ensureAdvisorRules(mcpUrl, ctx.signal);
-		}
-		if (params.fetchSnapshot && mcpUrl) {
-			const snap = await callMcpToolDirect(mcpUrl, "snapshot", {}, SNAPSHOT_TIMEOUT_MS, ctx.signal);
-			if (snap && !snap.isError) {
-				snapshotText = snap.text;
-				if (images.length === 0 && snap.images.length > 0) {
-					images = snap.images;
-				}
+		const timeoutMs = config.advisorTimeoutMs || DEFAULT_ADVISOR_TIMEOUT_MS;
+		const timeoutSec = Math.max(1, Math.round(timeoutMs / 1000));
+		const timeoutController = new AbortController();
+		let timedOut = false;
+		const onParentAbort = () => timeoutController.abort();
+		if (ctx.signal) {
+			if (ctx.signal.aborted) {
+				return { ok: false, error: "已取消顾问咨询" };
 			}
+			ctx.signal.addEventListener("abort", onParentAbort, { once: true });
 		}
-		if (images.length === 0 && latestImages.length > 0) {
-			images = [...latestImages];
-		}
-
-		const sections: string[] = [];
-		if (params.screen) {
-			const roleText = params.role ? `${ROLE_LABELS[params.role]} (${params.role})` : "";
-			sections.push(`## 咨询背景\n当前界面: ${screenDisplayName(params.screen)} (${params.screen}) ${roleText}`);
-		}
-		sections.push(`## 需要你判断的问题\n${params.question}`);
-		if (snapshotText) {
-			sections.push(`## 本局完整档案(snapshot)\n${snapshotText}`);
-		}
-		// 若 snapshot 里未覆盖当前这一轮新增文本(或没拿到 snapshot),附带当前回合文本
-		const turnText = params.turnText || latestTurnText;
-		if (turnText && !snapshotText) {
-			sections.push(`## 当前局面信息\n${turnText}`);
-		}
-
-		const userContent: (TextContent | ImageContent)[] = [
-			{ type: "text", text: sections.join("\n\n") },
-		];
-		if (advisorModel.input.includes("image")) {
-			for (const img of images) {
-				userContent.push(img);
-			}
-		}
-
-		const systemPrompt =
-			params.includeRules !== false && cachedRules
-				? `${ADVISOR_SYSTEM_PROMPT}\n\n---\n\n以下是游戏规则与通用经验参考:\n\n${cachedRules}`
-				: ADVISOR_SYSTEM_PROMPT;
+		const timer = setTimeout(() => {
+			timedOut = true;
+			timeoutController.abort();
+		}, timeoutMs);
 
 		try {
+			let snapshotText = "";
+			let images: ImageContent[] = params.images ? [...params.images] : [];
+			const mcpUrl = resolveMcpUrl(config);
+
+			if (params.includeRules !== false && mcpUrl) {
+				await ensureAdvisorRules(mcpUrl, timeoutController.signal);
+			}
+			if (params.fetchSnapshot && mcpUrl) {
+				const snap = await callMcpToolDirect(
+					mcpUrl,
+					"snapshot",
+					{},
+					SNAPSHOT_TIMEOUT_MS,
+					timeoutController.signal,
+				);
+				if (snap && !snap.isError) {
+					snapshotText = snap.text;
+					if (images.length === 0 && snap.images.length > 0) {
+						images = snap.images;
+					}
+				}
+			}
+			if (timeoutController.signal.aborted) {
+				return {
+					ok: false,
+					error: timedOut ? `顾问模型响应超时(${timeoutSec}s)` : "已取消顾问咨询",
+				};
+			}
+			if (images.length === 0 && latestImages.length > 0) {
+				images = [...latestImages];
+			}
+
+			const sections: string[] = [];
+			if (params.screen) {
+				const roleText = params.role ? `${ROLE_LABELS[params.role]} (${params.role})` : "";
+				sections.push(`## 咨询背景\n当前界面: ${screenDisplayName(params.screen)} (${params.screen}) ${roleText}`);
+			}
+			sections.push(`## 需要你判断的问题\n${params.question}`);
+			if (snapshotText) {
+				sections.push(`## 本局完整档案(snapshot)\n${snapshotText}`);
+			}
+			// 若 snapshot 里未覆盖当前这一轮新增文本(或没拿到 snapshot),附带当前回合文本
+			const turnText = params.turnText || latestTurnText;
+			if (turnText && !snapshotText) {
+				sections.push(`## 当前局面信息\n${turnText}`);
+			}
+
+			const userContent: (TextContent | ImageContent)[] = [
+				{ type: "text", text: sections.join("\n\n") },
+			];
+			if (advisorModel.input.includes("image")) {
+				for (const img of images) {
+					userContent.push(img);
+				}
+			}
+
+			const systemPrompt =
+				params.includeRules !== false && cachedRules
+					? `${ADVISOR_SYSTEM_PROMPT}\n\n---\n\n以下是游戏规则与通用经验参考:\n\n${cachedRules}`
+					: ADVISOR_SYSTEM_PROMPT;
+
 			const reasoning =
 				advisorModel.reasoning && config.advisorThinking !== "off"
 					? config.advisorThinking
@@ -458,16 +536,40 @@ export default function cwagentExtension(pi: ExtensionAPI): void {
 				},
 				{
 					reasoning,
-					signal: ctx.signal,
+					signal: timeoutController.signal,
 					disableContinuation: true,
 					cacheRetention: "short",
 				},
 			);
-			const assistantMsg = await stream.result();
+			const resultPromise = stream.result();
+			// 防止超时后底层流晚到 reject 引发未捕获异常
+			resultPromise.catch(() => {});
+			const assistantMsg = await new Promise<AssistantMessage>((resolve, reject) => {
+				if (timeoutController.signal.aborted) {
+					reject(new Error(timedOut ? `顾问模型响应超时(${timeoutSec}s)` : "已取消顾问咨询"));
+					return;
+				}
+				const onAbort = () => {
+					reject(new Error(timedOut ? `顾问模型响应超时(${timeoutSec}s)` : "已取消顾问咨询"));
+				};
+				timeoutController.signal.addEventListener("abort", onAbort, { once: true });
+				resultPromise.then(
+					(msg) => {
+						timeoutController.signal.removeEventListener("abort", onAbort);
+						resolve(msg);
+					},
+					(err) => {
+						timeoutController.signal.removeEventListener("abort", onAbort);
+						reject(err);
+					},
+				);
+			});
 			if (assistantMsg.stopReason === "error" || assistantMsg.stopReason === "aborted") {
 				return {
 					ok: false,
-					error: assistantMsg.errorMessage || `顾问调用终止(${assistantMsg.stopReason})`,
+					error: timedOut
+						? `顾问模型响应超时(${timeoutSec}s)`
+						: assistantMsg.errorMessage || `顾问调用终止(${assistantMsg.stopReason})`,
 				};
 			}
 			const advice = extractAssistantText(assistantMsg);
@@ -480,8 +582,14 @@ export default function cwagentExtension(pi: ExtensionAPI): void {
 				modelSpec: formatModelSpec(advisorModel.provider, advisorModel.id),
 			};
 		} catch (err) {
+			if (timedOut) {
+				return { ok: false, error: `顾问模型响应超时(${timeoutSec}s)` };
+			}
 			const message = err instanceof Error ? err.message : String(err);
 			return { ok: false, error: message };
+		} finally {
+			clearTimeout(timer);
+			if (ctx.signal) ctx.signal.removeEventListener("abort", onParentAbort);
 		}
 	}
 
@@ -511,7 +619,7 @@ export default function cwagentExtension(pi: ExtensionAPI): void {
 				`6. 对局自动续行: ${config.autoContinue ? "开启" : "关闭"}`,
 				"完成并返回",
 			];
-			const selected = await ctx.ui.select("货币战争 Agent · 双模型配置 (方案 B)", choices);
+			const selected = await ctx.ui.select("货币战争 Agent · 执行 / 顾问双模型配置", choices);
 			if (!selected || selected.startsWith("完成")) {
 				break;
 			}
@@ -532,10 +640,7 @@ export default function cwagentExtension(pi: ExtensionAPI): void {
 				}
 			} else if (selected.startsWith("2.")) {
 				const execModel = config.executorModel ? findModel(ctx, config.executorModel) : ctx.model;
-				const levelMap = (execModel as unknown as { thinkingLevelMap?: Record<string, unknown> })?.thinkingLevelMap;
-				const supported = levelMap
-					? VALID_THINKING_LEVELS.filter((lv) => lv === "off" || levelMap[lv] != null)
-					: [...VALID_THINKING_LEVELS];
+				const supported = supportedThinkingLevelsForModel(execModel);
 				const picked = await ctx.ui.select("选择执行模型思考强度", ["默认（跟随 Pi）", ...supported]);
 				if (picked) {
 					config.executorThinking = picked.startsWith("默认") ? "" : (picked as ThinkingLevelName);
@@ -553,6 +658,7 @@ export default function cwagentExtension(pi: ExtensionAPI): void {
 				if (picked !== undefined) {
 					config.advisorModel = picked;
 					saveConfigFile(configPath, config);
+					syncAdvisorTool();
 					updateFooter(ctx);
 					ctx.ui.notify(
 						picked ? `已将顾问模型设为 ${picked}` : "已关闭顾问模型（全程仅使用执行模型）",
@@ -561,10 +667,7 @@ export default function cwagentExtension(pi: ExtensionAPI): void {
 				}
 			} else if (selected.startsWith("4.")) {
 				const advModel = config.advisorModel ? findModel(ctx, config.advisorModel) : undefined;
-				const levelMap = (advModel as unknown as { thinkingLevelMap?: Record<string, unknown> })?.thinkingLevelMap;
-				const supported = levelMap
-					? VALID_THINKING_LEVELS.filter((lv) => lv === "off" || levelMap[lv] != null)
-					: [...VALID_THINKING_LEVELS];
+				const supported = supportedThinkingLevelsForModel(advModel);
 				const picked = await ctx.ui.select("选择顾问模型思考强度", supported);
 				if (picked) {
 					config.advisorThinking = picked as ThinkingLevelName;
@@ -600,6 +703,7 @@ export default function cwagentExtension(pi: ExtensionAPI): void {
 						config.advisorOnDemand = !config.advisorOnDemand;
 					}
 					saveConfigFile(configPath, config);
+					syncAdvisorTool();
 					updateFooter(ctx);
 				}
 				const summary = [
@@ -616,6 +720,7 @@ export default function cwagentExtension(pi: ExtensionAPI): void {
 				ctx.ui.notify(`自动续行已${config.autoContinue ? "开启" : "关闭"}`, "info");
 			}
 		}
+		syncAdvisorTool();
 		updateFooter(ctx);
 	}
 
@@ -631,18 +736,19 @@ export default function cwagentExtension(pi: ExtensionAPI): void {
 		latestRunId = undefined;
 		cachedRules = "";
 		advisorState = {};
+		lastWarnedExecutorSpec = "";
 
 		if (explicitFlags) {
 			await ensureExecutorModel(ctx);
 			updateFooter(ctx);
 		}
+		syncAdvisorTool();
 	});
 
 	pi.on("before_agent_start", async (event, ctx) => {
 		const changed = syncConfigFromDisk();
 		const promptText = event.messageType === "user" ? event.prompt : "";
-		const intent = isCwagentIntentPrompt(promptText);
-		if (intent && !cwagentMode) {
+		if (isExplicitCwagentPrompt(promptText) && !cwagentMode) {
 			cwagentMode = true;
 			await ensureExecutorModel(ctx);
 			updateFooter(ctx);
@@ -650,17 +756,7 @@ export default function cwagentExtension(pi: ExtensionAPI): void {
 			await ensureExecutorModel(ctx);
 			updateFooter(ctx);
 		}
-
-		// 仅当 cwagent 模式已激活(或 MCP 已连接)、已配顾问模型且勾选了「其他不确定时询问意见」时才启用 cwagent_ask_advisor
-		const shouldExposeAdvisor =
-			(cwagentMode || hasCwagentMcpTools()) && Boolean(config.advisorModel) && config.advisorOnDemand;
-		const active = pi.getActiveTools();
-		const hasAdvisor = active.includes("cwagent_ask_advisor");
-		if (shouldExposeAdvisor && !hasAdvisor) {
-			pi.setActiveTools([...active, "cwagent_ask_advisor"]);
-		} else if (!shouldExposeAdvisor && hasAdvisor) {
-			pi.setActiveTools(active.filter((name) => name !== "cwagent_ask_advisor"));
-		}
+		syncAdvisorTool();
 	});
 
 	pi.on("model_select", (_event, ctx) => {
@@ -686,7 +782,7 @@ export default function cwagentExtension(pi: ExtensionAPI): void {
 		handler: async (args, ctx) => {
 			cwagentMode = true;
 			if (ctx.hasUI && (!config.executorModel || !config.advisorModel)) {
-				const action = await ctx.ui.select("开局前确认模型分工（方案 B）", [
+				const action = await ctx.ui.select("开局前确认执行 / 顾问模型分工", [
 					"先选择执行模型和顾问模型",
 					`直接开局（执行:${config.executorModel || (ctx.model ? formatModelSpec(ctx.model.provider, ctx.model.id) : "当前模型")} / 顾问:${config.advisorModel || "未启用"}）`,
 				]);
@@ -696,6 +792,7 @@ export default function cwagentExtension(pi: ExtensionAPI): void {
 				}
 			}
 			await ensureExecutorModel(ctx);
+			syncAdvisorTool();
 			updateFooter(ctx);
 			const difficulty = args.trim();
 			const prompt = difficulty ? `/skill:cwagent-play ${difficulty}` : "/skill:cwagent-play";
@@ -778,12 +875,15 @@ export default function cwagentExtension(pi: ExtensionAPI): void {
 	pi.on("tool_result", async (event, ctx) => {
 		const tool = extractCwagentTool(event.toolName, event.input);
 		if (!tool) return undefined;
-		if (syncConfigFromDisk() && cwagentMode) {
-			updateFooter(ctx);
-		}
-
-		if (!cwagentMode) {
+		const configChanged = syncConfigFromDisk();
+		const enteringPlayMode = TURN_TOOLS.has(tool) && !cwagentMode;
+		if (enteringPlayMode) {
 			cwagentMode = true;
+		}
+		if (cwagentMode && (enteringPlayMode || configChanged)) {
+			// 刚进入对局或在网页端改过配置时,当回合立即切换执行模型/思考强度并刷新顾问工具状态
+			await ensureExecutorModel(ctx);
+			syncAdvisorTool();
 			updateFooter(ctx);
 		}
 
@@ -833,7 +933,7 @@ export default function cwagentExtension(pi: ExtensionAPI): void {
 			return undefined;
 		}
 
-		// 3. 方案 B:命中顾问决策层时自动调用顾问模型,把建议附加到当前 tool_result 尾部
+		// 3. 命中顾问决策层时自动调用顾问模型,把建议附加到当前 tool_result 尾部
 		const trigger = shouldAutoConsultAdvisor(meta, config, advisorState);
 		if (meta.screen) {
 			advisorState.lastScreen = meta.screen;

@@ -97,7 +97,7 @@ const PI_ROLE_OPTIONS = [
 function thinkingLevelsFor(models: PiModelOption[], modelId: string): string[] {
   if (!modelId) return EFFORTS.map((e) => (e.value === 'none' ? 'off' : e.value));
   const hit = models.find((m) => m.id === modelId);
-  if (!hit) return ['off', 'low', 'medium', 'high', 'xhigh', 'max'];
+  if (!hit) return ['off', 'minimal', 'low', 'medium', 'high'];
   return hit.thinking_levels;
 }
 
