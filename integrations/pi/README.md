@@ -1,6 +1,6 @@
 # 用 Pi 下棋
 
-Pi 集成:通过 Pi 原生内置的 Streamable HTTP MCP 连上装游戏那台电脑上的 `cwagent serve`,支持 **执行模型 + 顾问模型双模型分工(方案 B)** 和 **自动续行**。设计见 `docs/TECH_DESIGN.md` 8.2。
+Pi 集成:通过 Pi 原生内置的 Streamable HTTP MCP 连上装游戏那台电脑上的 `cwagent serve`,支持 **执行模型 + 顾问模型双模型分工** 和 **自动续行**。设计见 `docs/TECH_DESIGN.md` 8.2。
 
 集成包含三部分:
 - `~/.pi/agent/mcp.json`:接入 `cwagent` MCP 服务(`exposure: "direct"`,隐藏 `hook` 工具,超时 1920 秒,支持 MCP 进度保活);
@@ -8,7 +8,7 @@ Pi 集成:通过 Pi 原生内置的 Streamable HTTP MCP 连上装游戏那台电
 - `~/.pi/agent/extensions/cwagent/`:Pi 扩展,提供 `/cwagent`、`/cwagent-models`、`/cwagent-play` 命令、`cwagent_ask_advisor` 工具、按 API 模式决策层自动请教顾问模型,以及 `agent_before_settle` 自动续行。
 
 > [!NOTE]
-> Pi 1.12+(`@earendil-works/pi-coding-agent`)已原生内置完整的 Streamable HTTP MCP 支持(`pi mcp`)。官方文档说明安装 `pi-mcp-adapter` 会替换并禁用内置 MCP,因此默认直接使用原生 MCP,无需额外安装 npm 包。扩展的工具识别同时也兼容 `pi-mcp-adapter`。
+> Pi(`@earendil-works/pi-coding-agent`,已在 1.10 / 1.12 验证)已原生内置完整的 Streamable HTTP MCP 支持(`pi mcp`)。官方文档说明安装 `pi-mcp-adapter` 会替换并禁用内置 MCP,因此默认直接使用原生 MCP,无需额外安装 npm 包。扩展的工具识别同时也兼容 `pi-mcp-adapter`。
 
 ## 安装
 
@@ -38,7 +38,7 @@ Pi 集成:通过 Pi 原生内置的 Streamable HTTP MCP 连上装游戏那台电
    pi mcp list
    ```
 
-## 选择执行模型与顾问模型(方案 B)
+## 选择执行模型与顾问模型
 
 为了不破坏主会话的 Prompt Cache,扩展采用**「快模型常驻执行 + 强模型旁路顾问」**的分工方式:
 
@@ -71,7 +71,7 @@ Pi 集成:通过 Pi 原生内置的 Streamable HTTP MCP 连上装游戏那台电
 
 - **20 KB 长文本截断**:Pi 原生 MCP 会把超过 20 KB 的工具文本结果截断中间部分并保存完整内容到临时文件(`rules` 约 30~50 KB)。`cwagent-play` skill 已约定在看到截断或未见「`(规则全文到此结束)`」时自动用 `read` 读完完整文件。
 - **顾问规则缓存**:顾问模型首次被调用时会通过 `/mcp` 拉取并缓存一份完整 `rules` 作为稳定系统提示词前缀,兼顾规则理解与 Prompt Cache;新对局开始或会话重启时自动刷新。
-- **普通会话隔离**:未涉及 `cwagent` 的日常编程会话不会切换 Pi 默认模型、不显示底栏状态,也不会激活 `cwagent_ask_advisor` 工具;仅在调用 `/cwagent`、`/cwagent-play`、使用 `--cwagent-*` 参数或检测到 `cwagent` 意图/工具调用时激活。
+- **普通会话隔离**:未进入对局的日常编程会话(即使对话中提到 `cwagent`)不会切换 Pi 默认模型、不显示底栏状态,也不会暴露 `cwagent_ask_advisor` 工具;仅在调用 `/cwagent`、`/cwagent-play`、`/skill:cwagent-play`、传入 `--cwagent-*` 参数,或实际调用对局工具(`start_run`/`wait`/`act`/`continue_run`)时激活。
 - **长等待与进度保活**:配置默认 `wait=1800`、`timeout=1920`,且 Pi 原生 MCP 在收到服务端每 30 秒一次的进度通知时会自动重置超时。
 - **自动续行**:只有调用过 `cwagent` 对局工具的会话才会触发续行;用户按 Esc 中止、出错、暂停、对局结束或换会话接手时自动放行。
 

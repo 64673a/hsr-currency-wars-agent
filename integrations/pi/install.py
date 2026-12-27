@@ -44,6 +44,15 @@ def normalize_url(raw: str, wait: int | None = DEFAULT_WAIT) -> str:
     return urlunsplit((parts.scheme, parts.netloc, path, urlencode(query_items), ""))
 
 
+def strip_wait(url: str) -> str:
+    """去掉 wait 参数,保留 agent 等其余参数(供扩展直调 rules/snapshot/hook 时保持 agent=pi)。"""
+    parts = urlsplit(url)
+    query_items = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=False) if k != "wait"]
+    if not any(k == "agent" for k, _ in query_items):
+        query_items.append(("agent", AGENT))
+    return urlunsplit((parts.scheme, parts.netloc, parts.path or "/mcp", urlencode(query_items), ""))
+
+
 def strip_query(url: str) -> str:
     parts = urlsplit(url)
     return urlunsplit((parts.scheme, parts.netloc, parts.path or "/mcp", "", ""))
@@ -81,10 +90,27 @@ def _read_json_dict(path: Path) -> dict[str, Any]:
     if not path.is_file():
         return {}
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
         return data if isinstance(data, dict) else {}
     except (OSError, json.JSONDecodeError):
         return {}
+
+
+def _read_json_dict_strict(path: Path) -> dict[str, Any]:
+    """严格读取 JSON 对象(兼容 UTF-8 BOM);文件损坏或结构不合法时抛 ValueError,避免静默覆盖已有配置。"""
+    if not path.is_file():
+        return {}
+    try:
+        raw = path.read_text(encoding="utf-8-sig")
+    except OSError as e:
+        raise ValueError(f"无法读取 {path}: {e}") from e
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as e:
+        raise ValueError(f"{path} 不是合法的 JSON({e}),为避免覆盖现有配置已中止安装;请先修正该文件后重试") from e
+    if not isinstance(data, dict):
+        raise ValueError(f"{path} 顶层必须是 JSON 对象,为避免覆盖现有配置已中止安装")
+    return data
 
 
 def _find_pi_binary(agent_dir: Path) -> str | None:
@@ -187,13 +213,15 @@ def _prompt_model(title: str, models: list[tuple[str, str, bool]], current: str,
 
 
 def merge_mcp_json(agent_dir: Path, mcp_url: str, timeout: int) -> Path:
-    """在 ~/.pi/agent/mcp.json 中合并 cwagent MCP 配置(保留其余服务器)。"""
+    """在 ~/.pi/agent/mcp.json 中合并 cwagent MCP 配置(保留其余服务器;解析失败时不覆写)。"""
     mcp_path = agent_dir / "mcp.json"
-    cfg = _read_json_dict(mcp_path)
+    cfg = _read_json_dict_strict(mcp_path)
     servers = cfg.get("mcpServers")
-    if not isinstance(servers, dict):
+    if servers is None:
         servers = {}
         cfg["mcpServers"] = servers
+    elif not isinstance(servers, dict):
+        raise ValueError(f"{mcp_path} 的 mcpServers 字段必须是 JSON 对象,为避免覆盖现有配置已中止安装")
     servers["cwagent"] = {
         "url": mcp_url,
         "timeout": timeout,
@@ -202,7 +230,9 @@ def merge_mcp_json(agent_dir: Path, mcp_url: str, timeout: int) -> Path:
         "description": "《崩坏:星穹铁道》货币战争 AI agent 控制服务",
     }
     mcp_path.parent.mkdir(parents=True, exist_ok=True)
-    mcp_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp = mcp_path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, mcp_path)
     return mcp_path
 
 
@@ -214,7 +244,7 @@ def install(
     executor_model: str | None = None,
     executor_thinking: str | None = None,
     advisor_model: str | None = None,
-    advisor_thinking: str = "high",
+    advisor_thinking: str | None = None,
     advisor_roles: list[str] | None = None,
     with_extension: bool = True,
     source_dir: Path | None = None,
@@ -238,11 +268,11 @@ def install(
         cfg_path = ext_dir / "config.json"
         existing = _read_json_dict(cfg_path)
         ext_cfg = {
-            "mcpUrl": strip_query(mcp_url),
+            "mcpUrl": strip_wait(mcp_url),
             "executorModel": existing.get("executorModel", "") if executor_model is None else executor_model,
             "executorThinking": existing.get("executorThinking", "") if executor_thinking is None else executor_thinking,
             "advisorModel": existing.get("advisorModel", "") if advisor_model is None else advisor_model,
-            "advisorThinking": advisor_thinking,
+            "advisorThinking": existing.get("advisorThinking", "high") if advisor_thinking is None else advisor_thinking,
             "advisorRoles": list(advisor_roles) if advisor_roles is not None else existing.get("advisorRoles", ["strategic"]),
             "advisorOnDemand": existing.get("advisorOnDemand", True),
             "autoContinue": existing.get("autoContinue", True),
@@ -264,7 +294,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--executor", default=None, help="执行模型(provider/modelId,如 kimi-coding/k3.2-flash)")
     parser.add_argument("--executor-thinking", default=None, choices=("", *VALID_THINKING), help="执行思考强度(留空跟随 Pi 默认)")
     parser.add_argument("--advisor", default=None, help="顾问模型(provider/modelId,如 kimi-coding/k3.1-pro;空串关闭)")
-    parser.add_argument("--advisor-thinking", default="high", choices=VALID_THINKING, help="顾问思考强度(默认 high)")
+    parser.add_argument("--advisor-thinking", default=None, choices=VALID_THINKING, help="顾问思考强度(首次安装默认 high,重装省略时保留原值)")
     parser.add_argument("--advisor-roles", default=None, help="自动触发顾问的决策层,逗号分隔(默认 strategic;可选 strategic,chooser,tactical,navigator 或 none)")
     parser.add_argument("--interactive", action="store_true", help="交互式从 Pi 本地模型目录中选择执行模型和顾问模型")
     parser.add_argument("--no-extension", action="store_true", help="不安装双模型顾问与自动续行扩展,只安装 MCP 和 skill")
@@ -294,17 +324,20 @@ def main(argv: list[str] | None = None) -> None:
         else:
             print("未从 Pi 获取到模型列表,跳过交互选择(进入 Pi 后可用 /cwagent 选择)。")
 
-    installed = install(
-        mcp_url=mcp_url,
-        timeout=timeout,
-        agent_dir=agent_dir,
-        executor_model=executor,
-        executor_thinking=args.executor_thinking,
-        advisor_model=advisor,
-        advisor_thinking=args.advisor_thinking,
-        advisor_roles=roles,
-        with_extension=not args.no_extension,
-    )
+    try:
+        installed = install(
+            mcp_url=mcp_url,
+            timeout=timeout,
+            agent_dir=agent_dir,
+            executor_model=executor,
+            executor_thinking=args.executor_thinking,
+            advisor_model=advisor,
+            advisor_thinking=args.advisor_thinking,
+            advisor_roles=roles,
+            with_extension=not args.no_extension,
+        )
+    except ValueError as e:
+        parser.error(str(e))
 
     lines = [
         f"已写入 Pi MCP 配置: {installed['mcp']}",

@@ -7,7 +7,7 @@
  * - 从 cwagent MCP 返回中解析轮次、新回合、对局编号、界面类型、结束/暂停状态;
  * - 兼容 Pi 原生内置 MCP(mcp__cwagent__<tool>)与 pi-mcp-adapter 工具命名;
  * - 解析无状态 Streamable HTTP /mcp 的 JSON 与 SSE 响应;
- * - 方案 B 顾问自动触发判定与配置读写。
+ * - 双模型顾问自动触发判定与配置读写。
  */
 
 import * as fs from "node:fs";
@@ -17,6 +17,13 @@ export type DecisionRole = "strategic" | "tactical" | "chooser" | "navigator";
 export type ThinkingLevelName = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 
 export const VALID_ROLES: readonly DecisionRole[] = ["strategic", "tactical", "chooser", "navigator"];
+export const DEFAULT_THINKING_LEVELS: readonly ThinkingLevelName[] = [
+	"off",
+	"minimal",
+	"low",
+	"medium",
+	"high",
+];
 export const VALID_THINKING_LEVELS: readonly ThinkingLevelName[] = [
 	"off",
 	"minimal",
@@ -26,6 +33,26 @@ export const VALID_THINKING_LEVELS: readonly ThinkingLevelName[] = [
 	"xhigh",
 	"max",
 ];
+export const DEFAULT_ADVISOR_TIMEOUT_MS = 60_000;
+
+/**
+ * 与 Pi `getSupportedThinkingLevels` 对齐的回退计算:
+ * - reasoning=false 返回 ["off"];
+ * - off..high 默认支持,仅当 thinkingLevelMap 显式映射为 null 时隐藏;
+ * - xhigh / max 仅当 thinkingLevelMap 显式映射到非 null 值时才支持。
+ */
+export function extractSupportedThinkingLevels(
+	reasoning: boolean,
+	levelMap?: Record<string, string | null | undefined>,
+): ThinkingLevelName[] {
+	if (!reasoning) return ["off"];
+	return VALID_THINKING_LEVELS.filter((level) => {
+		const mapped = levelMap?.[level];
+		if (mapped === null) return false;
+		if (level === "xhigh" || level === "max") return mapped !== undefined;
+		return true;
+	});
+}
 
 /**
  * 与 src/cwagent/orchestrator/screens.py 的 ROLES 保持一致:
@@ -116,17 +143,19 @@ export interface CwagentPiConfig {
 	advisorThinking: ThinkingLevelName;
 	advisorRoles: DecisionRole[];
 	advisorOnDemand: boolean;
+	advisorTimeoutMs: number;
 	autoContinue: boolean;
 }
 
 export const DEFAULT_CONFIG: CwagentPiConfig = {
-	mcpUrl: "http://127.0.0.1:8770/mcp",
+	mcpUrl: "http://127.0.0.1:8770/mcp?agent=pi",
 	executorModel: "",
 	executorThinking: "",
 	advisorModel: "",
 	advisorThinking: "high",
 	advisorRoles: ["strategic"],
 	advisorOnDemand: true,
+	advisorTimeoutMs: DEFAULT_ADVISOR_TIMEOUT_MS,
 	autoContinue: true,
 };
 
@@ -232,7 +261,7 @@ export function parseTurnMeta(text: string): TurnMeta {
 }
 
 /**
- * 方案 B 自动顾问触发判定:
+ * 自动顾问触发判定:
  * - 已配置顾问模型;
  * - 当前回合未结束、未暂停、非纯等待;
  * - 当前界面所属的 API 决策层命中 advisorRoles(默认仅 strategic);
@@ -260,15 +289,20 @@ export function shouldAutoConsultAdvisor(
 	return false;
 }
 
-/** 去掉 URL 查询参数(hook / snapshot 直调无需 wait 参数)。 */
-export function normalizeBaseMcpUrl(rawUrl: string): string | null {
+/** 构造扩展直调 /mcp(rules / snapshot / hook)的地址:去掉 wait,保留或补齐 agent=pi(避免在后端多出「未命名」agent)。 */
+export function normalizeBaseMcpUrl(rawUrl: string, defaultAgent = "pi"): string | null {
 	const trimmed = (rawUrl || "").trim();
 	if (!trimmed) return null;
 	try {
 		const parsed = new URL(trimmed);
 		if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
 		const pathname = !parsed.pathname || parsed.pathname === "/" ? "/mcp" : parsed.pathname;
-		return `${parsed.protocol}//${parsed.host}${pathname}`;
+		parsed.searchParams.delete("wait");
+		if (!parsed.searchParams.get("agent")?.trim()) {
+			parsed.searchParams.set("agent", defaultAgent);
+		}
+		const query = parsed.searchParams.toString();
+		return `${parsed.protocol}//${parsed.host}${pathname}${query ? `?${query}` : ""}`;
 	} catch {
 		return null;
 	}
@@ -341,6 +375,10 @@ export function normalizeConfig(raw: unknown): CwagentPiConfig {
 			.filter((r): r is DecisionRole => (VALID_ROLES as readonly string[]).includes(r));
 	}
 
+	const rawTimeout = Number(obj.advisorTimeoutMs);
+	const advisorTimeoutMs =
+		Number.isFinite(rawTimeout) && rawTimeout >= 1000 ? Math.round(rawTimeout) : DEFAULT_ADVISOR_TIMEOUT_MS;
+
 	return {
 		mcpUrl: String(obj.mcpUrl ?? DEFAULT_CONFIG.mcpUrl).trim() || DEFAULT_CONFIG.mcpUrl,
 		executorModel: String(obj.executorModel ?? "").trim(),
@@ -349,6 +387,7 @@ export function normalizeConfig(raw: unknown): CwagentPiConfig {
 		advisorThinking,
 		advisorRoles,
 		advisorOnDemand: obj.advisorOnDemand === undefined ? true : Boolean(obj.advisorOnDemand),
+		advisorTimeoutMs,
 		autoContinue: obj.autoContinue === undefined ? true : Boolean(obj.autoContinue),
 	};
 }
@@ -421,9 +460,9 @@ export function buildAutoAdvisorQuestion(screen: string, role: DecisionRole): st
 	return `当前界面为「${name}」(${screen})，请结合截图给出最稳妥的下一步建议。`;
 }
 
-/** 判断用户本轮输入是否明确意图游玩/测试 cwagent(避免在无关编程会话中自动切模型)。 */
-export function isCwagentIntentPrompt(text: string): boolean {
+/** 仅当用户输入显式调用 /skill:cwagent-play 时激活,避免在普通会话里提及 cwagent 就切走模型。 */
+export function isExplicitCwagentPrompt(text: string): boolean {
 	const raw = (text || "").trim();
 	if (!raw) return false;
-	return /cwagent|货币战争|mcp__cwagent__/i.test(raw);
+	return /^\/(?:skill:)?cwagent-play(?:\s|$)/i.test(raw);
 }

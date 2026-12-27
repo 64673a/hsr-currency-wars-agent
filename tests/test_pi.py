@@ -141,7 +141,7 @@ def test_install_merges_mcp_and_preserves_models(tmp_path):
 
     ext_cfg = json.loads((agent_dir / "extensions" / "cwagent" / "config.json").read_text(encoding="utf-8"))
     assert ext_cfg == {
-        "mcpUrl": "http://192.168.0.200:8770/mcp",
+        "mcpUrl": "http://192.168.0.200:8770/mcp?agent=pi",
         "executorModel": "kimi-coding/k3.2-flash",
         "executorThinking": "",
         "advisorModel": "kimi-coding/k3.1-pro",
@@ -151,17 +151,49 @@ def test_install_merges_mcp_and_preserves_models(tmp_path):
         "autoContinue": True,
     }
 
-    # 重装不传 --executor / --advisor 应保留原配置
+    # 重装不传 --executor / --advisor / --advisor-thinking 应保留原配置(包括 advisorThinking)
     install_mod.main(["--url", "http://127.0.0.1:8770", "--agent-dir", str(agent_dir)])
     ext_cfg2 = json.loads((agent_dir / "extensions" / "cwagent" / "config.json").read_text(encoding="utf-8"))
-    assert ext_cfg2["mcpUrl"] == "http://127.0.0.1:8770/mcp"
+    assert ext_cfg2["mcpUrl"] == "http://127.0.0.1:8770/mcp?agent=pi"
     assert ext_cfg2["executorModel"] == "kimi-coding/k3.2-flash"
     assert ext_cfg2["advisorModel"] == "kimi-coding/k3.1-pro"
+    assert ext_cfg2["advisorThinking"] == "xhigh"
     assert ext_cfg2["advisorRoles"] == ["strategic", "chooser"]
 
     # --no-extension 应移除扩展目录
     install_mod.main(["--url", "http://127.0.0.1:8770", "--agent-dir", str(agent_dir), "--no-extension"])
     assert not (agent_dir / "extensions" / "cwagent").exists()
+
+
+def test_install_mcp_json_bom_and_invalid_json_protection(tmp_path):
+    """验证 install.py 容忍 UTF-8 BOM,且 mcp.json 损坏或结构异常时报错退出而不覆写原有配置。"""
+    agent_dir = tmp_path / ".pi" / "agent"
+    agent_dir.mkdir(parents=True)
+    mcp_path = agent_dir / "mcp.json"
+
+    # 1. 带 UTF-8 BOM 的合法 mcp.json 应正常合并并保留其余服务器
+    bom_payload = json.dumps({"mcpServers": {"keepme": {"command": "echo", "args": ["ok"]}}})
+    mcp_path.write_bytes(b"\xef\xbb\xbf" + bom_payload.encode("utf-8"))
+    install_mod.main(["--url", "http://127.0.0.1:8770", "--agent-dir", str(agent_dir)])
+    merged = json.loads(mcp_path.read_text(encoding="utf-8"))
+    assert "keepme" in merged["mcpServers"]
+    assert "cwagent" in merged["mcpServers"]
+
+    # 2. 含语法错误(例如尾逗号)的 mcp.json 必须拒绝安装且不修改原文件
+    broken = '{\n  "mcpServers": {\n    "keepme": {"command": "echo",},\n  }\n}\n'
+    mcp_path.write_text(broken, encoding="utf-8")
+    with pytest.raises(SystemExit) as exc:
+        install_mod.main(["--url", "http://127.0.0.1:8770", "--agent-dir", str(agent_dir)])
+    assert exc.value.code != 0
+    assert mcp_path.read_text(encoding="utf-8") == broken
+
+    # 3. 顶层不是对象或 mcpServers 不是对象时同样拒绝安装且不修改原文件
+    for bad_content in ("[]", '{"mcpServers": "oops"}'):
+        mcp_path.write_text(bad_content, encoding="utf-8")
+        with pytest.raises(SystemExit) as exc:
+            install_mod.main(["--url", "http://127.0.0.1:8770", "--agent-dir", str(agent_dir)])
+        assert exc.value.code != 0
+        assert mcp_path.read_text(encoding="utf-8") == bad_content
 
 
 def test_list_stored_models_prioritizes_vision(tmp_path):
@@ -263,10 +295,34 @@ const toolCases = {{
 }};
 
 const intentCases = {{
-  skill: core.isCwagentIntentPrompt("/skill:cwagent-play A8-1"),
-  chinese: core.isCwagentIntentPrompt("帮我打一局货币战争"),
-  mcpTool: core.isCwagentIntentPrompt("请调用 mcp__cwagent__status"),
-  normalCoding: core.isCwagentIntentPrompt("fix the failing unit test in auth.py"),
+  skill: core.isExplicitCwagentPrompt("/skill:cwagent-play A8-1"),
+  slashCmd: core.isExplicitCwagentPrompt("/cwagent-play"),
+  repoMention: core.isExplicitCwagentPrompt("cwagent 这个仓库的 README 有个错别字,改一下"),
+  chineseMention: core.isExplicitCwagentPrompt("帮我看看货币战争代码里的注释"),
+  mcpMention: core.isExplicitCwagentPrompt("请解释一下 mcp__cwagent__status 的返回值"),
+  normalCoding: core.isExplicitCwagentPrompt("fix the failing unit test in auth.py"),
+}};
+
+const urlCases = {{
+  stripWaitKeepAgent: core.normalizeBaseMcpUrl("http://127.0.0.1:8770/mcp?wait=1800&agent=pi"),
+  addDefaultAgent: core.normalizeBaseMcpUrl("http://127.0.0.1:8770/mcp"),
+  keepCustomAgent: core.normalizeBaseMcpUrl("http://127.0.0.1:8770/mcp?agent=pi-2&wait=600"),
+  rootPath: core.normalizeBaseMcpUrl("http://127.0.0.1:8770"),
+}};
+
+const thinkingCases = {{
+  nonReasoning: core.extractSupportedThinkingLevels(false),
+  defaultReasoning: core.extractSupportedThinkingLevels(true),
+  opusStyle: core.extractSupportedThinkingLevels(true, {{ xhigh: "xhigh", max: "max" }}),
+  kimiStyle: core.extractSupportedThinkingLevels(true, {{
+    off: null, minimal: null, low: "low", medium: null, high: "high", xhigh: null, max: "max",
+  }}),
+}};
+
+const timeoutCases = {{
+  defaultMs: core.normalizeConfig({{}}).advisorTimeoutMs,
+  customMs: core.normalizeConfig({{ advisorTimeoutMs: 45000 }}).advisorTimeoutMs,
+  invalidMs: core.normalizeConfig({{ advisorTimeoutMs: 100 }}).advisorTimeoutMs,
 }};
 
 const strategicQ = core.buildAutoAdvisorQuestion("strategy_choice", "strategic");
@@ -283,6 +339,9 @@ console.log(JSON.stringify({{
   meta: {{ openingStrategic, endedTurn, pausedTurn }},
   toolCases,
   intentCases,
+  urlCases,
+  thinkingCases,
+  timeoutCases,
   strategicQ,
   chooserQ,
   sseOk: Boolean(sseParsed && sseParsed.result),
@@ -315,25 +374,46 @@ console.log(JSON.stringify({{
     }
     assert out["intentCases"] == {
         "skill": True,
-        "chinese": True,
-        "mcpTool": True,
+        "slashCmd": True,
+        "repoMention": False,
+        "chineseMention": False,
+        "mcpMention": False,
         "normalCoding": False,
+    }
+    assert out["urlCases"] == {
+        "stripWaitKeepAgent": "http://127.0.0.1:8770/mcp?agent=pi",
+        "addDefaultAgent": "http://127.0.0.1:8770/mcp?agent=pi",
+        "keepCustomAgent": "http://127.0.0.1:8770/mcp?agent=pi-2",
+        "rootPath": "http://127.0.0.1:8770/mcp?agent=pi",
+    }
+    assert out["thinkingCases"] == {
+        "nonReasoning": ["off"],
+        "defaultReasoning": ["off", "minimal", "low", "medium", "high"],
+        "opusStyle": ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+        "kimiStyle": ["low", "high", "max"],
+    }
+    assert out["timeoutCases"] == {
+        "defaultMs": 60000,
+        "customMs": 45000,
+        "invalidMs": 60000,
     }
     assert "投资策略" in out["strategicQ"] and "战略层" in out["strategicQ"]
     assert "奇兽花园" in out["chooserQ"] and "选择层" in out["chooserQ"]
     assert out["sseOk"] is True
 
 
-def test_core_ts_against_real_mcp_server(mcp_server):
-    """验证 Pi 扩展发出的无状态 Streamable HTTP JSON-RPC 能与真实 cwagent /mcp 正常通信。"""
+def test_core_ts_against_real_mcp_server(mcp_server, tmp_path):
+    """验证扩展直调 rules / snapshot / status / hook 时携带 agent=pi,不会在后端多出「未命名」agent。"""
     core_uri = (INTEGRATION_DIR / "extensions" / "cwagent" / "core.ts").as_uri()
     BRIDGE.begin(threading.Event())
     try:
         script = f"""
 import * as core from {json.dumps(core_uri)};
 
+const directUrl = core.normalizeBaseMcpUrl({json.dumps(mcp_server + "?wait=1800&agent=pi")});
+
 async function callMcp(name, args) {{
-  const resp = await fetch({json.dumps(mcp_server)}, {{
+  const resp = await fetch(directUrl, {{
     method: "POST",
     headers: {{
       "Content-Type": "application/json",
@@ -353,26 +433,120 @@ async function callMcp(name, args) {{
 }}
 
 const st = await callMcp("status", {{}});
+const snap = await callMcp("snapshot", {{}});
 const claim = await callMcp("hook", {{ event: "tool", session: "pi-session-A" }});
 const stopA = await callMcp("hook", {{ event: "stop", session: "pi-session-A" }});
 const stopB = await callMcp("hook", {{ event: "stop", session: "pi-session-B" }});
-console.log(JSON.stringify({{ st, claim, stopA, stopB }}));
+console.log(JSON.stringify({{ directUrl, st, snap, claim, stopA, stopB }}));
 """
         out = _run_node_ts(script)
+        assert out["directUrl"].endswith("/mcp?agent=pi")
         assert out["st"]["status"] == 200
+        assert out["snap"]["status"] == 200
         assert out["claim"]["status"] == 200
         stop_a = json.loads(out["stopA"]["text"])
         stop_b = json.loads(out["stopB"]["text"])
         assert "货币战争对局还在进行" in stop_a["hookSpecificOutput"]["additionalContext"]
         assert stop_b == {}
+
+        # 直调 /mcp 后 agents.json 中应只记入 pi,不应多出「未命名」
+        agents_data = json.loads((tmp_path / "agents.json").read_text(encoding="utf-8"))
+        assert list(agents_data.keys()) == ["pi"]
     finally:
         BRIDGE.end("stopped")
 
 
+def test_extract_thinking_levels_and_models_json(tmp_path, monkeypatch):
+    """验证 extract_thinking_levels 与 Pi getSupportedThinkingLevels 一致,并支持读取 models.json 与 modelOverrides。"""
+    from cwagent.server import pi_config
+
+    assert pi_config.extract_thinking_levels(False, None) == []
+    assert pi_config.extract_thinking_levels(True, None) == ["off", "minimal", "low", "medium", "high"]
+    # 仅显式声明 opt-in 档位(如 anthropic/claude-opus-5)时,off..high 仍默认保留
+    assert pi_config.extract_thinking_levels(True, {"xhigh": "xhigh", "max": "max"}) == [
+        "off",
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+    ]
+    # 显式映射为 null 的档位隐藏,其余 off..high 默认保留
+    assert pi_config.extract_thinking_levels(
+        True,
+        {"off": None, "minimal": None, "low": "low", "medium": None, "high": "high", "xhigh": None, "max": "max"},
+    ) == ["low", "high", "max"]
+    assert pi_config.extract_thinking_levels(True, {"off": None, "minimal": None}) == ["low", "medium", "high"]
+
+    agent_dir = tmp_path / ".pi" / "agent"
+    agent_dir.mkdir(parents=True)
+    (agent_dir / "models-store.json").write_text(
+        json.dumps(
+            {
+                "anthropic": {
+                    "models": [
+                        {
+                            "id": "claude-opus-5",
+                            "name": "Claude Opus 5",
+                            "reasoning": True,
+                            "input": ["text", "image"],
+                            "thinkingLevelMap": {"xhigh": "xhigh", "max": "max"},
+                        }
+                    ]
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    (agent_dir / "models.json").write_text(
+        json.dumps(
+            {
+                "providers": {
+                    "anthropic": {
+                        "modelOverrides": {
+                            "claude-opus-5": {
+                                "thinkingLevelMap": {"off": None, "minimal": None},
+                            }
+                        }
+                    },
+                    "my-proxy": {
+                        "models": [
+                            {
+                                "id": "custom-vision",
+                                "name": "Custom Vision",
+                                "reasoning": True,
+                                "input": ["text", "image"],
+                                "thinkingLevelMap": {"max": "max"},
+                            },
+                            {
+                                "type": "image",
+                                "id": "img-gen",
+                                "name": "Image Gen",
+                            },
+                        ]
+                    },
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(pi_config, "_find_pi_binary", lambda _d: None)
+    pi_config._models_cache.clear()
+    by_id = {m["id"]: m for m in pi_config.list_pi_models(agent_dir, use_cache=False)}
+    # 合并 modelOverrides 后:off/minimal 被隐藏,low/medium/high 默认保留,xhigh/max 沿用原映射
+    assert by_id["anthropic/claude-opus-5"]["thinking_levels"] == ["low", "medium", "high", "xhigh", "max"]
+    # 自定义 chat 模型被读取,非 chat(image)模型不进入列表
+    assert by_id["my-proxy/custom-vision"]["vision"] is True
+    assert by_id["my-proxy/custom-vision"]["thinking_levels"] == ["off", "minimal", "low", "medium", "high", "max"]
+    assert "my-proxy/img-gen" not in by_id
+
+
 def test_pi_config_api_and_cascading_thinking(tmp_path, monkeypatch):
-    """验证后端 /api/pi/config 读写、逐模型思考档位级联与 external-agents 同步。"""
+    """验证后端 /api/pi/config 读写、逐模型思考档位级联与 Pi 未连接前的 external-agents 持久化。"""
     from fastapi.testclient import TestClient
 
+    from cwagent.llm.external import AgentBook
     from cwagent.server import pi_config
 
     agent_dir = tmp_path / ".pi" / "agent"
@@ -387,7 +561,15 @@ def test_pi_config_api_and_cascading_thinking(tmp_path, monkeypatch):
                             "name": "Kimi K3.2 Flash",
                             "reasoning": True,
                             "input": ["text", "image"],
-                            "thinkingLevelMap": {"off": None, "low": "low", "medium": None, "high": "high", "max": "max"},
+                            "thinkingLevelMap": {
+                                "off": None,
+                                "minimal": None,
+                                "low": "low",
+                                "medium": None,
+                                "high": "high",
+                                "xhigh": None,
+                                "max": "max",
+                            },
                         }
                     ]
                 },
@@ -400,6 +582,7 @@ def test_pi_config_api_and_cascading_thinking(tmp_path, monkeypatch):
                             "input": ["text", "image"],
                             "thinkingLevelMap": {
                                 "off": None,
+                                "minimal": None,
                                 "low": "low",
                                 "medium": "medium",
                                 "high": "high",
@@ -424,6 +607,7 @@ def test_pi_config_api_and_cascading_thinking(tmp_path, monkeypatch):
     monkeypatch.setattr(pi_config, "_find_pi_binary", lambda _d: None)
     pi_config._models_cache.clear()
 
+    agents_file = tmp_path / "agents.json"
     app = create_app(
         config_store=ConfigStore(tmp_path / "c.yaml"),
         knowledge_path=tmp_path / "none.sqlite",
@@ -432,7 +616,7 @@ def test_pi_config_api_and_cascading_thinking(tmp_path, monkeypatch):
         runs_dir=tmp_path / "runs",
         memory_store=MemoryStore(tmp_path / "m.yaml", tmp_path / "m.sqlite"),
         device_factory=None,
-        agents_file=tmp_path / "agents.json",
+        agents_file=agents_file,
     )
     with TestClient(app) as client:
         r = client.get("/api/pi/config")
@@ -440,10 +624,11 @@ def test_pi_config_api_and_cascading_thinking(tmp_path, monkeypatch):
         cfg = r.json()
         assert cfg["available"] is True
         by_id = {m["id"]: m for m in cfg["models"]}
-        assert by_id["kimi-coding/k3.2-flash"]["thinking_levels"] == ["off", "low", "high", "max"]
-        assert by_id["minimax-cn/MiniMax-M4"]["thinking_levels"] == ["off", "low", "medium", "high", "xhigh", "max"]
+        assert by_id["kimi-coding/k3.2-flash"]["thinking_levels"] == ["low", "high", "max"]
+        assert by_id["minimax-cn/MiniMax-M4"]["thinking_levels"] == ["low", "medium", "high", "xhigh", "max"]
         assert by_id["minimax-cn/MiniMax-Plain"]["thinking_levels"] == []
 
+        # Pi 从未连上 MCP 时在网页端保存双模型,也必须写入 external_agents.json 供后续对局记录使用
         r2 = client.put(
             "/api/pi/config",
             json={
@@ -463,6 +648,17 @@ def test_pi_config_api_and_cascading_thinking(tmp_path, monkeypatch):
         assert saved["advisor_thinking"] == "xhigh"
         assert saved["advisor_roles"] == ["strategic", "chooser"]
         assert saved["advisor_on_demand"] is False
+
+        ext_agents = client.get("/api/external-agents").json()
+        pi_entry = next(a for a in ext_agents if a["name"] == "pi")
+        assert pi_entry["model"] == "kimi-coding/k3.2-flash + minimax-cn/MiniMax-M4"
+        assert pi_entry["effort"] == "low / xhigh"
+
+        # 模拟之后 Pi 首次通过 MCP 连上(agents.seen("pi")),已保存的模型与思考强度不得被清空
+        book = AgentBook(agents_file)
+        book.seen("pi")
+        assert book.get("pi")["model"] == "kimi-coding/k3.2-flash + minimax-cn/MiniMax-M4"
+        assert book.get("pi")["effort"] == "low / xhigh"
 
         on_disk = json.loads((agent_dir / "extensions" / "cwagent" / "config.json").read_text(encoding="utf-8"))
         assert on_disk["executorModel"] == "kimi-coding/k3.2-flash"

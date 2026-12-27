@@ -412,11 +412,10 @@ def create_app(*, config_store: ConfigStore | None = None, knowledge_path: Path 
             out["advisor_thinking"],
             advisor_active=advisor_active,
         )
-        try:
-            agents.set("pi", label, effort)
-            player.agent_updated("pi")
-        except KeyError:
-            pass
+        # Pi 尚未连上 MCP 前在网页端预配模型时,先建档再写入,避免首次连上后把模型覆盖回空串
+        agents.seen("pi")
+        agents.set("pi", label, effort)
+        player.agent_updated("pi")
         return out
 
     # ------------------------------------------------------------ 实时画面(WebRTC,WHEP 信令转发给本机的 MediaMTX)

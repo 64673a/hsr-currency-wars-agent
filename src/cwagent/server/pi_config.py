@@ -12,6 +12,8 @@ import threading
 import time
 from typing import Any
 
+DEFAULT_THINKING = ("off", "minimal", "low", "medium", "high")
+OPT_IN_THINKING = ("xhigh", "max")
 VALID_THINKING = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
 VALID_ROLES = ("strategic", "tactical", "chooser", "navigator")
 _CACHE_TTL = 15.0
@@ -34,7 +36,7 @@ def _read_json_dict(path: Path) -> dict[str, Any]:
     if not path.is_file():
         return {}
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
         return data if isinstance(data, dict) else {}
     except (OSError, json.JSONDecodeError):
         return {}
@@ -52,20 +54,22 @@ def _find_pi_binary(agent_dir: Path) -> str | None:
 
 
 def extract_thinking_levels(reasoning: bool, level_map: Any) -> list[str]:
-    """根据 Pi models-store 的 reasoning 与 thinkingLevelMap 计算该模型实际支持的思考档位。"""
+    """按 Pi `getSupportedThinkingLevels` 规则计算该模型实际支持的思考档位:
+    - reasoning=False 返回空列表(网页端不展示思考档位选择器);
+    - off..high 默认支持,仅当 thinkingLevelMap 显式映射为 null 时隐藏;
+    - xhigh / max 为 opt-in,仅当 thinkingLevelMap 显式映射到非 null 值时才支持。
+    """
     if not reasoning:
         return []
-    if isinstance(level_map, dict):
-        levels: list[str] = []
-        if "off" in level_map:
-            levels.append("off")
-        for lv in VALID_THINKING:
-            if lv == "off":
-                continue
-            if level_map.get(lv) is not None:
+    mapping = level_map if isinstance(level_map, dict) else {}
+    levels: list[str] = []
+    for lv in VALID_THINKING:
+        if lv in mapping:
+            if mapping[lv] is not None:
                 levels.append(lv)
-        return levels if len(levels) > 1 or (len(levels) == 1 and levels[0] != "off") else ["off"]
-    return list(VALID_THINKING)
+        elif lv not in OPT_IN_THINKING:
+            levels.append(lv)
+    return levels
 
 
 def _parse_pi_list_models(output: str) -> list[dict[str, Any]]:
@@ -85,16 +89,49 @@ def _parse_pi_list_models(output: str) -> list[dict[str, Any]]:
                 "name": model_id,
                 "vision": vision,
                 "reasoning": thinking,
-                "thinking_levels": list(VALID_THINKING) if thinking else [],
+                "thinking_levels": list(DEFAULT_THINKING) if thinking else [],
             }
         )
     out.sort(key=lambda item: (0 if item["vision"] else 1, item["id"]))
     return out
 
 
-def _models_from_store(agent_dir: Path) -> list[dict[str, Any]]:
+def _apply_model_override(entry: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    """按 Pi models.json 的 modelOverrides 规则合并覆盖字段(thinkingLevelMap 按键浅合并)。"""
+    updated = dict(entry)
+    if isinstance(override.get("name"), str) and override["name"].strip():
+        updated["name"] = override["name"].strip()
+    if isinstance(override.get("input"), list):
+        updated["vision"] = "image" in override["input"]
+    if "reasoning" in override and isinstance(override["reasoning"], bool):
+        updated["reasoning"] = override["reasoning"]
+    base_map = updated.get("_thinking_level_map")
+    override_map = override.get("thinkingLevelMap")
+    if isinstance(override_map, dict):
+        merged_map = {**(base_map if isinstance(base_map, dict) else {}), **override_map}
+        updated["_thinking_level_map"] = merged_map
+    else:
+        merged_map = base_map if isinstance(base_map, dict) else None
+    updated["thinking_levels"] = extract_thinking_levels(bool(updated["reasoning"]), merged_map)
+    return updated
+
+
+def _public_model_entry(entry: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": entry["id"],
+        "name": entry["name"],
+        "vision": bool(entry["vision"]),
+        "reasoning": bool(entry["reasoning"]),
+        "thinking_levels": list(entry["thinking_levels"]),
+    }
+
+
+def _load_local_catalog(agent_dir: Path) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    """合并读取 Pi 本地 models-store.json 与 models.json(自定义 models + modelOverrides)。"""
+    catalog: dict[str, dict[str, Any]] = {}
+    overrides: dict[str, dict[str, Any]] = {}
+
     store = _read_json_dict(agent_dir / "models-store.json")
-    out: list[dict[str, Any]] = []
     for provider, entry in store.items():
         if not isinstance(entry, dict):
             continue
@@ -104,18 +141,64 @@ def _models_from_store(agent_dir: Path) -> list[dict[str, Any]]:
         for m in models:
             if not isinstance(m, dict) or not m.get("id"):
                 continue
+            model_type = m.get("type")
+            if model_type is not None and model_type != "chat":
+                continue
             inputs = m.get("input") if isinstance(m.get("input"), list) else []
             reasoning = bool(m.get("reasoning"))
-            levels = extract_thinking_levels(reasoning, m.get("thinkingLevelMap"))
-            out.append(
-                {
-                    "id": f"{provider}/{m['id']}",
-                    "name": str(m.get("name") or m["id"]),
-                    "vision": "image" in inputs,
-                    "reasoning": reasoning,
-                    "thinking_levels": levels,
-                }
-            )
+            level_map = m.get("thinkingLevelMap") if isinstance(m.get("thinkingLevelMap"), dict) else None
+            spec = f"{provider}/{m['id']}"
+            catalog[spec] = {
+                "id": spec,
+                "name": str(m.get("name") or m["id"]),
+                "vision": "image" in inputs,
+                "reasoning": reasoning,
+                "_thinking_level_map": dict(level_map) if level_map is not None else None,
+                "thinking_levels": extract_thinking_levels(reasoning, level_map),
+            }
+
+    models_cfg = _read_json_dict(agent_dir / "models.json")
+    providers = models_cfg.get("providers")
+    if isinstance(providers, dict):
+        for provider, pcfg in providers.items():
+            if not isinstance(pcfg, dict):
+                continue
+            custom_models = pcfg.get("models")
+            if isinstance(custom_models, list):
+                for m in custom_models:
+                    if not isinstance(m, dict) or not m.get("id"):
+                        continue
+                    model_type = m.get("type")
+                    if model_type is not None and model_type != "chat":
+                        continue
+                    inputs = m.get("input") if isinstance(m.get("input"), list) else ["text"]
+                    reasoning = bool(m.get("reasoning", False))
+                    level_map = m.get("thinkingLevelMap") if isinstance(m.get("thinkingLevelMap"), dict) else None
+                    spec = f"{provider}/{m['id']}"
+                    catalog[spec] = {
+                        "id": spec,
+                        "name": str(m.get("name") or m["id"]),
+                        "vision": "image" in inputs,
+                        "reasoning": reasoning,
+                        "_thinking_level_map": dict(level_map) if level_map is not None else None,
+                        "thinking_levels": extract_thinking_levels(reasoning, level_map),
+                    }
+            model_overrides = pcfg.get("modelOverrides")
+            if isinstance(model_overrides, dict):
+                for model_id, ov in model_overrides.items():
+                    if not isinstance(ov, dict) or not model_id:
+                        continue
+                    spec = f"{provider}/{model_id}"
+                    overrides[spec] = ov
+                    if spec in catalog:
+                        catalog[spec] = _apply_model_override(catalog[spec], ov)
+
+    return catalog, overrides
+
+
+def _models_from_store(agent_dir: Path) -> list[dict[str, Any]]:
+    catalog, _ = _load_local_catalog(agent_dir)
+    out = [_public_model_entry(entry) for entry in catalog.values()]
     out.sort(key=lambda item: (0 if item["vision"] else 1, item["id"]))
     return out
 
@@ -123,7 +206,11 @@ def _models_from_store(agent_dir: Path) -> list[dict[str, Any]]:
 _refreshing: set[str] = set()
 
 
-def _fetch_cli_models(resolved: Path, store_map: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+def _fetch_cli_models(
+    resolved: Path,
+    store_map: dict[str, dict[str, Any]],
+    overrides_map: dict[str, dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
     pi_bin = _find_pi_binary(resolved)
     if not pi_bin:
         return []
@@ -144,18 +231,27 @@ def _fetch_cli_models(resolved: Path, store_map: dict[str, dict[str, Any]]) -> l
         if proc.returncode != 0:
             return []
         models = _parse_pi_list_models(proc.stdout)
-        for m in models:
+        overrides = overrides_map or {}
+        for idx, m in enumerate(models):
             meta = store_map.get(m["id"])
             if meta:
                 m["name"] = meta["name"]
-                m["reasoning"] = meta["reasoning"]
+                m["vision"] = bool(meta["vision"])
+                m["reasoning"] = bool(meta["reasoning"])
                 m["thinking_levels"] = list(meta["thinking_levels"])
+            elif m["id"] in overrides:
+                models[idx] = _public_model_entry(_apply_model_override(m, overrides[m["id"]]))
+        models.sort(key=lambda item: (0 if item["vision"] else 1, item["id"]))
         return models
     except (OSError, subprocess.SubprocessError):
         return []
 
 
-def _refresh_cli_async(resolved: Path, store_map: dict[str, dict[str, Any]]) -> None:
+def _refresh_cli_async(
+    resolved: Path,
+    store_map: dict[str, dict[str, Any]],
+    overrides_map: dict[str, dict[str, Any]],
+) -> None:
     key = str(resolved)
     with _cache_lock:
         if key in _refreshing:
@@ -164,10 +260,13 @@ def _refresh_cli_async(resolved: Path, store_map: dict[str, dict[str, Any]]) -> 
 
     def _run() -> None:
         try:
-            models = _fetch_cli_models(resolved, store_map)
+            models = _fetch_cli_models(resolved, store_map, overrides_map)
             if models:
                 with _cache_lock:
-                    _models_cache[key] = (time.monotonic(), [dict(m, thinking_levels=list(m["thinking_levels"])) for m in models])
+                    _models_cache[key] = (
+                        time.monotonic(),
+                        [dict(m, thinking_levels=list(m["thinking_levels"])) for m in models],
+                    )
         finally:
             with _cache_lock:
                 _refreshing.discard(key)
@@ -176,7 +275,7 @@ def _refresh_cli_async(resolved: Path, store_map: dict[str, dict[str, Any]]) -> 
 
 
 def list_pi_models(agent_dir: Path | None = None, *, use_cache: bool = True) -> list[dict[str, Any]]:
-    """读取本机 Pi 的可用模型列表:有本地 models-store.json 时毫秒级返回并在后台刷新 `pi --list-models`。"""
+    """读取本机 Pi 的可用模型列表:有本地 models-store.json / models.json 时毫秒级返回并在后台刷新 `pi --list-models`。"""
     resolved = (agent_dir or pi_agent_dir()).expanduser().resolve()
     key = str(resolved)
     now = time.monotonic()
@@ -186,16 +285,18 @@ def list_pi_models(agent_dir: Path | None = None, *, use_cache: bool = True) -> 
             if cached and now - cached[0] < _CACHE_TTL:
                 return [dict(m, thinking_levels=list(m["thinking_levels"])) for m in cached[1]]
 
-    store_models = _models_from_store(resolved)
+    catalog, overrides_map = _load_local_catalog(resolved)
+    store_models = [_public_model_entry(entry) for entry in catalog.values()]
+    store_models.sort(key=lambda item: (0 if item["vision"] else 1, item["id"]))
     store_map = {m["id"]: m for m in store_models}
 
     if store_models:
         with _cache_lock:
             _models_cache[key] = (now, [dict(m, thinking_levels=list(m["thinking_levels"])) for m in store_models])
-        _refresh_cli_async(resolved, store_map)
+        _refresh_cli_async(resolved, store_map, overrides_map)
         return store_models
 
-    models = _fetch_cli_models(resolved, store_map)
+    models = _fetch_cli_models(resolved, store_map, overrides_map)
     with _cache_lock:
         _models_cache[key] = (now, [dict(m, thinking_levels=list(m["thinking_levels"])) for m in models])
     return models
@@ -291,7 +392,7 @@ def write_pi_config(
     resolved_dir = (agent_dir or pi_agent_dir()).expanduser().resolve()
     cfg_path = (config_path or pi_config_path(resolved_dir)).expanduser().resolve()
     data = _read_json_dict(cfg_path)
-    data.setdefault("mcpUrl", "http://127.0.0.1:8770/mcp")
+    data.setdefault("mcpUrl", "http://127.0.0.1:8770/mcp?agent=pi")
 
     if executor_model is not None:
         data["executorModel"] = _validate_model(executor_model, "执行模型")
