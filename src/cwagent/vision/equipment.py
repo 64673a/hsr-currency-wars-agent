@@ -1,7 +1,7 @@
 """装备栏:右上角的装备格子,用知识库的官方装备图标做模板匹配。
 
 布局(1920x1080,2026-11-14 实测):最上面一行是两个带数量角标的道具(不是装备,跳过);装备从 (1845, 248) 起
-先从上往下排一列(每格约 76.5 像素),排满再往左一列(每列约 79.75 像素,取自 trail-cli,第二列还没实测)。
+先从上往下排一列(每格约 76.5 像素),排满再往左一列(每列约 79.75 像素)。
 格子里的装备被用掉后,后面的往前顺移。
 
 实测:轮滑鞋 0.88、红钻 0.68(第二名 0.43),空格最高 0.28;4 格约 0.3 秒。
@@ -40,6 +40,9 @@ from .ocr import TextBox, find
 
 COL_X = 1845          # 第一列格子中心(像素)
 COL_STEP = 79.75      # 往左一列
+# 按住一件装备时,能和它合成的每件左边会冒出成品预览小图标(约 50 像素宽),把更左边的列整体往左挤开这么多
+# (维护者 2026-12-29 截图:第二列中心从 1765 挪到约 1723,原来的位置上是右列那件的预览图标)
+COMPOSE_SHIFT = 42
 ROW_Y = 248           # 第一行格子中心
 # 游戏里追踪了装备时,右上角出现「装备追踪中」,装备栏整体下移约 23 像素(M7A currency_wars_ui._inventory_column;
 # issue #6 外部用户实测第 1 格被推到 268~274,原来按 248 读到空、整个装备栏报「(空)」)
@@ -123,6 +126,23 @@ def cell_center(index: int, top: int = ROW_Y) -> tuple[float, float]:
     """第 index 格(从 1 开始)的中心,归一化坐标。"""
     col, row = divmod(index - 1, ROWS)
     return (COL_X - col * COL_STEP) / 1920, (top + row * ROW_STEP) / 1080
+
+
+def compose_drag(a: Item, b: Item, *, reverse: bool = False) -> tuple[Item, Item, float]:
+    """合成 a、b 时从哪件拖到哪件、落点的 x(归一化):(拖起的, 目标, x)。
+
+    按住以后左边的列会被预览图标挤开(COMPOSE_SHIFT),照原位置放会落在右列同一行那件上、合成错东西。
+    第一列不动,所以跨列时从左列拖到右列(同 M7A);目标只能在左边的列时(同列,或 reverse 反过来重试),
+    落点取挤开前后两个位置的中间:右边的列有没有东西能合成、挤没挤开,都落在目标格子里。"""
+    src, dst = a, b
+    col_a, col_b = (a.index - 1) // ROWS, (b.index - 1) // ROWS
+    if col_a < col_b:
+        src, dst = b, a
+    if reverse:
+        src, dst = dst, src
+    col = (dst.index - 1) // ROWS
+    shift = COMPOSE_SHIFT * col - COMPOSE_SHIFT / 2 if col else 0
+    return src, dst, dst.x - shift / 1920
 
 
 def in_equipment_bar(x: float, y: float) -> bool:

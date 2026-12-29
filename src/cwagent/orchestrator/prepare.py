@@ -24,9 +24,11 @@ from ..vision.boxes import CLOSE_POINT, read_panel
 from ..vision.equipment import (
     CONFIRM_AREA,
     PRIVILEGE,
+    ROWS,
     EquipmentReader,
     Item,
     cancel_point,
+    compose_drag,
     family,
     find_compose_confirm,
     format_items,
@@ -1387,6 +1389,26 @@ class PrepareExecutor:
         out.observe = True
         return False
 
+    def _cancel_compose(self, out: PrepareResult, ok) -> bool:
+        """点合成确认框的 ✗,返回框关掉了没有(弹出动画中点击会落空,点了还在就再点)。"""
+        for _ in range(3):
+            self.sleep(0.4)
+            self._click(out, *cancel_point(find_compose_confirm(self._grab().image) or ok))
+            _, gone = self._until(lambda _: find_compose_confirm(self.frame.image) is None, tries=8, read=False)
+            if gone:
+                return True
+        return False
+
+    def _wrong_recipe(self, image, ok, item: Item, target: Item) -> str:
+        """确认框里的「A + B = C」明确不是要合成的两件时返回框里的内容,对得上或认不出时返回空。合成不可逆,点 ✓ 前核对。"""
+        if not item.name or not target.name or item.guessed or target.guessed:
+            return ""
+        *parts, product = aha_view.read_confirm(image, ok, self.equipment)
+        want = Counter((family(item.name), family(target.name)))
+        if not Counter(p for p in parts if p) - want:
+            return ""
+        return f"{' + '.join(p or '认不出' for p in parts)} = {product or '认不出'}"
+
     def _equipment(self, a: Action, text: str, out: PrepareResult, occupied,
                    boxes: list[TextBox] | None) -> tuple[int | None, list[TextBox] | None]:
         """合成或装备。成功返回(装备栏里被用掉的编号, 最新界面文字);失败时记下原因、返回 (None, boxes) 停下来。"""
@@ -1449,12 +1471,28 @@ class PrepareExecutor:
             out.observe = True
             return None, boxes
         if a.type == "compose":
-            self.device.drag(item.x, item.y, target.x, target.y, duration=0.6)
-            self._park()
-            out.marks.append({"type": "drag", "x": item.x, "y": item.y, "x2": target.x, "y2": target.y})
-            self._until(lambda _: find_compose_confirm(self.frame.image) is not None, tries=EQUIP_TRIES, read=False)
-            shot = self.frame.image
-            ok = find_compose_confirm(shot)
+            ok, wrong = None, ""
+            # 牵涉左边的列时,没弹确认框或合到了别的装备上,反过来再拖一次(同 M7A)
+            for reverse in ((False, True) if max(item.index, target.index) > ROWS else (False,)):
+                grab, drop, x = compose_drag(item, target, reverse=reverse)
+                self.device.drag(grab.x, grab.y, x, drop.y, duration=0.6)
+                self._park()
+                out.marks.append({"type": "drag", "x": grab.x, "y": grab.y, "x2": x, "y2": drop.y})
+                self._until(lambda _: find_compose_confirm(self.frame.image) is not None, tries=EQUIP_TRIES, read=False)
+                shot = self.frame.image
+                ok = find_compose_confirm(shot)
+                wrong = self._wrong_recipe(shot, ok, item, target) if ok is not None else ""
+                if ok is not None and not wrong:
+                    break
+                if wrong and not self._cancel_compose(out, ok):
+                    out.results.append(f"{text}:确认框里是 {wrong},不是要合成的两件,没有确认;取消没点下去,确认框还开着")
+                    out.observe = True
+                    return None, boxes
+            if wrong:
+                out.results.append(f"{text}({item.name}+{target.name}):拖过去后确认框里是 {wrong},不是要合成的两件,"
+                                   f"已取消,没有合成;装备栏现在是 {format_items(self._bag(self._settled_bag()), coords=True)}")
+                out.observe = True
+                return None, boxes
             if ok is None:
                 # 留一张现场图:是拖拽没触发、还是确认框换了样式,只能靠它判断(2026-11-16 两次合成都没确认框)
                 try:

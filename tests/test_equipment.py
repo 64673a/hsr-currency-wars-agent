@@ -161,6 +161,9 @@ class Bag:
     def read(self, image):
         return [Item(n, *cell_center(n), str(n), name) for n, name in enumerate(self.names, start=1)]
 
+    def identify(self, cell):                         # 确认框里的图标:空白画面上认不出
+        return None, 0.0, None
+
 
 class Dev:
     def __init__(self, bag):
@@ -251,6 +254,85 @@ def board():
     from cwagent.vision.board import Slot
 
     return [Slot("front", 0, 0.3885, 0.372, "阿格莱雅", 1), Slot("front", 1, 0.463, 0.372, "景元", 1)]
+
+
+class TwoColumns(Dev):
+    """按住装备时(shifted)每件左边冒出 50 像素宽的预览图标、左边的列被挤开 42 像素;落在预览图标上算右边那件。"""
+
+    def __init__(self, bag, shifted=True):
+        super().__init__(bag)
+        self.shifted, self.pairs = shifted, []
+
+    def drag(self, x1, y1, x2, y2, *, duration=0.4, hold=0.0):
+        def at(x, y, shifted):
+            for n in range(1, len(self.bag.names) + 1):
+                cx, cy = cell_center(n)
+                left = cx * 1920 - (42 * ((n - 1) // 6) if shifted else 0)
+                if abs(y - cy) * 1080 < 35 and left - (85 if shifted else 35) <= x * 1920 <= left + 35:
+                    return n
+            return None
+
+        a, b = at(x1, y1, False), at(x2, y2, self.shifted)
+        self.pairs.append((a, b))
+        if a and b and a != b:
+            self.bag.confirm = (a, b)
+
+    def click(self, x, y, *, button="left"):
+        if x < 0.9:                                   # ✗
+            self.actions.append(("cancel",))
+            self.bag.confirm = None
+        else:
+            super().click(x, y, button=button)
+
+
+EIGHT = ["轮滑鞋", "红钻", "折叠小刀", "幸运星", "生命之花", "光能电池", "量产型装甲", "和平手枪"]
+
+
+def two_columns(monkeypatch, dev):
+    bag = dev.bag
+    ex = executor(monkeypatch, bag, dev)
+    monkeypatch.setattr(prep, "find_compose_confirm", lambda image, *_: (0.948, 0.301) if bag.confirm else None)
+    monkeypatch.setattr(prep.aha_view, "read_confirm", lambda *_: [bag.names[n - 1] for n in bag.confirm] + [None])
+    return ex
+
+
+@pytest.mark.parametrize("shifted", [True, False])
+@pytest.mark.parametrize("item,onto,pair", [(1, 7, (7, 1)), (7, 1, (7, 1)), (7, 8, (7, 8)), (2, 1, (2, 1))])
+def test_compose_with_second_column(monkeypatch, shifted, item, onto, pair):
+    """维护者 2026-12-29:按住装备后第二列往左挪,照原位置放会落到右列同一行那件上。跨列从左列拖起,同在左列时落点往左。"""
+    dev = TwoColumns(Bag(EIGHT), shifted)
+    ex = two_columns(monkeypatch, dev)
+    out = ex.run([Action(type="compose", item=item, onto=onto)], [], None)
+    assert dev.pairs == [pair] and "合成了" in out.results[0] and len(dev.bag.names) == 7
+
+
+def test_wrong_recipe_is_cancelled_and_retried_reversed(monkeypatch):
+    """确认框里不是要合成的两件:点 ✗,反过来再拖一次;还是不对就不合成(合成不可逆)。"""
+    dev = TwoColumns(Bag(EIGHT))
+    ex = two_columns(monkeypatch, dev)
+    real = dev.drag
+
+    def miss_once(*args, **kw):
+        real(*args, **kw)
+        if len(dev.pairs) == 1:
+            dev.bag.confirm = (7, 2)
+
+    dev.drag = miss_once
+    out = ex.run([Action(type="compose", item=1, onto=7)], [], None)
+    assert dev.pairs == [(7, 1), (1, 7)] and ("cancel",) in dev.actions and "合成了" in out.results[0]
+
+    dev = TwoColumns(Bag(EIGHT))
+    ex = two_columns(monkeypatch, dev)
+    real_drag = dev.drag
+
+    def always_wrong(*args, **kw):
+        real_drag(*args, **kw)
+        dev.bag.confirm = (7, 2)
+
+    dev.drag = always_wrong
+    out = ex.run([Action(type="compose", item=1, onto=7)], [], None)
+    assert "不是要合成的两件,已取消" in out.results[0] and out.observe
+    assert dev.bag.names == EIGHT and dev.bag.confirm is None
 
 
 def test_equip_same_number_twice(monkeypatch):

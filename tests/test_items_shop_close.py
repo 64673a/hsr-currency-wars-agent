@@ -131,6 +131,9 @@ def test_compose_and_equip_close_shop_first(monkeypatch):
         def read(self, image):
             return list(self.items)
 
+        def identify(self, cell):
+            return None, 0.0, None
+
     bag = Bag()
     dev = ToggleShopDevice(shop_open=True)
     orig_drag = dev.drag
