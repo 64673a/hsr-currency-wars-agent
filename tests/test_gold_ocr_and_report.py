@@ -6,10 +6,14 @@ import json
 from pathlib import Path
 
 import numpy as np
+import pytest
 from PIL import Image
 
 from cwagent.replay import report
 from cwagent.vision.hud import _strip_gold_text, _trim_button_border, read_gold
+from cwagent.vision.ocr import Ocr
+
+GOLD_FIXTURES = Path(__file__).parent / "fixtures" / "gold"
 
 
 class _FakeOcr:
@@ -82,6 +86,16 @@ def test_read_gold_scales_min_area_for_smaller_resolution():
     img = _gold_image(960, 540)
     ocr = _FakeOcr(["12"])
     assert read_gold(img, ocr) == 12
+
+
+@pytest.mark.parametrize("size", [(1920, 1080), (1280, 720)])
+@pytest.mark.parametrize("name", ["1-shop", "3-shop", "7-shop", "9-shop", "14-dimmed", "17-dimmed", "54", "54-shop"])
+def test_read_gold_on_real_crops(name, size):
+    """1920x1080 实机截图的金币按钮(文件名是真实数字;shop 商店展开,dimmed 被弹窗压暗)。
+    金币图标右侧的描边和按钮右边框都不能认成 1:3 曾读成 13,14 曾读成 141。"""
+    image = Image.new("RGB", (1920, 1080))
+    image.paste(Image.open(GOLD_FIXTURES / f"{name}.png"), (1564, 880))
+    assert read_gold(image.resize(size, Image.LANCZOS), Ocr()) == int(name.split("-")[0])
 
 
 def test_report_renders_issues_notes_and_errors(tmp_path: Path):

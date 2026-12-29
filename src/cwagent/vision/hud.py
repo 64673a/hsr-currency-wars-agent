@@ -96,10 +96,30 @@ def _trim_button_border(gray: np.ndarray, bg_med: float) -> np.ndarray:
     return gray[:, :cut]
 
 
+def _drop_edge_marks(gray: np.ndarray, bg: float) -> np.ndarray:
+    """去掉数字以外的两样东西,再裁到数字:金币图标右侧的深色描边(贴着左边缘的窄条,会被认成前置的 1)、
+    贯穿上下的按钮边框(连同它右边的画面)。数字本身贴到左边缘时比描边宽,不会被去掉。"""
+    h, w = gray.shape
+    fg = (np.abs(gray.astype(np.int16) - bg) > 40).astype(np.uint8)
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(fg)
+    parts = [(j, *(int(v) for v in stats[j, :4])) for j in range(1, n)]      # 编号、左、上、宽、高
+    end = min((x for _, x, _, _, ph in parts if x > 0 and ph >= 0.9 * h), default=w)
+    rim = [j for j, x, _, pw, _ in parts if x == 0 and pw <= max(2, 0.2 * h)]
+    keep = [(x, y, pw, ph) for j, x, y, pw, ph in parts if j not in rim and x < end]
+    if not keep:
+        return gray
+    out = gray.copy()
+    # 描边外面还有一圈抗锯齿的过渡色,一起抹掉;数字的像素不动
+    halo = cv2.dilate(np.isin(labels, rim).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+    out[halo & ((fg == 0) | np.isin(labels, rim))] = int(bg)
+    x0, y0 = min(k[0] for k in keep), min(k[1] for k in keep)
+    x1, y1 = max(k[0] + k[2] for k in keep), max(k[1] + k[3] for k in keep)
+    return out[max(0, y0 - 2):y1 + 2, max(0, x0 - 2):min(end, x1 + 2)]
+
+
 def read_gold(image: Image.Image, ocr: Ocr) -> int | None:
     """先按颜色找到金币图标,只识别它右边的数字。按钮底色有深有浅(商店开 / 关、有弹窗压暗),字色随之相反。
-    优先保留抗锯齿灰度并裁掉按钮右边框后走 ocr.line(detect=False),减少商店展开时竖线/图标边缘被误识成前置 1 的问题;
-    主路径失败再退回二值掩码。"""
+    先用保留抗锯齿的灰度图,去掉图标描边和按钮边框后按单行识别;读不出再退回二值掩码。"""
     raw = _crop(image, GOLD_AREA)
     hsv = cv2.cvtColor(raw, cv2.COLOR_RGB2HSV)
     coin = ((hsv[..., 0] >= 12) & (hsv[..., 0] <= 35) & (hsv[..., 1] >= 150) & (hsv[..., 2] >= 70)).astype(np.uint8)
@@ -119,20 +139,13 @@ def read_gold(image: Image.Image, ocr: Ocr) -> int | None:
         return None
     bg_med = float(np.median(d_hsv[..., 2]))
 
-    # 1) 主路径:裁掉按钮右边框竖线 + 保留抗锯齿灰度(深底反相成白底黑字) + 行识别(detect=False)
+    # 1) 主路径:灰度(深底反相成白底黑字)+ 行识别
     gray = cv2.cvtColor(d_rgb, cv2.COLOR_RGB2GRAY)
     trimmed = _trim_button_border(gray, bg_med)
     inv = 255 - trimmed if bg_med <= 100 else trimmed
     if inv.shape[1] >= 5:
         p_bg = float(np.median(inv))
-        fg = np.abs(inv.astype(np.int16) - p_bg) > 40
-        fys, fxs = np.nonzero(fg)
-        if len(fxs) > 5:
-            inv_t = inv[max(0, fys.min() - 2):min(inv.shape[0], fys.max() + 3),
-                        max(0, fxs.min() - 2):min(inv.shape[1], fxs.max() + 3)]
-        else:
-            inv_t = inv
-        up = cv2.resize(inv_t, None, fx=4, fy=4, interpolation=cv2.INTER_CUBIC)
+        up = cv2.resize(_drop_edge_marks(inv, p_bg), None, fx=4, fy=4, interpolation=cv2.INTER_CUBIC)
         up = cv2.copyMakeBorder(up, 12, 12, 16, 16, cv2.BORDER_CONSTANT, value=int(p_bg))
         if (val := _strip_gold_text(ocr.line(Image.fromarray(up).convert("RGB")))) is not None:
             return val
