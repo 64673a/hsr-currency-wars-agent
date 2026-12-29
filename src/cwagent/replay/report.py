@@ -313,6 +313,26 @@ def render(run: Path) -> str:
         lines += ["", f"## 查资料({len(looks)} 次)", ""] + [f"- {n} 查{names.get(w, w)}:{q}" for n, w, q in looks]
     if pinned:
         lines += ["", "## 挂攻略", ""] + [f"- {n} {g}" for n, g in pinned]
+    issues = [(r.get("node") or "", r.get("step"), x) for r in steps
+              for x in (r.get("decision") or {}).get("perception_issues") or [] if x]
+    if issues:
+        lines += ["", f"## 识别问题({len(issues)} 条)", ""] + [
+            f"- {f'{n} ' if n else ''}#{st} {x}" for n, st, x in issues
+        ]
+    notes = [(r.get("node") or "", r.get("step"), x) for r in steps
+             for x in (r.get("decision") or {}).get("notes") or [] if isinstance(x, dict)]
+    if notes:
+        lines += ["", f"## 跨局笔记({len(notes)} 条)", ""] + [
+            f"- {f'{n} ' if n else ''}#{st} [{x.get('kind') or '笔记'}] {x.get('title') or ''}"
+            + (f":{x['content']}" if x.get("content") else "")
+            for n, st, x in notes
+        ]
+    errors = [(r.get("node") or "", r.get("step"), (r.get("decision") or {}).get("error")) for r in steps
+              if (r.get("decision") or {}).get("error")]
+    if errors:
+        lines += ["", f"## 决策报错({len(errors)} 次)", ""] + [
+            f"- {f'{n} ' if n else ''}#{st} {err}" for n, st, err in errors
+        ]
     return "\n".join(lines) + "\n"
 
 
