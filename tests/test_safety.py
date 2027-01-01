@@ -5,11 +5,15 @@ import pytest
 from PIL import Image
 
 from cwagent.orchestrator import entry, safety
+from cwagent.orchestrator.screens import classify
 from cwagent.vision.ocr import TextBox
 
 
 def words(*items):
     return [TextBox(text, x, y, .05, .02, .9) for text, x, y in items]
+
+
+PHONE_MENU = words(("跃迁", .78, .35), ("商城", .86, .35), ("无名勋礼", .72, .55), ("星际和平指南", .8, .62))
 
 
 @pytest.mark.parametrize("text, x, y", [
@@ -21,10 +25,68 @@ def test_store_gacha_and_payment_pages_stop_any_time(text, x, y):
     assert safety.check("other", None, words((text, x, y)), in_run=True)
 
 
+@pytest.mark.parametrize("boxes", [
+    pytest.param(words(("扫码 支付", .5, .3)), id="payment-space"),
+    pytest.param(words(("扫码", .47, .3), ("支付", .53, .3)), id="payment-split"),
+    pytest.param(words(("无名客的", .47, .4), ("荣勋", .53, .4)), id="product-split"),
+    pytest.param(words(("无名 勋礼", .08, .05)), id="title-space"),
+    pytest.param(words(("跃迁", .8, .9), ("×10", .86, .9)), id="warp-split"),
+])
+def test_forbidden_text_survives_ocr_spacing_and_adjacent_boxes(boxes):
+    """模拟同一行的文字被插入空格或拆成相邻框,没有可用的页面模板。"""
+    assert safety.check(classify(boxes), None, boxes, in_run=False)
+
+
+@pytest.mark.parametrize("boxes", [
+    pytest.param(words(("立即获取", .7, .85), ("¥68.00", .7, .8)), id="price-and-get"),
+    pytest.param(words(("立即获取", .7, .85), ("Y68.00", .7, .8)), id="misread-price-and-get"),
+])
+def test_purchase_prompt_without_product_name(boxes):
+    """模拟缺少商品名和标题的付费提示,含 ¥ 误读成 Y 的情况。只测组合,不要求单凭价格或「支付」停止。"""
+    assert safety.check(classify(boxes), None, boxes, in_run=False)
+
+
+@pytest.mark.parametrize("boxes", [
+    pytest.param(words(("立即获取", .7, .85), ("升级后可领取", .7, .5)), id="reward-only"),
+    pytest.param(words(("Y68.00", .7, .8)), id="price-only"),
+    pytest.param(words(("立即获取", .7, .85), ("￥089", .7, .8)), id="action-value"),
+    pytest.param(words(("立即获取", .7, .85), ("¥68.00", .2, .8)), id="different-column"),
+    pytest.param(words(("扫码", .47, .3), ("支付", .53, .4)), id="different-row"),
+    pytest.param(words(("扫码", .25, .3), ("支付", .75, .3)), id="far-apart"),
+    pytest.param(words(("星穹列车，跃迁！", .5, .5)), id="rail-shop"),
+    pytest.param(words(("入画奇航", .82, .38), ("前往参与", .78, .81)), id="no-guide-tab"),
+    pytest.param(PHONE_MENU[-2:], id="too-few-entries"),
+])
+def test_ambiguous_text_does_not_stop(boxes):
+    """普通领取文案、零散金额和不相邻的文字都不足以判定付费或离开对局。"""
+    assert safety.check(classify(boxes), None, boxes, in_run=True) is None
+
+
+def test_guide_text_used_by_navigation_also_identifies_leaving_run(monkeypatch):
+    """同一组文字已经足以让开局导航点「前往参与」。开局后即使没命中模板,也应认出回到了指南。"""
+    image = Image.new("RGB", (1920, 1080))
+    monkeypatch.setattr(entry, "targets", lambda _: {})
+    monkeypatch.setattr(safety, "_pages", lambda _: [])
+    boxes = words(("旷宇纷争", .2, .1), ("入画奇航", .82, .38), ("前往参与", .78, .81))
+    screen = classify(boxes)
+    assert safety.check(screen, image, boxes, in_run=False) is None
+    action, = entry.EntryNavigator().plan(screen, image, boxes, in_run=False)
+    assert (action.type, action.x, action.y) == ("click", .78, .81)
+    assert safety.check(screen, image, boxes, in_run=True)
+
+
+def test_phone_menu_without_template_is_outside_only_after_start(monkeypatch):
+    image = Image.new("RGB", (1920, 1080))
+    monkeypatch.setattr(entry, "targets", lambda _: {})
+    monkeypatch.setattr(safety, "_pages", lambda _: [])
+    screen = classify(PHONE_MENU)
+    assert safety.check(screen, image, PHONE_MENU, in_run=False) is None
+    assert safety.check(screen, image, PHONE_MENU, in_run=True)
+
+
 def test_phone_menu_entries_and_currency_wars_texts_do_not_stop():
     # 手机菜单里的入口文字(开局导航要经过手机菜单)不在左上角
-    menu = words(("跃迁", .78, .35), ("商城", .86, .35), ("无名勋礼", .72, .55), ("星际和平指南", .8, .62))
-    assert safety.forbidden("other", None, menu) is None
+    assert safety.forbidden("other", None, PHONE_MENU) is None
     # 战斗左侧行动值条的沙漏图标常被读成「¥」;投资策略说明里有「支付」
     assert safety.check("battle", None, words(("￥089", .061, .716)), in_run=True) is None
     assert safety.check("strategy_choice", None, words(("支付10金币,获得1件装备", .5, .5)), in_run=True) is None

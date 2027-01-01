@@ -82,6 +82,9 @@ class Action(BaseModel):
 
     @model_validator(mode="after")
     def _required(self) -> "Action":
+        # 标号会覆盖坐标。issue #5 里模型想点关闭按钮的坐标,带着错的标号点到了付费按钮。
+        if self.mark is not None and (self.x is not None or self.y is not None):
+            raise ValueError(f"{self.type} 的标号 mark 和坐标 x、y 只能二选一")
         # 道具只会出现在备战席,提示词里也只要求写 index(和 text),没填 zone 时默认 bench
         if self.type in ("open", "take") and self.zone is None:
             self.zone = "bench"
@@ -100,9 +103,6 @@ class Action(BaseModel):
             missing.append("targets(或 stop_min_cost)")
         if missing:
             raise ValueError(f"{self.type} 操作缺少 {', '.join(missing)}")
-        # 原来两个都给时按标号点、坐标被悄悄丢掉:issue #5 里模型想点关闭按钮的坐标,带着一个错的标号,两次点到了付费按钮
-        if self.mark is not None and (self.x is not None or self.y is not None) and self.type in ("click", "inspect"):
-            raise ValueError(f"{self.type} 的标号 mark 和坐标 x、y 只能二选一:按标号点就不填 x、y,按坐标点就不填 mark")
         if self.type == "buy_exp" and self.times is not None and self.level is not None:
             raise ValueError("buy_exp 的 times(买几次)和 level(买到几级)只能二选一")
         if self.zone == "aha" and self.type != "equip":
