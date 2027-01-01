@@ -1,6 +1,6 @@
 """备战界面的数字:节点、小队生命、金币、等级、经验、上场人数。
 
-整张图的 OCR 认不出大号的单个数字(金币、等级),这两项单独裁剪、放大后再识别。
+金币单独裁剪、放大后识别。等级先用同帧整屏 OCR 的结果,读不到再裁图。
 坐标以 1920x1080 客户区实测(2026-11-14)。
 """
 
@@ -161,14 +161,37 @@ def read_gold(image: Image.Image, ocr: Ocr) -> int | None:
     return _strip_gold_text(_ocr_mask(ocr, mask_u8, detect=True))
 
 
-def read_level(image: Image.Image, ocr: Ocr) -> int | None:
-    W, H = image.size
+def _screen_level(boxes: list[TextBox]) -> int | None:
+    """整屏只认等级区域里的完整框。L 误读成 I 或 1 时要求有点,避免把 1v5 等普通文字当成等级。"""
     x, y, w, h = LEVEL_AREA
+    levels, variants = set(), set()
+    for b in boxes:
+        if not (x <= b.x <= x + w and y <= b.y <= y + h):
+            continue
+        text = "".join(b.text.split())
+        m = re.fullmatch(r"(?:[Ll][vV]\.?|[I1][vV]\.)(10|[1-9])", text)
+        if m:
+            target = levels if text[0] in "Ll" else variants
+            target.add(int(m[1]))
+    candidates = levels or variants
+    # 同类读数冲突,或 Lv.10 的 0 可能漏掉、拆到另一框时,交给裁图核对。
+    return candidates.pop() if len(candidates) == 1 and 1 not in candidates else None
+
+
+def read_level(image: Image.Image, ocr: Ocr, boxes: list[TextBox] | None = None) -> int | None:
+    """boxes 只能传 image 同帧的整屏识别结果。单独截图核对等级时直接读裁图。"""
+    if boxes and (level := _screen_level(boxes)) is not None:
+        return level
+
+    x, y, w, h = LEVEL_AREA
+    W, H = image.size
     crop = image.convert("RGB").crop((int(x * W), int(y * H), int((x + w) * W), int((y + h) * H)))
     crop = crop.resize((crop.width * 3, crop.height * 3), Image.LANCZOS)
     pad = Image.new("RGB", (crop.width + 80, crop.height + 80))
     pad.paste(crop, (40, 40))
-    m = re.search(r"Lv\.?\s*(\d{1,2})", "".join(b.text for b in ocr(pad)))
+    # 裁图里两位数可能分框或夹空格,不能只取较长数字的前一两位。
+    text = "".join(b.text for b in ocr(pad))
+    m = re.search(r"Lv\.?(10|[1-9])(?!\d)", "".join(text.split()))
     return int(m.group(1)) if m else None
 
 
@@ -267,6 +290,6 @@ def read_hud(image: Image.Image, boxes: list[TextBox], ocr: Ocr, node: str | Non
     hud.hp = read_hp(image, boxes, ocr)
     hud.deployed, hud.over = read_deployed(image, boxes, ocr)
     hud.gold = read_gold(image, ocr)
-    hud.level = read_level(image, ocr)
+    hud.level = read_level(image, ocr, boxes)
     hud.exp = read_exp(boxes, hud.level)
     return hud
