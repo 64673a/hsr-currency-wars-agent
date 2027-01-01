@@ -33,7 +33,7 @@ from ..brain.screen_agent import LOOKUP_NAMES, Action, Decision, Episode, Screen
 from .. import paths
 from ..device import UserInterrupt, ViewChanged
 from ..llm import LLMStopped
-from ..vision.battle import has_marker, read_action_value
+from ..vision.battle import auto_off, has_marker, read_action_value
 from ..vision.board import (Portraits, Slot, back_hint, camera_matches, confirm_stars, detail_name, format_board,
                              recheck_diff)
 from ..vision.board import slots as board_slots
@@ -56,7 +56,7 @@ from ..llm.base import ImageInput
 from . import difficulty as difficulty_select
 from . import run_summary, safety
 from .entry import EntryNavigator
-from .battle_watch import BattleWatcher
+from .battle_watch import AutoBattle, BattleWatcher
 from .macros import (
     HpChange,
     companion_of_bubble,
@@ -535,6 +535,7 @@ class Runner:
         self._macro_detail: dict = {}                          # 固定流程这一步读到的详情(词条、伙伴),写进记录
         self._trial: dict[str, bool] = {}                      # 这局见过的角色 → 是不是试用(卡面标签)
         self._ready_facts = ""                                 # 出战时的客观数字,战斗结束后写进本局经历
+        self._auto_battle = AutoBattle()
         # 战斗那一行先暂存,读到结算页的胜负和小队生命后一起写进本局经历(经历只追加,写下就不改)
         self._battle_pending: tuple[str, str, int | None] | None = None   # (节点, 战斗小结, 战前小队生命)
         self._outcome: tuple[str | None, int | None] = (None, None)       # 结算页读到的(胜负, 小队生命)
@@ -933,7 +934,8 @@ class Runner:
             before = reader.read(frame.image) if is_confirm and reader else []
             results.append(self._raw(Action(type="click", x=x, y=y), boxes))
             after = self.settle()
-            screen = self.screen_of(after.image, self.ocr(after.image))
+            after_boxes = self.ocr(after.image)
+            screen = self.screen_of(after.image, after_boxes)
             if screen == "privilege_choice":
                 if is_confirm:
                     results.append("特权选择框仍在，未确认强化")
@@ -941,7 +943,10 @@ class Runner:
                 continue
             role, self._privilege_role = self._privilege_role, None
             if is_confirm:
-                current = reader.read(after.image) if reader and screen == "prepare" else []
+                current = []
+                if reader and screen == "prepare":
+                    reader.top = grid_top(after_boxes)
+                    current = reader.read(after.image)
                 seen = Counter(family(i.name) for i in before if i.name and i.privileged)
                 added = Counter(family(i.name) for i in current if i.name and i.privileged) - seen
                 names = {family(b.text) for b in options}
@@ -2466,6 +2471,8 @@ class Runner:
                 frame, boxes = fresh
                 record["shot"] = self.trace.shot(n, frame.image)
                 record["texts"] = [str(b) for b in boxes]
+            if self.equipment_reader is not None:
+                self.equipment_reader.top = grid_top(boxes)   # 等镜头或开关商店后,以实际要读的这一帧为准
         self._bounces = 0
         hints, names = self._hints(screen, frame, boxes, record, opening)
         if opening and self._handoff:
@@ -2727,10 +2734,22 @@ class Runner:
 
     def screen_of(self, image, boxes: list[TextBox]) -> str:
         screen = classify(boxes)
-        # 战斗中文字有时只认出零星几个:左侧行动值条目能读出数字就算战斗(备战界面的羁绊图标也是金色六边形,只认图标会误判)
-        if screen == "other" and has_marker(image) and read_action_value(image, self.ocr) is not None:
-            screen = "battle"
-        return screen
+        if screen != "other":
+            return screen
+        # 备战界面的羁绊图标也是金色六边形,只认图标会误判。奖励节点没有行动值条,
+        # 顶部节点号和左下角「没开自动」同时在才补认,仍先排除局外和付费界面。
+        if has_marker(image) and read_action_value(image, self.ocr) is not None:
+            return "battle"
+        if node_of(boxes) and auto_off(image) and not safety.check(screen, image, boxes, in_run=self.in_run):
+            return "battle"
+        return "other"
+
+    def _battle_paused(self) -> bool:
+        # 两次取图之间暂停又继续过,也要打断「没开自动」的连续计数。
+        pauses = getattr(self._stop, "pauses", 0)
+        changed = pauses != self._pause_mark
+        self._pause_mark = pauses
+        return changed or self._paused()
 
     def watch_battle(self, n: int, record: dict, sig: set[str]) -> str:
         """战斗交给 BattleWatcher 一直看到结束:期间不存截图、不问模型(大招立绘、特效常被认成别的界面而叫醒模型),
@@ -2740,7 +2759,7 @@ class Runner:
         self.current.phase("battle", step=n, screen="battle", node=node)
         watcher = BattleWatcher(self.device, self.ocr, classify=lambda im: self.screen_of(im, self.ocr(im)),
                                 log=self.log, stop=lambda: self._stop is not None and self._stop.is_set(),
-                                paused=self._paused,
+                                paused=self._battle_paused, auto=self._auto_battle,
                                 debug=self.trace.root / "debug")
         report = watcher.run()
         text = report.text()
@@ -2973,6 +2992,10 @@ class Runner:
         if screen == "environment_choice":
             self._track_env_refresh(boxes, n)
         node = node_of(boxes)
+        # 特效遮挡、认不出界面而退出监视时仍是同一场,不能重新获得两次点击机会。
+        if screen in ("prepare", "battle_end", "node_result", "settlement") or (
+                screen == "battle" and node and self._node and node != self._node):
+            self._auto_battle = AutoBattle()
         if (node and node != self._node) or screen in CLOSES:
             self._privilege_role = None
             self._bounces = 0
@@ -2997,8 +3020,6 @@ class Runner:
         if screen in ("run_intro", "environment_choice"):
             self._from_start = True
         self._last_screen = screen
-        if screen == "prepare" and self.equipment_reader is not None:
-            self.equipment_reader.top = grid_top(boxes)   # 「装备追踪中」时装备栏下移;这一步之后的读装备都按它
         if screen == "battle":
             return self.watch_battle(n, record, sig)
         self.current.phase("rule", step=n, screen=screen, node=self._node)

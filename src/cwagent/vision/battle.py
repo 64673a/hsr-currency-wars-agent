@@ -39,8 +39,10 @@ def auto_off(image: Image.Image) -> bool:
         return False
     W, H = image.size
     x0, y0, x1, y1 = AUTO_HINT
-    crop = image.convert("RGB").crop((round(x0 * W / 1920), round(y0 * H / 1080), round(x1 * W / 1920), round(y1 * H / 1080)))
-    area = cv2.cvtColor(np.asarray(crop.resize((x1 - x0, y1 - y0))), cv2.COLOR_RGB2BGR)
+    # 提示只有 16×17 像素。先把裁框取整再放大会偏半个像素,直接按浮点边界采样。
+    box = (x0 * W / 1920, y0 * H / 1080, x1 * W / 1920, y1 * H / 1080)
+    crop = image.resize((x1 - x0, y1 - y0), box=box).convert("RGB")
+    area = cv2.cvtColor(np.asarray(crop), cv2.COLOR_RGB2BGR)
     _, score, _, _ = cv2.minMaxLoc(cv2.matchTemplate(area, template, cv2.TM_CCOEFF_NORMED))
     return score >= AUTO_MATCH
 

@@ -101,6 +101,13 @@ def is_death(text: str) -> bool:
 
 
 @dataclass
+class AutoBattle:
+    """同一场战斗重新进入监视时沿用次数和冷却,提示要重新确认。"""
+    clicks: int = 0
+    retry_at: float = 0.0
+
+
+@dataclass
 class BattleReport:
     curve: list[tuple[int | None, int | None]] = field(default_factory=list)   # (行动值, 进度) 采样
     samples: list[tuple[float, int | None, int | None]] = field(default_factory=list)   # (第几秒, 行动值, 进度),给网页画图
@@ -125,7 +132,7 @@ class BattleReport:
 class BattleWatcher:
     def __init__(self, device, ocr: Ocr, *, classify: Callable[[Image.Image], str], log: Callable[[str], None] = print,
                  stop: Callable[[], bool] = lambda: False, paused: Callable[[], bool] = lambda: False,
-                 clock: Callable[[], float] = time.monotonic,
+                 auto: AutoBattle | None = None, clock: Callable[[], float] = time.monotonic,
                  sleep: Callable[[float], None] = time.sleep, debug: Path | None = None):
         self.device = device
         self.ocr = ocr
@@ -133,6 +140,7 @@ class BattleWatcher:
         self.log = log
         self.stop = stop
         self.paused = paused          # 暂停中照样看战斗(游戏停不下来),只是不点自动战斗
+        self.auto = auto or AutoBattle()
         self.clock = clock
         self.sleep = sleep
         self.debug = debug
@@ -181,7 +189,6 @@ class BattleWatcher:
         pending_after: tuple[float, dict] | None = None   # 阵亡后要补读的行动值
         last_av: int | None = None
         next_auto = start
-        auto_retry = start
         off_frames = 0         # 连续几次看到「没开自动」
         while True:
             now = self.clock()
@@ -243,29 +250,37 @@ class BattleWatcher:
                 if progress is not None:
                     rep.curve.append((None, progress))
                     rep.samples.append((round(rep.seconds, 1), None, progress))
-            # 自动战斗没开就点开
-            if now >= next_auto and not self.paused():
-                next_auto = now + AUTO_EVERY
-                if auto_off(image):
-                    off_frames += 1
-                    if off_frames >= 2 and rep.auto_clicks < AUTO_TRIES and now >= auto_retry:
-                        off_frames = 0
-                        self.device.click(*AUTO_TOGGLE)
-                        rep.auto_clicks += 1
-                        auto_retry = now + AUTO_RETRY
-                        self.log(f"战斗第 {rep.seconds:.0f} 秒:游戏没开自动战斗,点开(第 {rep.auto_clicks} 次)")
-                else:
+            # 自动战斗是切换按钮。暂停前的提示不算,准备点时必须用同一帧核对界面。
+            try_auto = False
+            if self.paused():
+                off_frames = 0
+            elif now >= next_auto and self.auto.clicks < AUTO_TRIES:
+                next_auto = self.clock() + AUTO_EVERY
+                off_frames = off_frames + 1 if auto_off(image) else 0
+                if off_frames >= 2 and now >= self.auto.retry_at:
+                    try_auto = True
                     off_frames = 0
             # 还在不在战斗
             if has_marker(image):
                 marker_seen = now
             gone = now - marker_seen >= GONE_SECONDS
-            if (gone and now - last_check >= RECHECK) or now - last_check >= CHECK_EVERY:
+            if try_auto or (gone and now - last_check >= RECHECK) or now - last_check >= CHECK_EVERY:
                 last_check = now
                 screen = self.classify(image)
                 if screen == "battle":
                     other_since = None
                     marker_seen = now
+                    # 整屏识别期间可能已切到结算页或自动已开上。临点前必须对同一张新图
+                    # 再认界面和提示,避免结算页残留提示把切换按钮关掉。
+                    if try_auto:
+                        fresh = self.device.grab().image
+                        if (self.classify(fresh) == "battle" and auto_off(fresh)
+                                and not self.paused() and not self.stop()):
+                            self.device.click(*AUTO_TOGGLE)
+                            self.auto.retry_at = self.clock() + AUTO_RETRY
+                            self.auto.clicks += 1
+                            rep.auto_clicks += 1
+                            self.log(f"战斗第 {rep.seconds:.0f} 秒:游戏没开自动战斗,点开(第 {self.auto.clicks} 次)")
                 elif screen == "other":
                     other_since = other_since or now
                     if now - other_since >= OTHER_SECONDS and now - marker_seen >= GONE_SECONDS:
