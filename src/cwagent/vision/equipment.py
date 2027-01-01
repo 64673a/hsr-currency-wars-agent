@@ -118,8 +118,26 @@ class Item:
 
 
 def grid_top(boxes: list[TextBox]) -> int:
-    """装备栏第一行格子中心的像素 y:有「装备追踪中」时下移(同 M7A)。"""
+    """按当前帧的「装备追踪中」估计首格高度,读图时再用边框校准。"""
     return TRACKING_ROW_Y if find(boxes, "装备追踪中", region=TRACKING_REGION) is not None else ROW_Y
+
+
+def _aligned_top(img: np.ndarray, hint: int) -> int:
+    """按首格上下边框的对称位置校准整栏。偏几像素仍能通过 occupied,但裁图会切掉图标或角标。"""
+    # 只搜第一行:允许追踪提示再往下挤半格,不碰正常布局的第二行。
+    bottom = TRACKING_ROW_Y + HALF
+    strip = img[:bottom + FRAME_R, COL_X - 25:COL_X + 25]
+    gray = cv2.cvtColor(strip, cv2.COLOR_BGR2GRAY)
+    edges = np.median(np.abs(cv2.Sobel(gray, cv2.CV_32F, 0, 1)), axis=1)
+    # 同时有上下两条直边才得高分,避免被道具栏或下一格的单条强边带偏。
+    ys = np.arange(bottom, ROW_Y - 1, -1)
+    radii = range(HALF - 3, HALF + 3)
+    scores = sum(np.minimum(edges[ys - r], edges[ys + r]) for r in radii) / len(radii)
+    best = int(scores.argmax())
+    y = int(ys[best])
+    if y == hint or scores[best] < FRAME_EDGE or not occupied(img, COL_X, y):
+        return hint
+    return y
 
 
 def cell_center(index: int, top: int = ROW_Y) -> tuple[float, float]:
@@ -177,7 +195,7 @@ def _bgr(image: Image.Image) -> np.ndarray:
 
 class EquipmentReader:
     def __init__(self, templates_dir: Path, names: dict[str, str], categories: dict[str, str] | None = None):
-        self.top = ROW_Y     # 装备栏第一行格子中心的像素 y(有「装备追踪中」时是 TRACKING_ROW_Y)
+        self.top = ROW_Y     # 读图前是预估高度,读完是本帧标号和拖动用的首格中心
         self.names = names
         self.categories = categories or {}
         self.script_badge = imread(str(SCRIPT_BADGE), cv2.IMREAD_GRAYSCALE)
@@ -341,8 +359,9 @@ class EquipmentReader:
 
     def read(self, image: Image.Image) -> list[Item]:
         """从第 1 格往后读到第一个空格为止(装备从第 1 格起连续排)。有东西但认不出的格子报 name=None,照样占一格。
-        第一行的高度用 self.top(主循环每个备战步骤按有没有「装备追踪中」设好,见 grid_top)。"""
+        每帧校准高度,包括不做文字识别的操作回执帧。"""
         img = _bgr(image)
+        self.top = _aligned_top(img, self.top)
         cells: list[tuple[int, float, float, np.ndarray]] = []
         for index in range(1, ROWS * COLS + 1):
             x, y = cell_center(index, self.top)

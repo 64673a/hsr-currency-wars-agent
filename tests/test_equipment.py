@@ -1,18 +1,20 @@
 import json
 import sqlite3
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 from PIL import Image
 
-from cwagent.brain.screen_agent import Action
+from cwagent.brain.screen_agent import Action, Episode
 from cwagent.capture import Frame
 from cwagent.knowledge.equipment import EquipmentBook
+from cwagent.orchestrator import loop
 from cwagent.orchestrator import prepare as prep
 from cwagent.orchestrator.loop import Runner, Trace
 from cwagent.orchestrator.prepare import PrepareExecutor, _shift
-from cwagent.vision.equipment import EquipmentReader, Item, cell_center, format_items
+from cwagent.vision.equipment import EquipmentReader, Item, cell_center, format_items, grid_top
 from cwagent.vision.ocr import TextBox
 
 
@@ -55,25 +57,68 @@ def test_reader(templates):
     assert r.read(screen()) == []
 
 
+TRACKING = TextBox("装备追踪中", 0.93, 0.115, 0.06, 0.02, 0.9)
+
+
 def test_tracking_banner_shifts_the_bar_down(templates):
     """游戏里追踪了装备时右上角出现「装备追踪中」,装备栏整体下移约 23 像素(M7A;issue #6 原来读成空)。"""
     from cwagent.vision.annotate import annotate
-    from cwagent.vision.equipment import ROW_Y, TRACKING_ROW_Y, grid_top
-    from cwagent.vision.ocr import TextBox
+    from cwagent.vision.equipment import ROW_Y, TRACKING_ROW_Y
 
     d, names = templates
-    banner = [TextBox("装备追踪中", 0.93, 0.115, 0.06, 0.02, 0.9)]
+    banner = [TRACKING]
     assert grid_top(banner) == TRACKING_ROW_Y and grid_top([]) == ROW_Y
     assert grid_top([TextBox("装备追踪中", 0.5, 0.5, 0.06, 0.02, 0.9)]) == ROW_Y   # 别处(角色详情)的同名文字不算
     shifted = screen(1, 3, 2, top=TRACKING_ROW_Y)
     r = EquipmentReader(d, names)
-    assert r.read(shifted) == []
+    assert [i.name for i in r.read(shifted)] == ["轮滑鞋", "反重力皮靴", "红钻"]   # 漏读追踪文字时靠边框定位
+    assert r.top == TRACKING_ROW_Y
     r.top = grid_top(banner)
     items = r.read(shifted)
     assert [i.name for i in items] == ["轮滑鞋", "反重力皮靴", "红钻"]
     assert round(items[0].y * 1080) == TRACKING_ROW_Y
-    _, marks = annotate(shifted, [], screen="prepare", equipment=[{"index": 1}], equipment_top=TRACKING_ROW_Y)
+    _, marks = annotate(shifted, [], screen="prepare", equipment=items, equipment_top=r.top)
     assert round(marks[0].y * 1080) == TRACKING_ROW_Y
+    assert [i.name for i in r.read(screen(1))] == ["轮滑鞋"] and r.top == ROW_Y
+
+
+@pytest.mark.parametrize("top,tracking,wait_camera", [
+    pytest.param(271, False, False, id="missed-text"),
+    pytest.param(294, True, False, id="extra-row"),
+    pytest.param(271, True, True, id="new-frame"),
+])
+def test_prepare_reads_and_marks_current_equipment_bar(tmp_path, db, templates, monkeypatch, top, tracking, wait_camera):
+    """模拟追踪文字漏读、多下移一行、等镜头到位后才读到追踪文字。第二行高度仅为测试输入。"""
+    from .test_loop import FakeBrain
+
+    book = EquipmentBook(db)
+    directory, _ = templates
+    monkeypatch.setattr(loop.paths, "templates_dir", lambda: directory.parent)
+    monkeypatch.setattr(loop.time, "sleep", lambda _: None)
+    base = tb([("备战阶段", 0.159, 0.065), ("3-5", 0.159, 0.10), ("商店", 0.845, 0.909)])
+    current = screen(1, 3, 2, top=top)
+    control = book.reader(directory)
+    control.top = top
+    expected = ["轮滑鞋", "反重力皮靴", "红钻"]
+    assert [i.name for i in control.read(current)] == expected
+    boxes = base + tb([("前台区域", 0.5, 0.292)]) + ([TRACKING] if tracking else [])
+    first = screen(1, 3, 2) if wait_camera else current
+    frames = iter([first, current])
+    device = SimpleNamespace(grab=lambda: Frame(next(frames, current), 0))
+
+    def ocr(image, region=None):
+        if image is current:
+            return boxes
+        if image is first:   # 商店已收起,镜头还在展开时的位置
+            return base + tb([("前台区域", 0.5, 0.385)])
+        return []
+
+    runner = Runner(device, FakeBrain({"prepare": [[]]}), Trace(tmp_path / "run"), ocr=ocr, equipment=book, settle=False)
+    runner.episode = Episode(id=1, key=("prepare", "3-5"), screen="prepare", node="3-5", role="tactical", max_turns=3)
+    assert runner.step(1) == "prepare"
+    assert runner.prepare.bag_seen == expected
+    marks = {m.label: m for m in runner._vision_marks.values()}
+    assert abs(marks["装备1"].y * 1080 - top) <= 2
 
 
 @pytest.fixture
@@ -114,8 +159,6 @@ def test_book_combos_and_advice(db):
 
 @pytest.mark.parametrize("mode,guides", [("external", True), ("openai", True), ("external", False)])
 def test_equipment_stats_delivery(db, tmp_path, mode, guides):
-    from types import SimpleNamespace
-
     from cwagent.brain.screen_agent import ScreenAgent
     from cwagent.config import ModelEndpoint
     from cwagent.vision.board import Slot
@@ -344,6 +387,47 @@ def test_equip_same_number_twice(monkeypatch):
     assert out.results == ["装备 1号 → 前台1号:轮滑鞋 给了 阿格莱雅", "装备 1号 → 前台2号:红钻 给了 景元"]
 
 
+class _BarChange:
+    """点击或拖动后切换到回执画面。"""
+
+    def __init__(self, before, after):
+        self.image, self.after = before, after
+
+    def grab(self):
+        return Frame(self.image, 0)
+
+    def drag(self, *args, **kwargs):
+        self.image = self.after
+
+    def click(self, x, y):
+        self.image = self.after
+
+
+def test_bar_shift_alone_does_not_confirm_equip(templates, monkeypatch):
+    """模拟拖动没生效,回执中装备栏下移。原来唯一的一件还在,不能记成穿戴成功。"""
+    monkeypatch.setattr(prep, "find_compose_confirm", lambda _: None)
+    before, after = screen(1), screen(1, top=271)
+    device = _BarChange(before, after)
+    reader = EquipmentReader(*templates)
+    ex = PrepareExecutor(device, lambda image: [TRACKING] if image is after else [], raw=lambda *_: "",
+                         sleep=lambda _: None, equipment=reader)
+    out = ex.run([Action(type="equip", item=1, zone="front", index=1)], [], board())
+    assert device.image is after
+    assert out.equipped == [] and out.observe
+    assert "装备栏没有变化" in out.results[-1]
+
+
+def test_equip_last_item_from_shifted_bar(templates, monkeypatch):
+    """没读到追踪文字也应从实际格子拖起,最后一件确实消失时仍能确认穿戴。"""
+    monkeypatch.setattr(prep, "find_compose_confirm", lambda _: None)
+    device = _BarChange(screen(1, top=271), screen())
+    ex = PrepareExecutor(device, lambda _: [], raw=lambda *_: "", sleep=lambda _: None,
+                         equipment=EquipmentReader(*templates))
+    out = ex.run([Action(type="equip", text="轮滑鞋", zone="front", index=1)], [], board())
+    assert round(out.marks[0]["y"] * 1080) == 271
+    assert out.equipped == [("阿格莱雅", "轮滑鞋")]
+
+
 def test_equip_and_compose_by_name(db, monkeypatch):
     """按名字给装备:合成后装备栏重排也接着做(text 写成品名,程序按配方找材料)。"""
     bag = Bag(["红钻", "轮滑鞋", "轮滑鞋"])
@@ -432,6 +516,32 @@ def test_privilege_v_mark(templates):
     items = r.read(img)
     assert [(i.name, i.privileged) for i in items] == [("轮滑鞋", False), ("反重力皮靴", True), ("反重力皮靴", False)]
     assert not any(i.scripted or i.aha for i in items)
+
+
+def test_privilege_return_uses_tracking_on_new_prepare_frame(tmp_path, templates, monkeypatch):
+    """之前没读到追踪提示,特权面板关闭后的备战图已读到,回栏核对不能沿用默认高度。"""
+    from .test_privilege_card import CONFIRM, PANEL, PREPARE
+
+    monkeypatch.setattr(loop.time, "sleep", lambda _: None)
+    panel = screen(1)
+    options = tb([(t.replace("战场进化手册", "反重力皮靴"), x, y) for t, x, y in PANEL])
+    bag = screen(1, 3)
+    paint_corner(bag, 2)
+    returned = screen()
+    returned.paste(bag, (0, 23))
+    reader = EquipmentReader(*templates, categories={"3": "进阶装备"})
+    control = EquipmentReader(*templates, categories={"3": "进阶装备"})
+    control.top = grid_top([TRACKING])
+    assert control.read(returned)[1].privileged
+    device = _BarChange(panel, returned)
+    runner = Runner(device, object(), Trace(tmp_path / "run"), settle=False,
+                    ocr=lambda image: options if image is panel else tb(PREPARE) + [TRACKING])
+    runner.equipment_reader = reader
+    runner._privilege_role = "那刻夏"
+    runner.ledger.equipped = {"那刻夏": ["反重力皮靴"]}
+    results = runner._privilege_actions([CONFIRM])
+    assert "2号" in results[-1] and "已回到装备栏" in results[-1]
+    assert "那刻夏" not in runner.ledger.equipped
 
 
 def test_white_glyph_alone_is_not_privilege():
@@ -803,10 +913,23 @@ REAL_CATEGORIES = {k: ("简易装备" if k.startswith("3502") else "星徽" if k
                        else "钻石" if k == "350602" else "餐品改件" if k == "353101" else "进阶装备") for k in REAL_NAMES}
 
 
-def real_bar(name: str) -> Image.Image:
+def real_bar(name: str, *, shift: int = 0) -> Image.Image:
     img = Image.new("RGB", (1920, 1080), (0, 0, 0))
-    img.paste(Image.open(REAL / name).convert("RGB"), (1720, 170))
+    img.paste(Image.open(REAL / name).convert("RGB"), (1720, 170 + shift))
     return img
+
+
+@pytest.mark.parametrize("name,top,size,expected", [
+    ("scripted-first.jpg", 268, (1920, 1080), ["武器大师", "斩首行动", "骇客改件"]),
+    ("bar-aha-skates.png", 274, (1280, 720), ["生命之花", "轮滑鞋", "流星飞翼", "杀红眼", "骇客改件"]),
+])
+def test_tracked_bar_preserves_item_names_with_small_offsets(name, top, size, expected):
+    """将实机装备栏裁图移到 issue #6 报告范围的两端。标准和略有偏差的高度都应保留原图的名称。"""
+    reader = EquipmentReader(REAL / "templates", REAL_NAMES, REAL_CATEGORIES)
+    image = real_bar(name, shift=top - 248).resize(size)
+    reader.top = grid_top([TRACKING])
+    assert [i.name for i in reader.read(real_bar(name, shift=23).resize(size))] == expected
+    assert [i.name for i in reader.read(image)] == expected
 
 
 @pytest.mark.parametrize("name, count", [("scripted-5.jpg", 5), ("scripted-first.jpg", 3), ("emblem-1.jpg", 1),
@@ -814,8 +937,10 @@ def real_bar(name: str) -> Image.Image:
 def test_real_bar_occupancy(tmp_path, name, count):
     """有没有东西看方框,和认不认得出无关:没有模板时照样数对件数,空格(幕布、星空背景)不算。
     骇客改件按角标认,不靠模板。"""
-    items = EquipmentReader(tmp_path, {}).read(real_bar(name))
-    assert [i.index for i in items] == list(range(1, count + 1)) and all(i.name is None or i.hacked for i in items)
+    reader = EquipmentReader(tmp_path, {})
+    for shift in (0, 23):
+        items = reader.read(real_bar(name, shift=shift))
+        assert [i.index for i in items] == list(range(1, count + 1)) and all(i.name is None or i.hacked for i in items)
 
 
 def test_scripted_equipment_in_first_slot():
