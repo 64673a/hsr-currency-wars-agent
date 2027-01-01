@@ -20,6 +20,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from ..device import UserInterrupt
 from ..knowledge.affixes import clean_desc, valid_name
 from ..vision.ocr import Ocr, TextBox, find, has
 from ..vision.shop import shop_state
@@ -247,6 +248,8 @@ def survey_plane(device, ocr: Ocr, log: Callable[[str], None], *, affixes: list 
         try:
             # 底部的词条一直在,用最后一个节点那一眼的文字就行(原来再截一张、整屏再识别一次)
             affixes.extend(read_affixes(device, ocr, boxes, book, log, debug))
+        except UserInterrupt:
+            raise
         except Exception as e:  # noqa: BLE001 - 词条读不出不影响收集节点
             log(f"读敌人词条出错:{type(e).__name__}: {e}")
     device.click(*CLOSE_X)

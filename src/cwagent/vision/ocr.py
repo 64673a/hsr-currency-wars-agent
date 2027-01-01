@@ -276,6 +276,12 @@ class Aliased:
 
     def __call__(self, image: Image.Image, region: tuple[float, float, float, float] | None = None) -> list[TextBox]:
         boxes = self.ocr(image, region) if region is not None else self.ocr(image)
+        return self.resolve(boxes)
+
+    def resolve(self, boxes: list[TextBox]) -> list[TextBox]:
+        """同一帧可先用原文检查安全,再把角色名换成知识库里的名字。"""
+        if not self.aliases:
+            return boxes
         return [replace(b, text=self.aliases[b.text]) if b.text in self.aliases else b for b in boxes]
 
     def line(self, image: Image.Image, *, min_score: float = 0.9) -> str:

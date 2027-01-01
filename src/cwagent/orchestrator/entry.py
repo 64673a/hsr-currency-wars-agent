@@ -21,6 +21,17 @@ MAX_RECOVERIES = 3
 MAX_PAGE_ACTIONS = 4
 
 
+def guide_tab(boxes: list[TextBox]) -> bool:
+    return find(boxes, "旷宇纷争", region=(0.0, 0.0, 0.9, 0.25)) is not None
+
+
+def participate(boxes: list[TextBox]) -> TextBox | None:
+    """指南右侧确实是货币战争详情时,返回对应的「前往参与」。"""
+    if find(boxes, "货币战争|入画奇航", region=(0.36, 0.25, 0.52, 0.62)):
+        return find(boxes, "前往参与", region=(0.35, 0.25, 0.53, 0.65))
+    return None
+
+
 @lru_cache(maxsize=1)
 def templates() -> dict[str, np.ndarray]:
     return {p.stem: imread(str(p)) for p in ASSETS.glob("*.png")}
@@ -66,19 +77,16 @@ class EntryNavigator:
         points = targets(image)
         if "homepage" in points:
             return self._click("homepage", points["homepage"], "已识别货币战争首页,进入模式选择")
-        guide5 = "guide5" in points or find(boxes, "旷宇纷争", region=(0.0, 0.0, 0.9, 0.25)) is not None
+        guide5 = "guide5" in points or guide_tab(boxes)
         guide = guide5 or any(name in points for name in ("guide2", "guide3", "guide4"))
         if guide:
             if not guide5:
                 if "guide5_tab" in points:
                     return self._click("guide_tab", points["guide5_tab"], "指南切到旷宇纷争")
                 return self._action("guide_tab", Action(type="wait", seconds=2, reason="等待指南页签显示"))
-            detail = find(boxes, "货币战争|入画奇航", region=(0.36, 0.25, 0.52, 0.62))
-            if detail is not None:
-                enter = find(boxes, "前往参与", region=(0.35, 0.25, 0.53, 0.65))
-                if enter is not None:
-                    self.joining = True
-                    return self._click("participate", (enter.x, enter.y), "确认货币战争详情后前往参与")
+            if enter := participate(boxes):
+                self.joining = True
+                return self._click("participate", (enter.x, enter.y), "确认货币战争详情后前往参与")
             row = find(boxes, "货币战争", region=(0.12, 0.23, 0.24, 0.50))
             if row is not None:
                 return self._click("currency_row", (row.x, row.y), "指南选择货币战争,核对详情后再进入")

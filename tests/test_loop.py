@@ -614,7 +614,7 @@ def test_open_crystals_action_retries_after_automatic_limit(tmp_path, monkeypatc
     runner._ready_checked = "1-8"
 
     def collect(device, image, *_args, **_kwargs):
-        assert device is sim and sim.state == "closed"
+        assert device is runner.device and sim.state == "closed"
         assert image.getpixel((0, 0))[0] == sim.names.index("closed")
         return Crystals(3, 0, "鼠标")
 

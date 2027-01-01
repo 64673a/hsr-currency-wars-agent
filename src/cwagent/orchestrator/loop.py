@@ -100,6 +100,7 @@ from .screens import (
     CLOSE_CORNER,
     DIFFICULTY_HINT,
     GREY_CONFIRM,
+    ROLES,
     OVERLAY_HINTS,
     SCREEN_NAMES,
     SPOTLIGHT_LAYOUT,
@@ -197,6 +198,8 @@ ROW_TITLES = ("前台区域", "后台区域")
 # 出现这些界面说明之前的回合已经结束
 CLOSES = {"battle", "battle_end", "node_result", "settlement", "run_intro", "home", "mode_select", "mode_resume",
           "abandon_confirm", "previous_run"}
+# 局内决策页和明确的局内流程。通用弹窗、整局结算和阵容总结也可能出现在开局导航或清理旧局时。
+IN_RUN = set(ROLES) | {"run_intro", "battle", "battle_end", "node_result", "deploy_confirm", "empty_front", "quit_dialog"}
 
 
 @dataclass
@@ -411,15 +414,16 @@ class Runner:
                  settle: bool = True, equipment: EquipmentBook | None = None, guides: GuideAdvisor | None = None,
                  trailblazer: str = "", guide: Guide | None = None,
                  on_memories_injected: Callable[[list[str]], None] | None = None, resume: bool = True):
-        self.device = device
+        self.device = safety.GuardedDevice(device, self._before_input)
         self.difficulty = difficulty
         self.resume = resume           # 有未完成的对局时继续它;False 时先放弃并结算,再按设置开新局
         self.brain = brain
         self.trace = trace
         # 开拓者在商店、补给、角色详情里显示的是玩家自己取的名字,识别出来统一换成「开拓者」
-        self.ocr = Timed(Aliased(ocr or Ocr(), {trailblazer: "开拓者"}) if trailblazer.strip() else (ocr or Ocr()))
+        self._raw_ocr = Timed(ocr or Ocr())
+        self.ocr = Aliased(self._raw_ocr, {trailblazer: "开拓者"})
         self.phases = PhaseTiming()   # 每一步程序时间按阶段拆开(设计文档 9.1)
-        self.ocr.phases = self.phases
+        self._raw_ocr.phases = self.phases
         self.portraits = portraits
         self.on_companion = on_companion
         self.on_memories_injected = on_memories_injected
@@ -439,7 +443,7 @@ class Runner:
         self._settled = None                  # settle 最后比较的两帧(前一帧用来核对星级)
         self.equipment = equipment
         self.equipment_reader = equipment.reader(paths.templates_dir() / "equipment") if equipment else None
-        self.prepare = PrepareExecutor(device, self.ocr, raw=self._raw, equipment=self.equipment_reader,
+        self.prepare = PrepareExecutor(self.device, self.ocr, raw=self._raw, equipment=self.equipment_reader,
                                        before_ready=self._crystals_before_ready, capture=self.settle,
                                        open_crystals=self._open_crystals_on_request,
                                        on_shop_closed=self._on_shop_closed)
@@ -587,6 +591,20 @@ class Runner:
         with self.phases.during("grab"):
             return self.device.grab()
 
+    def _checked_screen(self, image: Image.Image) -> tuple[str, list[TextBox]]:
+        """只查完整的游戏画面。先看原文,避免玩家名恰好和「商城」等标题相同。"""
+        boxes = self._raw_ocr(image)
+        screen = self.screen_of(image, boxes)
+        reason = safety.check(screen, image, boxes, in_run=self.in_run)
+        if reason:
+            raise safety.SafetyStop(reason, screen, image, boxes)
+        return screen, self.ocr.resolve(boxes)
+
+    def _before_input(self) -> None:
+        # 模型思考、等动画、上一次操作都可能让画面变掉,不能沿用这一步开头的安全判断。
+        self._hold_input()
+        self._checked_screen(self._grab().image)
+
     def _settle(self):
         frame = self._grab()
         self._settled = None
@@ -609,8 +627,8 @@ class Runner:
         self._held_mark = self._held_s()
         self._pause_mark = getattr(self._stop, "pauses", 0)
         self._model_at = None
-        self._ocr_mark = (self.ocr.calls, self.ocr.seconds)
-        self._ocr_hits = getattr(self.ocr, "hits", 0)
+        self._ocr_mark = (self._raw_ocr.calls, self._raw_ocr.seconds)
+        self._ocr_hits = self._raw_ocr.hits
         self._settle_stats = [0, 0.0]
         self._action_times = []
         self.phases.clear()
@@ -703,7 +721,7 @@ class Runner:
         record["timing"] = {
             "total": round(total, 2), "model": round(model, 2), "battle": round(battle, 2),
             "program": round(max(0.0, total - model - battle), 2),
-            "ocr": [self.ocr.calls - self._ocr_mark[0], round(self.ocr.seconds - self._ocr_mark[1], 2)],
+            "ocr": [self._raw_ocr.calls - self._ocr_mark[0], round(self._raw_ocr.seconds - self._ocr_mark[1], 2)],
             "settle": [self._settle_stats[0], round(self._settle_stats[1], 2)],
             "actions": self._action_times,
             "start": datetime.fromtimestamp(self._step_wall).astimezone().isoformat(timespec="milliseconds"),
@@ -712,7 +730,7 @@ class Runner:
             record["timing"]["paused"] = round(paused, 2)
         if self._model_at is not None:
             record["timing"]["model_at"] = self._model_at
-        hits = getattr(self.ocr, "hits", 0) - getattr(self, "_ocr_hits", 0)
+        hits = self._raw_ocr.hits - getattr(self, "_ocr_hits", 0)
         if hits:
             record["timing"]["ocr_hits"] = hits   # 同样的像素直接用了上次的识别结果(不算进 ocr 的次数和用时)
         phases = self.phases.snapshot()
@@ -1058,8 +1076,8 @@ class Runner:
         while True:
             self._sleep(0.3)
             frame = self._grab()
-            boxes = self.ocr(frame.image)
-            if self.screen_of(frame.image, boxes) != "prepare":
+            now, boxes = self._checked_screen(frame.image)
+            if now != "prepare":
                 return frame, boxes
             if camera_matches(boxes, self.prepare.shop_now(boxes)) is not False:
                 return frame, boxes
@@ -1805,6 +1823,8 @@ class Runner:
         self._companion_tries += 1
         try:
             lines = read_companions(self.device, self.ocr, self.log, debug=self.trace.root / "debug")
+        except UserInterrupt:
+            raise
         except Exception as e:  # noqa: BLE001 - 读伙伴出错不耽误备战
             self.log(f"读奇遇伙伴出错:{type(e).__name__}: {e}")
             lines = None
@@ -2954,22 +2974,45 @@ class Runner:
 
     def step(self, n: int) -> str:
         self._begin_timing()
+        record = {"step": n, "ts": time.strftime("%H:%M:%S")}
+        try:
+            return self._step(n, record)
+        except safety.SafetyStop as stop:
+            reason = str(stop)
+            self.log(f"[{n}] 安全停止:{reason}")
+            self.trace.meta(safety_stop=reason)
+            record.update(safety=reason, screen=stop.screen, shot=self._shot(n, stop.image),
+                          texts=[str(b) for b in stop.boxes])
+            Progress(self.current).skip_rest()
+            return self.finish(record, stop.screen, [Action(type="pause", reason=reason)], stop.boxes, set())
+
+    def _step(self, n: int, record: dict) -> str:
         frame = self.settle()
-        boxes = self.ocr(frame.image)
-        screen = self.screen_of(frame.image, boxes)
+        screen, boxes = self._checked_screen(frame.image)
+        if screen in IN_RUN and not self.in_run:
+            if not self._difficulty_set:
+                # 接回的存档、开始时已在对局里、模型手调的难度:不知道实际难度,不记设置的目标(issue #7)
+                self.ledger.difficulty = UNKNOWN_DIFFICULTY
+                self.trace.meta(difficulty=UNKNOWN_DIFFICULTY)
+            self.in_run = True
+        if screen in ("run_intro", "environment_choice"):
+            self._from_start = True
         if screen == "environment_choice" and not self._env_waited:
             # 刚进投资环境选择时有约 3 秒的特效(维护者告知),等它过去再识别
             self._env_waited = True
             self._sleep(ENV_EFFECT)
             frame = self._grab()
-            boxes = self.ocr(frame.image)
+            screen, boxes = self._checked_screen(frame.image)
         if screen in ("environment_choice", "strategy_choice"):
             for _ in range(INVEST_WAITS):       # 三张卡是依次翻出来的,等都出来再交给模型
                 if investment_cards(boxes, screen) >= 3:
                     break
                 self._sleep(0.5)
                 frame = self._grab()
-                boxes = self.ocr(frame.image)
+                now, boxes = self._checked_screen(frame.image)
+                if now != screen:
+                    screen = now
+                    break
         if screen == "environment_choice":
             self._track_env_refresh(boxes, n)
         node = node_of(boxes)
@@ -2982,34 +3025,17 @@ class Runner:
             self._node = node
             self.prepare.node = node
         self._scan_screen_vitals(boxes, screen)
-        record: dict = {"step": n, "ts": time.strftime("%H:%M:%S"), "screen": screen, "node": node,
-                        "shot": self._shot(n, frame.image), "texts": [str(b) for b in boxes]}
+        record.update(screen=screen, node=node, shot=self._shot(n, frame.image), texts=[str(b) for b in boxes])
         sig = text_signature(boxes)
         if self._leave_tries and screen not in ("settlement", "previous_run"):
             self.current.phase("rule", step=n, screen=screen, node=self._node)
             return self.finish(record, screen, self._leaving(record), boxes, sig)
-        if screen in ("run_intro", "environment_choice", "prepare", "battle"):
-            if not self.in_run and not self._difficulty_set:
-                # 接回的存档、开始时已在对局里、模型手调的难度:不知道实际难度,不记设置的目标(issue #7)
-                self.ledger.difficulty = UNKNOWN_DIFFICULTY
-                self.trace.meta(difficulty=UNKNOWN_DIFFICULTY)
-            self.in_run = True
-        if screen in ("run_intro", "environment_choice"):
-            self._from_start = True
         self._last_screen = screen
         if screen == "prepare" and self.equipment_reader is not None:
             self.equipment_reader.top = grid_top(boxes)   # 「装备追踪中」时装备栏下移;这一步之后的读装备都按它
         if screen == "battle":
             return self.watch_battle(n, record, sig)
         self.current.phase("rule", step=n, screen=screen, node=self._node)
-        # 抽卡、商城、充值界面,或开局后离开了对局:不交给模型、不再操作,强制停止保留现场(设计文档 7.1)。
-        # 战斗界面不查:左侧行动值条的沙漏图标会被读成「¥」
-        reason = safety.check(screen, frame.image, boxes, in_run=self.in_run)
-        if reason:
-            self.log(f"[{n}] 安全停止:{reason}")
-            record["safety"] = reason
-            self.trace.meta(safety_stop=reason)
-            return self.finish(record, screen, [Action(type="pause", reason=reason)], boxes, sig)
         if self._stop_on_new_plane(node):
             record["note"] = self._stop.describe()   # 没认出首领那场:进了下一个位面就停,不做任何操作
             return self.finish(record, screen, [], boxes, sig)
